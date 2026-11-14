@@ -55,8 +55,10 @@ function createStorage(initial = {}) {
         if (touchesDraft) storage.draftActive--;
       }
     },
+    failRemove: null,    // (key) => true 이면 그 키 삭제를 실패시킴 (정리 실패 주입용)
     async remove(keys) {
       const list = Array.isArray(keys) ? keys : [keys];
+      if (storage.failRemove && list.some(key => storage.failRemove(key))) throw new Error('IO error: remove failed');
       const changes = {};
       for (const key of list) {
         if (!(key in storage.data)) continue;
