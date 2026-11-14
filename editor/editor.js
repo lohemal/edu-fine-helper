@@ -21,7 +21,8 @@ const sync = DraftStore.createEditorSync({
   getItems: () => draft?.items || [], // 초기화 실패 시에도 이탈 경고 처리 등이 예외를 내지 않게
   setItems: items => { draft = { ...draft, items }; render(); showSyncNotice('다른 창에서 변경된 품목을 반영했습니다.'); },
   onState: showSaveState,
-  onConflicts: list => showConflicts(list)
+  onConflicts: list => showConflicts(list),
+  onQueueStatus: status => showQueueStatus(status)
 });
 function scheduleSave() { sync.markDirty(); }
 function saveNow() { return sync.flush(); }
@@ -96,6 +97,9 @@ async function resolveCurrent(choices) {
   if (!record) return;
   const result = await sync.resolve(record.id, choices);
   conflictMessage = result.status === 'applied' || result.status === 'duplicate' || result.status === 'missing-conflict' ? ''
+    : result.status === 'already-resolved' ? '이 충돌은 이미 다른 창에서 해결되었습니다. 목록을 최신 상태로 다시 표시했습니다.'
+    : result.status === 'missing-conflict' ? '충돌 기록을 찾을 수 없어 적용하지 않았습니다(해결 완료로 추정하지 않음). 목록을 다시 확인해 주세요.'
+    : result.status === 'rejected' ? `충돌 해결 요청이 적용되지 않고 보관되었습니다(${result.reason || '사유 미상'}).`
     : result.status === 'stale' ? '그사이 다른 창에서 이 품목이 다시 바뀌어 적용하지 않았습니다. 최신 값으로 다시 표시했으니 다시 선택해 주세요.'
     : result.status === 'invalid' ? '모든 품목의 값을 선택해 주세요.'
     : `충돌 해결 저장에 실패했습니다(${result.error || '반영을 확인하지 못함'}). 충돌 기록은 그대로 보존되어 있습니다. 다시 시도해 주세요.`;
@@ -126,6 +130,23 @@ $('conflictApply').addEventListener('click', () => {
 $('conflictKeepCurrent').addEventListener('click', () => resolveCurrent(choicesFor('current')));
 $('conflictUseIncoming').addEventListener('click', () => resolveCurrent(choicesFor('incoming')));
 $('conflictLater').addEventListener('click', () => $('conflictDialog').close('later'));
+// ---- 저장 대기열 상태 (P1-R4) ----------------------------------------------------------
+// background 가 저장소 오류로 멈췄거나(뒤 요청은 무결성을 위해 진행하지 않음), 적용하지 않고 보관한 요청이 있으면
+// 원인과 건수를 알리고 다시 시도할 수 있게 한다.
+function showQueueStatus(status) {
+  const el = $('queueNotice');
+  const parts = [];
+  if (status.state === 'blocked') parts.push(`백그라운드 저장이 멈춰 있습니다 — 대기 중인 저장 요청 ${status.pending}건. ${status.reason}`);
+  else if (status.pending > 0 && sync.state() === 'waiting') parts.push(`반영을 기다리는 저장 요청 ${status.pending}건이 있습니다.`);
+  if (status.quarantined > 0) parts.push(`적용하지 않고 보관한 저장 요청 ${status.quarantined}건이 있습니다(${status.quarantinedReasons.join(' / ')}).${status.quarantinedErrors ? ' 오류로 보관된 요청은 다시 시도할 수 있습니다.' : ' 필요한 변경은 편집기에서 다시 입력해 주세요.'}`);
+  el.hidden = parts.length === 0;
+  el.querySelector('.text').textContent = parts.join(' ');
+  $('queueRetry').hidden = !(status.state === 'blocked' || status.pending > 0 || status.quarantinedErrors > 0);
+}
+$('queueRetry').addEventListener('click', async () => {
+  $('queueRetry').disabled = true;
+  try { showQueueStatus(await DraftStore.retryQueue()); sync.flush(); } finally { $('queueRetry').disabled = false; }
+});
 $('conflictOpen').addEventListener('click', openConflictDialog);
 function escapeHtml(value) { const d = document.createElement('div'); d.textContent = value; return d.innerHTML; }
 function list(className, lines) { return `<ul class="${className}">${lines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`; }

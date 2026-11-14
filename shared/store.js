@@ -2,7 +2,8 @@
   // P1-R3 저장 구조 (docs/storage-design.md)
   //  - 팝업·편집기는 draft 를 직접 쓰지 않는다. 변경을 요청으로 만들어 자기 키 draftOp:<requestId> 에 기록하고,
   //    background service worker(shared/coordinator.js)가 유일한 작성자로서 순서대로 적용한다.
-  //  - 성공은 background 가 draft 쓰기를 마친 뒤의 응답, 또는 draft.appliedOps 에 requestId 가 나타난 것으로만 판단한다.
+  //  - 성공은 background 가 draft 쓰기를 마친 뒤의 응답, 또는 draft.done(영속 완료 기록)에 requestId 가 나타난 것으로만 판단한다.
+  //  - requestId 앞부분에 생성 시각을 넣는다(r1-<base36 ms>-…). background 는 재전송 때도 이 시각으로 만료 여부를 판정한다.
   const KEY = 'draft';
   const OP_PREFIX = 'draftOp:';
   const CONFLICT_PREFIX = 'draftConflict:';
@@ -14,7 +15,16 @@
   const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
   const now = () => new Date().toISOString();
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const newRequestId = () => (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+  const newRequestId = () => `r1-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
+  const REJECTED_PREFIX = 'draftOpRejected:';
+  const QUEUE_STATUS_KEY = 'draftQueueStatus';
+  // 적용 여부: 영속 완료 기록(done) 우선, P1-R3 형식(appliedOps)도 인정
+  const isApplied = (draft, requestId) => Boolean(draft?.done?.[requestId]) || Boolean(draft?.appliedOps?.includes(requestId));
+  const appliedResult = (draft, requestId) => {
+    const cached = draft?.opResults?.[requestId] || {};
+    const done = draft?.done?.[requestId] || {};
+    return { ...cached, status: cached.status || done.s || 'applied', conflictKey: cached.conflictKey ?? done.k ?? null, requestId, draft };
+  };
   const cleanDraft = raw => {
     const draft = { ...defaultDraft(), ...(raw || {}) };
     draft.items = (draft.items || []).filter(item => !isPromotionRow(item));
@@ -28,9 +38,7 @@
     return new Promise(resolve => {
       let done = false;
       const finish = value => { if (done) return; done = true; chrome.storage.onChanged?.removeListener?.(listener); clearTimeout(timer); resolve(value); };
-      const check = draft => draft?.appliedOps?.includes(requestId)
-        ? finish({ ...(draft.opResults?.[requestId] || {}), status: draft.opResults?.[requestId]?.status || 'applied', requestId, draft })
-        : null;
+      const check = draft => isApplied(draft, requestId) ? finish(appliedResult(draft, requestId)) : null;
       const listener = (changes, area) => { if (area === 'local' && changes[KEY]) check(changes[KEY].newValue); };
       const timer = setTimeout(() => finish(null), timeout);
       chrome.storage.onChanged?.addListener(listener);
@@ -66,21 +74,43 @@
   function watchApplied(requestId, callback) {
     const listener = (changes, area) => {
       const draft = area === 'local' && changes[KEY]?.newValue;
-      if (draft?.appliedOps?.includes(requestId)) {
+      if (isApplied(draft, requestId)) {
         chrome.storage.onChanged.removeListener?.(listener);
-        callback({ ...(draft.opResults?.[requestId] || {}), requestId, draft });
+        callback(appliedResult(draft, requestId));
       }
     };
     chrome.storage.onChanged?.addListener(listener);
     return () => chrome.storage.onChanged.removeListener?.(listener);
   }
   // 저장소의 모든 미해결 충돌 기록(오래된 순). 메모리 상태가 아니라 항상 저장소에서 읽는다.
+  //  해결 완료 증거(draft.resolved)가 있는 잔여 키는 미해결이 아니다(background 가 정리 예정).
   async function listConflicts() {
     const all = (await chrome.storage.local.get(null)) || {};
+    const resolved = all[KEY]?.resolved || {};
     return Object.entries(all)
-      .filter(([key, value]) => key.startsWith(CONFLICT_PREFIX) && value)
+      .filter(([key, value]) => key.startsWith(CONFLICT_PREFIX) && value && !resolved[key.slice(CONFLICT_PREFIX.length)])
       .map(([key, value]) => ({ key, id: value.id || key.slice(CONFLICT_PREFIX.length), ...value }))
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)));
+  }
+
+  // 저장 대기열 상태: background 정체 원인, 대기 요청 수, 적용하지 않고 보관(격리)한 요청 수와 사유
+  async function queueStatus() {
+    const all = (await chrome.storage.local.get(null)) || {};
+    const status = all[QUEUE_STATUS_KEY] || {};
+    const quarantined = Object.entries(all).filter(([key]) => key.startsWith(REJECTED_PREFIX)).map(([, value]) => value);
+    return {
+      state: status.state || 'ok', kind: status.kind || '', reason: status.reason || '', since: status.at || '',
+      pending: Object.keys(all).filter(key => key.startsWith(OP_PREFIX)).length,
+      quarantined: quarantined.length,
+      quarantinedErrors: quarantined.filter(entry => entry?.kind === 'error').length,
+      quarantinedReasons: [...new Set(quarantined.map(entry => entry?.reason).filter(Boolean))]
+    };
+  }
+  // 사용자 복구: 오류로 보관된 요청 다시 대기열에 넣기 + 남은 요청 처리 다시 시도
+  async function retryQueue() {
+    try { await chrome.runtime.sendMessage({ type: 'DRAFT_REQUEUE' }); } catch (error) { /* background 기동 실패는 상태 조회로 안내 */ }
+    try { await chrome.runtime.sendMessage({ type: 'DRAFT_PROCESS' }); } catch (error) { /* 위와 같음 */ }
+    return queueStatus();
   }
 
   // 편집기 동기화
@@ -88,7 +118,10 @@
   //  - 저장 요청은 한 번에 하나(직렬화). 요청에는 품목별 baseRev 를 담아 background 가 다른 창의 변경과 비교한다.
   //  - 저장소 변경(다른 창의 요청 반영)을 받으면, 편집기에서 고치지 않은 품목만 새 값으로 바꾸고,
   //    고친 품목은 편집기 값과 기존 baseRev 를 유지한다 → 다음 저장 때 background 가 충돌을 감지·보존한다.
-  function createEditorSync({ getItems, setItems, delay = 250, onState = () => {}, onConflicts = () => {} }) {
+  function createEditorSync({ getItems, setItems, delay = 250, onState = () => {}, onConflicts = () => {}, onQueueStatus = () => {} }) {
+    let queueTimer = null;
+    // 대기열 상태 변화(정체·격리·대기 요청)는 짧게 모아서 한 번 조회해 알린다.
+    const onQueue = () => { clearTimeout(queueTimer); queueTimer = setTimeout(async () => { try { onQueueStatus(await queueStatus()); } catch (error) { console.error(error); } }, 30); };
     const cmp = item => {
       if (!item) return 'null';
       const normalized = HelperUtils.normalizeItem({ ...item, id: item.id || 'noid' });
@@ -179,6 +212,12 @@
       const result = await submit({ type: 'patch', source: 'editor', requestId: inflight.requestId, baseSeq, changes: [...inflight.changes.values()] });
       if (!inflight || inflight.requestId !== result.requestId) return; // 저장소 변경 통지로 이미 처리됨
       if (['applied', 'duplicate'].includes(result.status) && result.draft) return finishInflight(result);
+      if (result.status === 'rejected') {
+        inflight = null;
+        lastError = new Error(result.reason || '저장 요청이 적용되지 않고 보관되었습니다.');
+        emit();
+        return;
+      }
       inflight.waiting = true;
       lastError = result.status === 'error' ? new Error(result.error || '저장 요청을 적용하지 못했습니다.') : null;
       emit();
@@ -221,19 +260,21 @@
       if (area !== 'local') return;
       if (changesMap[KEY]) {
         const raw = changesMap[KEY].newValue;
-        if (inflight && raw?.appliedOps?.includes(inflight.requestId)) {
-          finishInflight({ ...(raw.opResults?.[inflight.requestId] || {}), requestId: inflight.requestId, draft: raw });
+        if (inflight && isApplied(raw, inflight.requestId)) {
+          finishInflight(appliedResult(raw, inflight.requestId));
         } else {
           adopt(raw);
           emit();
         }
       }
-      if (Object.keys(changesMap).some(key => key.startsWith(CONFLICT_PREFIX))) refreshConflicts();
+      if (Object.keys(changesMap).some(key => key.startsWith(CONFLICT_PREFIX)) || changesMap[KEY]?.newValue?.resolved) refreshConflicts();
+      if (Object.keys(changesMap).some(key => key.startsWith(REJECTED_PREFIX) || key === QUEUE_STATUS_KEY || key.startsWith(OP_PREFIX))) onQueue();
     }
     function initialize(raw) {
       setBase(raw);
       chrome.storage.onChanged?.addListener(onStorageChanged);
       emit();
+      onQueue();
       return refreshConflicts();
     }
     // 충돌 해결 요청. 반환: 'applied' | 'stale' | 'error' | 'invalid' | 'pending'
@@ -256,5 +297,5 @@
       hasUnsaved: () => Boolean(inflight) || Boolean(timer) || Boolean(lastError) || dirty()
     };
   }
-  window.DraftStore = { load, readRaw, submit, watchApplied, listConflicts, defaultDraft, cleanDraft, createEditorSync, newRequestId };
+  window.DraftStore = { load, readRaw, submit, watchApplied, listConflicts, queueStatus, retryQueue, defaultDraft, cleanDraft, createEditorSync, newRequestId };
 })();

@@ -2,6 +2,7 @@
 <header><div><p class="eyebrow">에듀파인 품의 도우미</p><h1>품의 편집기</h1></div><button type="button" class="save-state" id="saveState" aria-live="polite" disabled>자동 저장됨</button></header>
 <main>
   <div id="syncNotice" class="sync-notice" role="status" hidden><span class="text"></span></div>
+  <div id="queueNotice" class="sync-notice conflict" role="alert" hidden><span class="text"></span> <button type="button" id="queueRetry" class="secondary">다시 시도</button></div>
   <div id="conflictNotice" class="sync-notice conflict" role="alert" hidden><span class="text"></span> <button type="button" id="conflictOpen" class="secondary">충돌 해결</button></div>
   <section class="card"><div class="section-head"><div><h2>구입 품목</h2><p>총금액을 입력하면 수량 기준 단가가 자동 계산됩니다. 확인 필요 표시가 있는 행은 장바구니를 보고 직접 확인해 주세요.</p></div><button id="addBtn" class="secondary">+ 직접 추가</button></div>
     <div class="table-wrap"><table><thead><tr><th>#</th><th>품명</th><th>옵션</th><th>수량</th><th>단가</th><th>총금액</th><th>출처</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>

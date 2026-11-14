@@ -59,7 +59,7 @@ async function prepare() {
 for (const n of [300, 301, 1000, 1200]) {
   test(`R10-3: 요청 ${n}건 처리 후 같은 requestId 를 다시 보내도 삭제한 상품이 부활하지 않고 충돌·백업이 보존된다`, async () => {
     const { storage, DS, opA, unresolvedId, backups } = await prepare();
-    addFillers(storage, n, Date.now() + 1000);
+    addFillers(storage, n, Date.now() + 1);
     await drain(storage);
     const again = await DS.submit({ ...opA });
     assert.notEqual(again.status, 'applied', `재적용됨 (${again.status})`);
@@ -91,7 +91,7 @@ test('R10-3: 적용 후 요청 키 삭제가 계속 실패해도(정리 실패) 
   assert.deepEqual(opKeys(storage), [`draftOp:${opA.requestId}`], '정리 실패 재현');
   const id = findId(storage, '부활하면 안 되는 상품');
   await DS.submit({ type: 'patch', source: 'editor', changes: [{ id, item: null, baseRev: revOf(storage, id) }] });
-  addFillers(storage, 1200, Date.now() + 1000);
+  addFillers(storage, 1200, Date.now() + 1);
   await process(storage);
   assert.ok(await waitFor(() => opKeys(storage).length === 1, 60000), '정리 실패 요청 외 다른 요청이 막힘');
   assert.ok(!names(storage).includes('부활하면 안 되는 상품'), '정리되지 않은 요청이 재적용됨');
@@ -115,7 +115,7 @@ test('R10-3: worker 가 적용 직후 중단되고 재시작한 뒤 많은 요�
   await waitFor(() => opKeys(storage).length === 0);
   const id = findId(storage, '중단 직후 상품');
   await DS.submit({ type: 'patch', source: 'editor', changes: [{ id, item: null, baseRev: revOf(storage, id) }] });
-  addFillers(storage, 1100, Date.now() + 1000);
+  addFillers(storage, 1100, Date.now() + 1);
   await drain(storage);
   const again = await DS.submit({ ...opA });
   assert.notEqual(again.status, 'applied');
@@ -155,7 +155,7 @@ test('R10-3: draft 저장 실패 후 같은 요청을 중복 재시도해도 한
 // ---- R10-4: 충돌 해결 기록 영속성 ------------------------------------------------------
 test('R10-4: 충돌 해결 후 100건 넘게 처리한 뒤 같은 해결 요청이 다시 발견돼도 충돌을 되살리거나 백업을 덮어쓰지 않는다', async () => {
   const { storage, resolveOp, backups, unresolvedId } = await prepare();
-  addFillers(storage, 150, Date.now() + 1000);
+  addFillers(storage, 150, Date.now() + 1);
   await drain(storage);
   storage.data[`draftOp:${resolveOp.requestId}`] = { ...resolveOp, createdAt: new Date().toISOString() };
   await drain(storage);
@@ -175,14 +175,14 @@ test('R10-4 (Codex 반례): 해결 시 충돌 키 정리에 실패한 뒤 100건
   const record = storage.data[conflictKey];
   assertSaved(await DS.submit(resolveOp));
   const backups = backupEntries(storage);
-  addFillers(storage, 150, Date.now() + 1000);
+  addFillers(storage, 150, Date.now() + 1);
   await drain(storage);
   // 해결은 완료(draft 반영)됐지만 충돌 키·요청 키 정리가 실패해 남은 상태를 만든다(결과 캐시는 100건 한도로 밀려남).
   storage.data[conflictKey] = record;
   storage.data[`draftOp:${resolveOp.requestId}`] = { ...resolveOp, createdAt: new Date().toISOString() };
   await drain(storage);
   assert.equal(storage.data[conflictKey], undefined, '해결 완료 충돌 키가 남음');
-  assert.deepEqual(await DS.listConflicts(), []);
+  assert.equal((await DS.listConflicts()).length, 0);
   assert.deepEqual(backupEntries(storage), backups, '백업 덮어쓰기');
   assert.equal(storage.data.draft.items.find(item => item.id === 'p2').name, '풀 Y');
 });
@@ -198,7 +198,7 @@ test('R10-4: 해결 후 충돌 키·요청 키 삭제가 실패해도 해결 완
   const resolved = await DS.submit({ type: 'resolve', source: 'editor', conflictId: c1.requestId, choices: { p2: 'current' } });
   assertSaved(resolved);
   assert.ok(storage.data[conflictKey], '정리 실패 재현(충돌 키 잔존)');
-  assert.deepEqual(await DS.listConflicts(), [], '해결 완료된 충돌을 미해결로 표시');
+  assert.equal((await DS.listConflicts()).length, 0, '해결 완료된 충돌을 미해결로 표시');
   storage.failRemove = null;
   await drain(storage);
   assert.equal(storage.data[conflictKey], undefined, '잔여 충돌 키 정리 안 됨');
@@ -211,7 +211,7 @@ test('R10-4: 해결 완료 증거가 없는 충돌 키는 기록이 남아 있�
     'draftConflict:orphan': { id: 'orphan', createdAt: '2026-11-14T00:00:00.000Z', source: 'editor', items: [{ itemId: 'p2', kind: 'both-modified', incoming: { ...P1_ITEMS()[2], name: '보존된 값' }, current: P1_ITEMS()[2], currentRev: 0 }] }
   });
   const DS = await client(storage);
-  addFillers(storage, 120, Date.now() + 1000);
+  addFillers(storage, 120, Date.now() + 1);
   await drain(storage);
   assert.ok(storage.data['draftConflict:orphan'], '증거 없이 충돌 기록 삭제');
   assert.equal((await DS.listConflicts()).length, 1);
@@ -232,7 +232,7 @@ test('R10-4: 해결 직후 worker 가 중단돼도 재시작 후 충돌을 다�
   assert.deepEqual(conflictKeys(storage), []);
   assert.equal(Object.keys(backupEntries(storage)).length, 1);
   assert.equal(storage.data.draft.items.find(item => item.id === 'p2').name, '풀 Y');
-  addFillers(storage, 1100, Date.now() + 1000);
+  addFillers(storage, 1100, Date.now() + 1);
   await drain(storage);
   assert.deepEqual(conflictKeys(storage), []);
   assert.equal(Object.keys(backupEntries(storage)).length, 1);
@@ -240,7 +240,7 @@ test('R10-4: 해결 직후 worker 가 중단돼도 재시작 후 충돌을 다�
 
 test('R10-4: 오래된 백업은 많은 요청 처리 후에도 보존되고, 해결된 잔여 키는 편집기 Excel 을 막지 않지만 미해결 충돌은 막는다', async () => {
   const { storage, backups } = await prepare();
-  addFillers(storage, 1100, Date.now() + 1000);
+  addFillers(storage, 1100, Date.now() + 1);
   await drain(storage);
   assert.deepEqual(backupEntries(storage), backups);
   const editor = await openEditor(storage);

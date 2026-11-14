@@ -73,12 +73,13 @@ $('extractBtn').addEventListener('click', async () => {
     const op = { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen };
     const signature = JSON.stringify([op.mall, chosen.map(HelperUtils.dedupKey)]);
     if (!importRequest || importRequest.signature !== signature || importRequest.done) {
-      importRequest = { signature, requestId: DraftStore.newRequestId(), done: false };
+      // 재시도 때 내용(baseSeq 포함)이 바뀌면 같은 requestId 의 다른 요청으로 보관되므로, 처음 만든 요청을 그대로 다시 보낸다.
+      importRequest = { signature, done: false, op: { ...op, requestId: DraftStore.newRequestId(), createdAt: new Date().toISOString() } };
     }
     message('가져온 품목을 저장하는 중…');
     let applied;
     try {
-      applied = await DraftStore.submit({ ...op, requestId: importRequest.requestId });
+      applied = await DraftStore.submit(importRequest.op);
     } catch (error) {
       throw new Error(`저장 실패: 가져온 품목을 저장하지 못했습니다(${error.message}). 다시 시도해 주세요.`);
     }
@@ -88,6 +89,10 @@ $('extractBtn').addEventListener('click', async () => {
       // 확인 필요 건수는 refresh() 가 #review 영역에 표시한다.
       message(importedMessage(applied));
       return;
+    }
+    if (applied.status === 'rejected') {
+      importRequest.done = true; // 다음 시도는 새 요청으로
+      throw new Error(`저장되지 않음: ${applied.reason || '요청이 적용되지 않고 보관되었습니다.'} 장바구니를 다시 가져와 주세요.`);
     }
     // 요청은 기록됐지만 반영을 확인하지 못함 → 성공으로 표시하지 않는다. 이 창이 열려 있으면 반영 시 알린다.
     DraftStore.watchApplied(applied.requestId, async later => {
