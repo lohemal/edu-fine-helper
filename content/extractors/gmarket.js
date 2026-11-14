@@ -159,52 +159,30 @@
     const score = entry => (entry.parsed.status !== 'unknown' ? 1000 : 0) + entry.groupDepth;
     return score(b) > score(a) ? b : a;
   }
-  // P1-R08 / P1-R3: 같은 상품 집합을 담당하는 행들에서 배송 정책 문구와 실제 청구액 표시를 분리해 판정한다.
-  //  청구액 근거(chargedEvidence)는 다음 두 가지가 함께 확인될 때만 인정한다.
-  //   1) 화면에 보이는 문구가 합계·청구액을 뜻한다: "배송비 합계", "결제(예정) 배송비", "청구 배송비", "최종 배송비"
-  //   2) 같은 영역(상품 링크를 포함하지 않는 범위)에 표시된 선택 상품 수("선택상품 N개", "N개 상품 선택")가
-  //      이 배송비가 담당하는 상품 중 실제로 체크된 수와 같다 → 현재 선택 범위 기준으로 계산된 값
-  //  CSS 클래스명·id(sum/total/charge 등)는 근거로 쓰지 않는다(policy-total 같은 정책 요소 오판 방지).
-  //  선택 수가 다르거나 aria-busy="true"(갱신 중)이면 갱신 전 값일 수 있으므로 unknown.
-  //  - 정책 문구가 없으면 기존처럼 가장 확실한 행(조건 없는 "배송비 3,000원" 등)을 사용한다.
-  //  - 정책 문구가 있으면 청구액 근거가 확인된 행만 사용하고, 없으면 unknown 이다.
-  const CHARGED_LABEL = /배송비\s*합계|합계\s*배송비|결제\s*(?:예정\s*)?배송비|청구\s*배송비|최종\s*배송비/;
-  const SCOPE_COUNT = /선택\s*(?:한\s*)?상품\s*(\d+)\s*개|(\d+)\s*개\s*상품\s*선택|선택\s*(\d+)\s*개/;
-  function chargedEvidence(row, coverage, byId) {
-    if (!CHARGED_LABEL.test(row.textContent || '')) return null;
+  // P1-R08 / P1-R4: 같은 상품 집합을 담당하는 행들에서 배송 정책 문구와 청구액 표시를 판정한다.
+  //  - 정책 문구(조건금액·조건부 무료·지역 추가요금·정책/예시/안내/기준/예상/참고 문맥)가 하나라도 있으면
+  //    그 배송 그룹의 청구액은 확정하지 않는다(unknown). "선택상품 N개 · 배송비 합계" 같은 표시도 정책 예시에
+  //    똑같이 나타날 수 있고(Codex 반례), 실제 G마켓 DOM 에서 청구액 영역을 구분할 근거를 확보하지 못했기 때문이다.
+  //    CSS 클래스명·id·선택 수 일치 같은 추측 근거는 쓰지 않는다.
+  //  - 갱신 중(aria-busy="true") 영역 안의 금액은 갱신 전 값일 수 있으므로 unknown.
+  //  - 정책 문구가 없으면 기존처럼 가장 확실한 행(조건 없는 "배송비 3,000원", "배송비 무료" 등)을 사용한다.
+  const isBusy = row => {
     for (let node = row; node && node !== document.body; node = node.parentElement) {
-      if (node.getAttribute?.('aria-busy') === 'true') return { stale: true, reason: '합계 갱신 중 표시' };
+      if (node.getAttribute?.('aria-busy') === 'true') return true;
     }
-    const selected = coverage.filter(id => byId.get(id)?.selected).length;
-    for (let node = row; node && node !== document.body; node = node.parentElement) {
-      if (node.matches?.(PRODUCT_LINKS) || node.querySelector?.(PRODUCT_LINKS)) break;
-      const match = String(node.innerText || node.textContent || '').match(SCOPE_COUNT);
-      if (match) {
-        const scope = Number(match[1] || match[2] || match[3]);
-        return scope === selected
-          ? { scope }
-          : { stale: true, reason: `합계의 선택 상품 수(${scope}개)가 실제 체크 수(${selected}개)와 다름 — 갱신 전 값일 수 있음` };
-      }
-    }
-    return null;
-  }
-  function resolveRows(rows, coverage, byId) {
+    return false;
+  };
+  function resolveRows(rows) {
     const pick = list => list.reduce((a, b) => betterRow(a, b));
-    const marked = rows.map(row => {
-      if (row.parsed.policy || row.parsed.status === 'unknown') return row;
-      const evidence = chargedEvidence(row.row, coverage, byId);
-      if (!evidence) return row;
-      if (evidence.stale) return { ...row, parsed: { status: 'unknown', amount: 0, evidence: evidence.reason.slice(0, 80) } };
-      return { ...row, scopeVerified: true, parsed: { ...row.parsed, evidence: `청구 배송비 표시(선택 상품 ${evidence.scope}개 합계): ${row.parsed.evidence}`.slice(0, 80) } };
-    });
-    const verified = marked.filter(row => row.scopeVerified);
-    if (verified.length) return pick(verified);
+    const marked = rows.map(row => !row.parsed.policy && row.parsed.status !== 'unknown' && isBusy(row.row)
+      ? { ...row, parsed: { status: 'unknown', amount: 0, evidence: '배송비 표시가 갱신 중(aria-busy)이라 갱신 전 값일 수 있음' } }
+      : row);
     const policies = marked.filter(row => row.parsed.policy);
     if (!policies.length) return pick(marked);
     const known = marked.filter(row => !row.parsed.policy && row.parsed.status !== 'unknown');
     if (!known.length) return pick(policies);
     const plain = pick(known);
-    return { ...plain, parsed: { status: 'unknown', amount: 0, policy: true, evidence: `정책 문구와 일반 표시만 있어 청구액 미확인: ${plain.parsed.evidence}`.slice(0, 80) } };
+    return { ...plain, parsed: { status: 'unknown', amount: 0, policy: true, evidence: `정책 문구가 함께 있어 청구액 미확인: ${plain.parsed.evidence}`.slice(0, 80) } };
   }
   function resolveByKey(rows, keyOf, coverageOf, byId) {
     const lists = new Map();
@@ -213,7 +191,7 @@
       if (!lists.has(key)) lists.set(key, []);
       lists.get(key).push(row);
     }
-    return [...lists.values()].map(list => ({ ...resolveRows(list, coverageOf(list[0]), byId), texts: list.map(row => row.text).join(' ') }));
+    return [...lists.values()].map(list => ({ ...resolveRows(list), texts: list.map(row => row.text).join(' ') }));
   }
   // 카드 하단 배송비(P1-R04)
   //  상품 카드마다 배송비가 표시될 때, 그 금액이 상품별인지 판매자(묶음) 단위인지를 판단할 근거를 찾는다.
@@ -250,7 +228,7 @@
     }
     return out;
   }
-  const fromRow = (row, coverage) => ({ coverage, status: row.parsed.status, amount: row.parsed.amount, evidence: row.parsed.evidence, scopeVerified: Boolean(row.scopeVerified) });
+  const fromRow = (row, coverage) => ({ coverage, status: row.parsed.status, amount: row.parsed.amount, evidence: row.parsed.evidence });
   function cardGroups(cardRows, entries, byId) {
     const buckets = new Map();
     for (const row of cardRows) {
@@ -294,8 +272,6 @@
   function applySelectionScope(group, entries, byId) {
     const selected = group.coverage.filter(id => byId.get(id).selected);
     if (!selected.length || selected.length === group.coverage.length || group.status !== 'paid') return group;
-    // 합계 영역의 선택 상품 수가 실제 체크 수와 일치함을 확인한 금액은 이미 선택 범위 기준 값이다.
-    if (group.scopeVerified) return group;
     const anchors = group.coverage.map(id => sellerAnchor(byId.get(id), entries));
     const keys = new Set(anchors.map(anchor => anchor ? anchor.key : null));
     const singleSeller = keys.size === 1 && !keys.has(null);

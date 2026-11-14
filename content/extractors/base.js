@@ -64,6 +64,8 @@
   const SURCHARGE_BEFORE = /(?:도서\s*산간|산간|제주|추가\s*배송비|반품\s*(?:배송비)?|교환\s*(?:배송비)?)\s*(?:지역)?\s*[:：]?\s*$/;
   // "배송비 합계 3,000원"의 "합계"는 배송비 금액 표시이므로 기타 금액으로 보지 않는다(P1-R3).
   const OTHER_BEFORE = /(?:상품\s*금액|결제\s*(?:예정\s*)?금액|(?<!배송비\s{0,3})합계|총\s*금액|할인|쿠폰|적립|판매가|상품가|최소\s*(?:구매|주문|결제)?\s*금액|(?:구매|주문)\s*금액)\s*[:：]?\s*$/;
+  // 청구액이 아닌 설명 문맥. "결제예정금액"의 "예정"은 포함하지 않는다.
+  const NON_CHARGE = /정책|예시|안내|예상|참고|기준/;
   const clip = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const wonText = value => `${value.toLocaleString('ko-KR')}원`;
 
@@ -119,6 +121,7 @@
     else if (frees.some(token => token.conditional)) parts.push('조건부 무료');
     const surcharges = amounts.filter(token => token.kind === 'surcharge').map(token => wonText(token.value));
     if (surcharges.length) parts.push(`추가요금 ${surcharges.join(', ')}`);
+    if (NON_CHARGE.test(text)) parts.push(`비청구 문맥(${text.match(NON_CHARGE)[0]})`);
     return `배송 정책 문구(현재 청구액 미확인): ${parts.join(' · ')}`.slice(0, 80);
   }
   function parseShipping(raw) {
@@ -130,7 +133,9 @@
     const feeValues = [...new Set(fees.map(token => token.value))];
     const unconditionalFree = frees.some(token => !token.conditional);
     const conditional = amounts.some(token => token.kind === 'condition') || frees.some(token => token.conditional);
-    const policy = conditional || amounts.some(token => token.kind === 'surcharge');
+    // P1-R4: 정책·예시·안내·기준·예상·참고 문맥의 금액은 청구액이 아니다(예: "정책 예시: 배송비 합계 3,000원").
+    const nonCharge = NON_CHARGE.test(text);
+    const policy = conditional || nonCharge || amounts.some(token => token.kind === 'surcharge');
     if (policy) {
       return { status: 'unknown', amount: 0, policy: true, candidates: feeValues, evidence: policyEvidence(text, amounts, frees, feeValues) };
     }
