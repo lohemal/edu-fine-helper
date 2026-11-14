@@ -22,6 +22,20 @@
     return shipping;
   };
 
+  // P2-1 규격·옵션
+  //  - option     : Excel "규격" 열 값. v1.1.1 저장 데이터와 호환되도록 필드명을 유지한다.
+  //                 필드가 없을 때(이전 형식·새 행)만 v1.1.1 기본값 EA 를 쓰고, 사용자가 입력하거나 비운 값은 그대로 둔다
+  //                 (앞뒤 공백만 정리). 배송비 행은 규격이 없다.
+  //  - optionText : 쇼핑몰 장바구니에 표시된 옵션 원문(색상·크기·용량 등). 규격·상품명과 섞지 않고 별도로 보존하며,
+  //                 확인된 경우에만 둔다(없는 옵션을 만들지 않음). Excel 열은 추가하지 않는다.
+  const DEFAULT_SPEC = 'EA';
+  const normalizeSpec = (item, shippingRow) => {
+    if (shippingRow) return '';
+    if (item.option === undefined || item.option === null) return DEFAULT_SPEC;
+    return String(item.option).trim();
+  };
+  const cleanOptionText = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+
   const normalizeItem = (item = {}) => {
     const name = cleanName(item.name);
     const shippingRow = name === SHIPPING_NAME;
@@ -31,7 +45,8 @@
     // 사용자가 1 이상을 입력하면 그 값으로 확정된다.
     const quantityUnknown = !shippingRow && item.quantityStatus === 'unknown' && rawQuantity < 1;
     const quantity = quantityUnknown ? 0 : Math.max(1, rawQuantity || 1);
-    const option = shippingRow ? '' : 'EA';
+    const option = normalizeSpec(item, shippingRow);
+    const optionText = shippingRow ? '' : cleanOptionText(item.optionText);
     const normalized = {
       id: item.id || crypto.randomUUID(),
       selected: item.selected !== false,
@@ -40,6 +55,7 @@
       source: item.source || '직접 추가',
       url: item.url || ''
     };
+    if (optionText) normalized.optionText = optionText;
     if (quantityUnknown) normalized.quantityStatus = 'unknown';
     if (item.sellerKey) normalized.sellerKey = String(item.sellerKey);
     if (shippingRow) normalized.shipping = normalizeShipping(item, totalPrice);
@@ -97,11 +113,13 @@
     ];
   };
 
-  // 다시 가져올 때 중복 판정 키. 일반 품목은 v1.1.1 규칙(품명+옵션+총금액)을 유지하고,
+  // 다시 가져올 때 중복 판정 키. 일반 품목은 v1.1.1 규칙(품명+규격+총금액)을 유지하고,
+  // P2-1: 쇼핑몰 옵션 원문이 있으면 키에 더해, 같은 이름·같은 금액의 서로 다른 옵션 상품을 하나로 합치지 않는다
+  // (옵션이 없는 품목의 키는 v1.1.1 과 같다).
   // 배송비는 판매자(배송 그룹)별로 구분해 서로 다른 판매자의 동일 금액·미확인 배송비가 사라지지 않게 한다.
   const dedupKey = raw => {
     const item = normalizeItem(raw);
-    const base = `${item.name}|${item.option}|${item.totalPrice}`;
+    const base = `${item.name}|${item.option}|${item.totalPrice}${item.optionText ? `|opt:${item.optionText}` : ''}`;
     return isShipping(item) ? `${base}|${item.source}|${item.sellerKey || ''}` : base;
   };
 
