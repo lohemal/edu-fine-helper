@@ -136,6 +136,45 @@ async function openEditor(storage, { confirmAnswer = true } = {}) {
   return page;
 }
 
+// 실제 popup/popup.html + popup.js 구동. 장바구니 추출 결과(extraction)를 content script 응답으로 돌려준다.
+async function openPopup(storage, extraction, { url = 'https://cart.gmarket.co.kr/ko/cart' } = {}) {
+  const html = fs.readFileSync(path.join(ROOT, 'popup/popup.html'), 'utf8').replace(/<script[^>]*><\/script>/g, '');
+  const dom = new JSDOM(html, { url: 'https://extension.test/popup/popup.html', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const ownListeners = new Set();
+  const chrome = chromeStub(storage, ownListeners);
+  chrome.tabs = { query: async () => [{ id: 1, url }], sendMessage: async () => clone(extraction) };
+  chrome.scripting = { executeScript: async () => {} };
+  window.chrome = chrome;
+  for (const file of ['shared/store.js', 'shared/utils.js', 'popup/popup.js']) {
+    window.eval(fs.readFileSync(path.join(ROOT, file), 'utf8'));
+  }
+  await sleep(20);
+  const $ = id => window.document.getElementById(id);
+  return {
+    window, $,
+    message: () => $('message').textContent,
+    // 가져오기 버튼을 누르고 처리가 끝날 때까지(메시지가 '읽는 중'에서 바뀔 때까지) 기다린다.
+    async importCart(timeout = 2000) {
+      $('extractBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      const started = Date.now();
+      while (/읽는 중|연결하는 중/.test($('message').textContent) && Date.now() - started < timeout) await sleep(5);
+      return $('message').textContent;
+    },
+    close() { for (const fn of ownListeners) storage.listeners.delete(fn); }
+  };
+}
+// 장바구니 다시 가져오기 결과 (G마켓 품목을 새 품목으로 교체)
+const GMARKET_IMPORT = () => ({
+  ok: true, mall: 'G마켓', detectedLinks: 1, detectedRoots: 1, namedItems: 1, pricedItems: 1,
+  items: [
+    { id: 'g-new', selected: true, name: '팝업에서 새로 가져온 상품', option: 'EA', quantity: 2, totalPrice: 7000, source: 'G마켓', sellerKey: 'gm-group-1', url: '' },
+    { id: 'g-ship', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 2500, source: 'G마켓', sellerKey: 'gm-group-1', shipping: { status: 'paid', sellerKey: 'gm-group-1', evidence: '배송비 2,500원' }, url: '' }
+  ]
+});
+// 외부 저장소의 모든 편집 충돌 기록
+const conflictRecords = storage => Object.entries(storage.data).filter(([key]) => key.startsWith('draftConflict:')).map(([, value]) => value);
+
 // 시드 데이터
 const seedDraft = items => ({ draft: { items, updatedAt: '2026-11-01T00:00:00.000Z' } });
 const P1_ITEMS = () => [
@@ -145,4 +184,4 @@ const P1_ITEMS = () => [
   { id: 's2', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 0, source: '11번가', sellerKey: 's77', shipping: { status: 'unknown', sellerKey: 's77', evidence: '배송비 영역 없음' }, url: '' }
 ];
 
-module.exports = { createStorage, openEditor, seedDraft, P1_ITEMS, sleep, clone };
+module.exports = { createStorage, openEditor, openPopup, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, clone };
