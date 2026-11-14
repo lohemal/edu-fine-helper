@@ -1,7 +1,8 @@
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>품의 편집기</title><link rel="stylesheet" href="editor.css"></head><body>
 <header><div><p class="eyebrow">에듀파인 품의 도우미</p><h1>품의 편집기</h1></div><button type="button" class="save-state" id="saveState" aria-live="polite" disabled>자동 저장됨</button></header>
 <main>
-  <div id="syncNotice" class="sync-notice" role="status" hidden><span class="text"></span> <button type="button" class="secondary">다시 불러오기</button></div>
+  <div id="syncNotice" class="sync-notice" role="status" hidden><span class="text"></span></div>
+  <div id="conflictNotice" class="sync-notice conflict" role="alert" hidden><span class="text"></span> <button type="button" id="conflictOpen" class="secondary">충돌 해결</button></div>
   <section class="card"><div class="section-head"><div><h2>구입 품목</h2><p>총금액을 입력하면 수량 기준 단가가 자동 계산됩니다. 확인 필요 표시가 있는 행은 장바구니를 보고 직접 확인해 주세요.</p></div><button id="addBtn" class="secondary">+ 직접 추가</button></div>
     <div class="table-wrap"><table><thead><tr><th>#</th><th>품명</th><th>옵션</th><th>수량</th><th>단가</th><th>총금액</th><th>출처</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
     <div id="empty" class="empty">저장된 품목이 없습니다. 팝업에서 장바구니를 가져오거나 직접 추가해 주세요.</div>
@@ -10,5 +11,6 @@
   <section class="card validation"><div><h2>검증 결과</h2><div id="validation"></div></div><div class="actions"><button id="clearBtn" class="danger">초기화</button><button id="exportBtn" class="primary">Excel 파일 만들기</button></div></section>
 </main>
 <dialog id="detailDialog"><button class="dialog-close" id="dialogClose">×</button><h2>품목 상세</h2><dl id="detail"></dl></dialog>
+<dialog id="conflictDialog" aria-labelledby="conflictTitle"><h2 id="conflictTitle">저장 충돌 확인</h2><p class="note">다른 창(팝업의 장바구니 가져오기, 다른 편집기 창)에서 저장한 품목과 이 편집기의 편집이 겹쳤습니다. 두 버전 모두 보존되어 있으며, 아래에서 선택하기 전에는 어느 쪽도 삭제되지 않습니다.</p><div id="conflictSummary"></div><div id="conflictBody"></div><div class="dialog-actions"><button id="conflictLater" class="secondary">나중에</button><button id="conflictKeepRemote" class="secondary">다른 창 변경 유지</button><button id="conflictKeepLocal" class="secondary">편집기 변경 유지</button><button id="conflictMerge" class="primary" autofocus>병합</button></div></dialog>
 <dialog id="exportDialog" aria-labelledby="exportTitle"><h2 id="exportTitle">내보내기 전 확인</h2><div id="exportBody"></div><div class="dialog-actions"><button id="exportBack" class="secondary" autofocus>돌아가서 확인·수정</button><button id="exportAnyway" class="primary">미확인 항목이 있음을 확인하고 그대로 내보내기</button></div></dialog>
 <script src="../vendor/xlsx.full.min.js"></script><script src="../shared/store.js"></script><script src="../shared/utils.js"></script><script src="editor.js"></script></body></html>

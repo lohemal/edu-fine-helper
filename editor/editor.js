@@ -4,20 +4,28 @@ let draft;
 // P1-R07 자동 저장: 저장 요청은 DraftStore.createAutoSaver 가 순서대로 하나씩 처리한다.
 // 타이핑 중에는 250ms 디바운스, 입력 확정(change)·행 추가/삭제·상태 변경·탭 숨김 시에는 즉시 저장한다.
 // 저장 결과로 draft 를 다시 대입하지 않는다(늦게 끝난 저장이 최신 편집이나 초기화를 되돌리지 않게).
-const SAVE_TEXT = { saving: '저장 중…', pending: '저장 대기 중…', saved: '자동 저장됨', error: '저장 실패 — 눌러서 다시 시도' };
+const SAVE_TEXT = { saving: '저장 중…', pending: '저장 대기 중…', saved: '자동 저장됨', conflict: '저장 충돌 — 확인 필요', error: '저장 실패 — 눌러서 다시 시도' };
 function showSaveState(state, error) {
   const el = $('saveState');
   el.textContent = SAVE_TEXT[state] || state;
-  el.classList.toggle('error', state === 'error');
-  el.disabled = state !== 'error';
+  el.classList.toggle('error', state === 'error' || state === 'conflict');
+  el.disabled = state !== 'error' && state !== 'conflict';
   el.title = state === 'error'
     ? `최근 편집을 저장하지 못했습니다 (${error?.message || '알 수 없는 오류'}). 이 탭을 닫으면 저장되지 않은 편집이 사라질 수 있습니다.`
     : '';
 }
-const saver = DraftStore.createAutoSaver({ getDraft: () => draft, onState: showSaveState });
+const saver = DraftStore.createAutoSaver({
+  getDraft: () => draft,
+  onState: showSaveState,
+  onConflict: record => showConflict(record),
+  onRemote: remote => { draft = remote; render(); showSyncNotice('다른 창에서 변경된 품목을 불러왔습니다.'); }
+});
 function scheduleSave() { saver.markDirty(); }
 function saveNow() { saver.markDirty(); return saver.flush(); }
-$('saveState').addEventListener('click', () => { if (saver.state() === 'error') saver.flush(); });
+$('saveState').addEventListener('click', () => {
+  if (saver.state() === 'error') saver.flush();
+  else if (saver.state() === 'conflict') openConflictDialog();
+});
 // 탭 전환·최소화·닫기 직전에 즉시 저장을 시작한다(완료 여부는 브라우저가 보장하지 않음).
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saver.flush(); });
 window.addEventListener('pagehide', () => { saver.flush(); });
@@ -28,30 +36,82 @@ window.addEventListener('beforeunload', event => {
   event.preventDefault();
   event.returnValue = '';
 });
-// 다른 창(팝업의 장바구니 가져오기 등)이 저장한 내용 반영.
-// 편집기에 저장되지 않은 편집이 없을 때만 자동으로 다시 불러오고, 있으면 덮어쓰기 위험을 알린다.
-chrome.storage.onChanged?.addListener((changes, area) => {
-  if (area !== 'local' || !changes.draft) return;
-  const incoming = changes.draft.newValue;
-  if (incoming && saver.isOwnWrite(incoming.updatedAt)) return;
-  if (saver.hasUnsaved()) {
-    showSyncNotice('다른 창에서 품목이 변경되었습니다. 이 편집기의 저장되지 않은 편집이 저장되면 그 변경을 덮어씁니다. 다른 창의 변경을 보려면 다시 불러오세요.', true);
-    return;
-  }
-  reloadFromStorage('다른 창에서 변경된 품목을 불러왔습니다.');
-});
-async function reloadFromStorage(message) {
-  draft = await DraftStore.load();
-  saver.markClean();
-  render();
-  showSyncNotice(message, false);
-}
-function showSyncNotice(message, withReload) {
+// 다른 창(팝업의 장바구니 가져오기, 다른 편집기 창)의 저장은 saver 가 감지한다(P1-R10).
+//  - 이 편집기에 미저장 편집이 없으면: 새 내용을 불러온다(onRemote).
+//  - 미저장 편집이 있거나, 저장이 서로 엇갈렸으면: 어느 쪽도 덮어쓰지 않고 두 버전을 충돌 기록에 보존한 뒤
+//    사용자에게 병합 / 편집기 변경 유지 / 외부 변경 유지를 묻는다(onConflict).
+function showSyncNotice(message) {
   const el = $('syncNotice');
   el.hidden = false;
   el.querySelector('.text').textContent = message;
-  el.querySelector('button').hidden = !withReload;
 }
+// ---- 저장 충돌 처리 (P1-R10) ----------------------------------------------------------
+let conflictState = null; // { record, merge }
+const describeItem = item => item
+  ? `${item.name || '(품명 없음)'} · 수량 ${item.quantityStatus === 'unknown' ? '확인 필요' : item.quantity} · 총금액 ${HelperUtils.won(item.totalPrice)}${item.shipping ? ` · 배송비 ${({ paid: '유료', free: '무료배송', unknown: '미확인' })[item.shipping.status] || ''}` : ''}`
+  : '삭제됨';
+function showConflict(record) {
+  const merge = HelperUtils.mergeItems(record.base?.items, draft.items, record.remote?.items);
+  conflictState = { record, merge };
+  $('conflictNotice').hidden = false;
+  $('conflictNotice').querySelector('.text').textContent = `다른 창에서 저장한 품목과 이 편집기의 편집이 충돌했습니다. 두 버전 모두 보존되어 있으며, 선택하기 전에는 어느 쪽도 삭제되지 않습니다.`;
+  renderConflictDialog();
+  if (!$('conflictDialog').open) $('conflictDialog').showModal();
+}
+function renderConflictDialog(message = '') {
+  const { record, merge } = conflictState;
+  const auto = merge.entries.filter(entry => !entry.conflict).length;
+  $('conflictSummary').innerHTML = `<p>편집기 버전 <b>${draft.items.length}</b>개 품목 · 다른 창 버전 <b>${(record.remote?.items || []).length}</b>개 품목</p>
+    <p>병합하면 자동 반영 ${auto}개${merge.conflicts.length ? `, 직접 선택이 필요한 품목 <b>${merge.conflicts.length}</b>개` : ''}입니다.</p>${message ? `<p class="conflict-message">${escapeHtml(message)}</p>` : ''}`;
+  $('conflictBody').innerHTML = merge.conflicts.map((conflict, index) => `<fieldset data-key="${escapeHtml(conflict.key)}">
+      <legend>${escapeHtml((conflict.local || conflict.remote).name || '품목')}</legend>
+      <label><input type="radio" name="conflict-${index}" value="local"> 편집기: ${escapeHtml(describeItem(conflict.local))}</label>
+      <label><input type="radio" name="conflict-${index}" value="remote"> 다른 창: ${escapeHtml(describeItem(conflict.remote))}</label>
+    </fieldset>`).join('');
+}
+function openConflictDialog() {
+  if (!conflictState) return;
+  renderConflictDialog();
+  if (!$('conflictDialog').open) $('conflictDialog').showModal();
+}
+function selectedChoices() {
+  const choices = {};
+  for (const fieldset of $('conflictBody').querySelectorAll('fieldset')) {
+    const checked = fieldset.querySelector('input[type=radio]:checked');
+    if (checked) choices[fieldset.dataset.key] = checked.value;
+  }
+  return choices;
+}
+async function applyResolution(items, reason) {
+  const ok = await saver.resolve(items, reason);
+  if (!ok) {
+    // 사용자가 보던 뒤에 다른 창이 또 저장했다 → 최신 외부 버전으로 다시 비교하게 한다.
+    const record = saver.conflict();
+    if (record) { conflictState = { record, merge: HelperUtils.mergeItems(record.base?.items, draft.items, record.remote?.items) }; renderConflictDialog('다른 창에서 다시 변경되어 최신 내용으로 비교를 새로 고쳤습니다. 다시 선택해 주세요.'); }
+    return;
+  }
+  conflictState = null;
+  draft = { ...draft, items };
+  $('conflictDialog').close('resolved');
+  $('conflictNotice').hidden = true;
+  render();
+  showSyncNotice(reason);
+}
+$('conflictMerge').addEventListener('click', () => {
+  const items = HelperUtils.finalizeMerge(conflictState.merge, selectedChoices());
+  if (!items) return renderConflictDialog('양쪽에서 다르게 바뀐 품목마다 편집기 또는 다른 창 중 하나를 선택해 주세요.');
+  applyResolution(items, '두 버전을 병합했습니다. 해결 전 두 버전은 백업(draftBackup)에 보관됩니다.');
+});
+$('conflictKeepLocal').addEventListener('click', () => {
+  if (!confirm('이 편집기의 내용으로 저장합니다. 다른 창에서 저장한 변경은 목록에서 빠지고 백업에만 남습니다. 계속할까요?')) return;
+  applyResolution(draft.items, '편집기 변경을 유지했습니다. 다른 창의 변경은 백업(draftBackup)에 보관됩니다.');
+});
+$('conflictKeepRemote').addEventListener('click', () => {
+  if (!confirm('다른 창에서 저장한 내용으로 바꿉니다. 이 편집기의 변경은 목록에서 빠지고 백업에만 남습니다. 계속할까요?')) return;
+  applyResolution(conflictState.record.remote?.items || [], '다른 창의 변경을 유지했습니다. 편집기 변경은 백업(draftBackup)에 보관됩니다.');
+});
+$('conflictLater').addEventListener('click', () => $('conflictDialog').close('later'));
+$('conflictOpen').addEventListener('click', openConflictDialog);
 function escapeHtml(value) { const d = document.createElement('div'); d.textContent = value; return d.innerHTML; }
 function list(className, lines) { return `<ul class="${className}">${lines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`; }
 function groupLabel(item) {
@@ -219,6 +279,10 @@ function openExportDialog(report, items) {
   $('exportDialog').showModal();
 }
 function exportExcel() {
+  if (conflictState) {
+    alert('다른 창에서 저장한 품목과 저장 충돌이 있습니다. 충돌을 먼저 해결한 뒤 Excel을 만들어 주세요.');
+    return openConflictDialog();
+  }
   const items = draft.items.map(HelperUtils.normalizeItem);
   const report = HelperUtils.inspect(items);
   if (report.errors.length) return alert(`다음 내용을 확인해 주세요.\n\n${report.errors.join('\n')}`);
@@ -242,13 +306,14 @@ $('exportAnyway').addEventListener('click', () => {
 });
 // 초기화도 저장 순서에 포함시켜, 진행 중이던 이전 저장이 늦게 끝나 지운 품목을 되살리지 않게 한다.
 $('clearBtn').addEventListener('click', () => { if (!confirm('모든 품목을 삭제할까요?')) return; draft = DraftStore.defaultDraft(); render(); saveNow(); });
-$('syncNotice').querySelector('button').addEventListener('click', () => {
-  if (saver.hasUnsaved() && !confirm('이 편집기의 저장되지 않은 편집을 버리고 다른 창에서 저장된 내용을 불러올까요?')) return;
-  reloadFromStorage('저장된 품목을 다시 불러왔습니다.');
-});
 
 (async function init() {
-  draft = await DraftStore.load();
+  const raw = await DraftStore.readRaw();
+  const [pending] = await DraftStore.loadConflicts();
+  saver.initialize(raw, pending || null);
+  // 남아 있는 충돌 기록이 있으면(새로고침·탭 재시작) 편집기 버전으로 열고 다시 묻는다.
+  draft = pending ? { ...DraftStore.cleanDraft(raw), items: pending.record.local?.items || [] } : DraftStore.cleanDraft(raw);
   render();
+  if (pending) showConflict(pending.record);
   showSaveState(saver.state());
 })();

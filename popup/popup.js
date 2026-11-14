@@ -57,16 +57,20 @@ $('extractBtn').addEventListener('click', async () => {
       }
       throw new Error(`상품을 찾지 못했습니다. 링크 ${result.detectedLinks || 0} · 영역 ${result.detectedRoots || 0} · 품명 ${result.namedItems || 0} · 가격 ${result.pricedItems || 0}`);
     }
-    const draft = await DraftStore.load();
-    // 다시 가져오면 해당 쇼핑몰 품목을 현재 장바구니의 체크 상태로 교체한다.
-    // 사용자가 편집기에서 직접 추가한 품목과 다른 쇼핑몰 품목은 유지한다.
-    if (result.mall) {
-      draft.items = draft.items.filter(item => item.source !== result.mall);
-    }
-    const keys = new Set(draft.items.map(HelperUtils.dedupKey));
-    const fresh = chosen.filter(item => !keys.has(HelperUtils.dedupKey(item)));
-    draft.items.push(...fresh);
-    await DraftStore.save(draft);
+    // P1-R10: 읽기-수정-쓰기를 DraftStore.update 로 처리한다. 쓰기 직전에 다시 읽어
+    // 그사이 편집기 등 다른 창이 저장했으면 최신 데이터에 같은 가져오기를 다시 적용한다.
+    let fresh = [];
+    await DraftStore.update(draft => {
+      // 다시 가져오면 해당 쇼핑몰 품목을 현재 장바구니의 체크 상태로 교체한다.
+      // 사용자가 편집기에서 직접 추가한 품목과 다른 쇼핑몰 품목은 유지한다.
+      if (result.mall) {
+        draft.items = draft.items.filter(item => item.source !== result.mall);
+      }
+      const keys = new Set(draft.items.map(HelperUtils.dedupKey));
+      fresh = chosen.filter(item => !keys.has(HelperUtils.dedupKey(item)));
+      draft.items.push(...fresh);
+      return draft;
+    });
     await refresh();
     // 확인 필요 건수는 refresh() 가 #review 영역에 표시한다.
     message(`${fresh.length}개 품목을 저장했습니다${chosen.length !== fresh.length ? ` (중복 ${chosen.length - fresh.length}개 제외)` : ''}.`);
