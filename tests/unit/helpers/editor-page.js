@@ -1,69 +1,156 @@
-// jsdom 에서 실제 editor/editor.html + editor.js + shared/*.js + vendor SheetJS 를 구동하는 하네스.
-// chrome.storage.local 은 페이지 간에 공유되는 메모리 저장소로 대체하며, 지연·실패를 주입할 수 있다.
-// 한계: 실제 브라우저의 탭 종료·확장 프로그램 수명주기는 재현하지 못한다.
+// jsdom/vm 에서 실제 확장 프로그램 코드를 구동하는 하네스.
+//  - 페이지: editor/editor.html + editor.js, popup/popup.html + popup.js (+ shared/*.js, vendor SheetJS)
+//  - background service worker: background.js 를 Node vm 컨텍스트에서 실행 (importScripts 지원)
+//  - chrome.storage.local: 모든 페이지·worker 가 공유하는 메모리 저장소. 지연·실패·쓰기 직후 훅을 주입할 수 있다.
+//  - chrome.runtime.sendMessage: 실행 중인 worker 로 전달. worker 가 없으면 Chrome 처럼 새로 시작한다.
+//  - worker.kill(): service worker 중단을 모의한다. 이후 그 worker 의 저장소 호출·응답은 영원히 끝나지 않는다.
+// 한계: 실제 Chrome·Edge 의 service worker 수명주기·탭 종료·storage 백엔드 동작을 그대로 재현하지 않는다.
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
+const { webcrypto } = require('crypto');
 const { JSDOM } = require('jsdom');
 const { ROOT, plain } = require('./dom');
 
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const never = () => new Promise(() => {});
 const XLSX_SOURCE = fs.readFileSync(path.join(ROOT, 'vendor/xlsx.full.min.js'), 'utf8');
 
-// 여러 편집기 페이지(새로고침·다른 탭)가 함께 쓰는 저장소
+// ---- 공유 저장소 ------------------------------------------------------------------------
 function createStorage(initial = {}) {
   const storage = {
     data: clone(initial),
     writes: [],          // 완료된 set 호출 기록 (순서 확인용)
     active: 0,           // 동시에 진행 중인 set 수
     maxActive: 0,
-    delays: [],          // 다음 set 호출들의 지연(ms) 큐
+    draftActive: 0,      // 동시에 진행 중인 draft 키 쓰기 수
+    maxDraftActive: 0,
+    delays: [],          // 다음 set 호출들의 지연(ms) 큐 (호출 순서대로 소비)
     failures: 0,         // 다음 N번의 set 을 실패시킴
+    failWhen: null,      // (value) => true 이면 그 set 을 실패시킴 (한 번 쓰고 비우려면 직접 null 로)
+    afterSet: null,      // (value) => void — 쓰기가 반영된 직후 호출 (worker 중단 지점 주입용)
     listeners: new Set(),
+    worker: null,
+    workerStarts: 0,
     async set(value) {
+      const touchesDraft = Object.prototype.hasOwnProperty.call(value, 'draft');
       storage.active++;
       storage.maxActive = Math.max(storage.maxActive, storage.active);
+      if (touchesDraft) { storage.draftActive++; storage.maxDraftActive = Math.max(storage.maxDraftActive, storage.draftActive); }
       try {
         await sleep(storage.delays.length ? storage.delays.shift() : 0);
         if (storage.failures > 0) { storage.failures--; throw new Error('QUOTA_BYTES quota exceeded'); }
+        if (storage.failWhen && storage.failWhen(value)) throw new Error('IO error: storage temporarily unavailable');
         const changes = {};
         for (const [key, newValue] of Object.entries(value)) {
           changes[key] = { oldValue: clone(storage.data[key]), newValue: clone(newValue) };
           storage.data[key] = clone(newValue);
         }
         storage.writes.push(clone(value));
-        for (const listener of storage.listeners) listener(clone(changes), 'local');
-      } finally { storage.active--; }
+        storage.afterSet?.(value);
+        for (const listener of [...storage.listeners]) listener(clone(changes), 'local');
+      } finally {
+        storage.active--;
+        if (touchesDraft) storage.draftActive--;
+      }
     },
-    async remove(key) {
-      const changes = { [key]: { oldValue: clone(storage.data[key]) } };
-      delete storage.data[key];
-      for (const listener of storage.listeners) listener(changes, 'local');
-    }
+    async remove(keys) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      const changes = {};
+      for (const key of list) {
+        if (!(key in storage.data)) continue;
+        changes[key] = { oldValue: clone(storage.data[key]) };
+        delete storage.data[key];
+      }
+      if (Object.keys(changes).length) for (const listener of [...storage.listeners]) listener(clone(changes), 'local');
+    },
+    get(key) {
+      if (key === null || key === undefined) return clone(storage.data);
+      if (Array.isArray(key)) return Object.fromEntries(key.filter(k => k in storage.data).map(k => [k, clone(storage.data[k])]));
+      return key in storage.data ? { [key]: clone(storage.data[key]) } : {};
+    },
+    // 실행 중인 worker 를 돌려주거나 새로 시작한다(Chrome 의 이벤트 기반 기동과 같음).
+    ensureWorker() {
+      if (!storage.worker || !storage.worker.alive) storage.worker = startWorker(storage);
+      return storage.worker;
+    },
+    keys: prefix => Object.keys(storage.data).filter(key => key.startsWith(prefix))
   };
   return storage;
+}
+
+// ---- background service worker 모의 ------------------------------------------------------
+function startWorker(storage) {
+  storage.workerStarts++;
+  const worker = { alive: true, listeners: { message: [], changed: [], startup: [], installed: [] }, pending: new Set(), setDelays: [] };
+  const guard = promise => promise.then(value => worker.alive ? value : never(), error => worker.alive ? Promise.reject(error) : never());
+  const chrome = {
+    storage: {
+      local: {
+        get: key => guard(Promise.resolve(storage.get(key))),
+        set: async value => {
+          const delay = worker.setDelays.length ? worker.setDelays.shift() : 0;
+          if (delay) await sleep(delay);
+          if (!worker.alive) return never();
+          return guard(storage.set(value));
+        },
+        remove: keys => worker.alive ? guard(storage.remove(keys)) : never()
+      },
+      onChanged: { addListener: fn => { worker.listeners.changed.push(fn); storage.listeners.add(worker.changedBridge); } }
+    },
+    runtime: {
+      onMessage: { addListener: fn => worker.listeners.message.push(fn) },
+      onStartup: { addListener: fn => worker.listeners.startup.push(fn) },
+      onInstalled: { addListener: fn => worker.listeners.installed.push(fn) },
+      getURL: p => `chrome-extension://test/${p}`
+    },
+    tabs: { create: () => {} }
+  };
+  worker.changedBridge = (changes, area) => { if (worker.alive) worker.listeners.changed.forEach(fn => fn(changes, area)); };
+  const context = vm.createContext({
+    chrome, console, setTimeout, clearTimeout, crypto: webcrypto, structuredClone,
+    importScripts: (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), context, { filename: file }))
+  });
+  context.self = context;
+  context.globalThis = context;
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8'), context, { filename: 'background.js' });
+  worker.context = context;
+  worker.deliver = message => new Promise((resolve, reject) => {
+    if (!worker.alive) return reject(new Error('Could not establish connection. Receiving end does not exist.'));
+    const entry = { resolve, reject };
+    worker.pending.add(entry);
+    let async = false;
+    const sendResponse = response => { worker.pending.delete(entry); if (worker.alive) resolve(clone(response)); };
+    for (const fn of worker.listeners.message) if (fn(clone(message), {}, sendResponse) === true) async = true;
+    if (!async) { worker.pending.delete(entry); resolve(undefined); }
+  });
+  worker.kill = () => {
+    worker.alive = false;
+    storage.listeners.delete(worker.changedBridge);
+    for (const entry of worker.pending) entry.reject(new Error('The message port closed before a response was received.'));
+    worker.pending.clear();
+  };
+  return worker;
 }
 
 function chromeStub(storage, own) {
   return {
     storage: {
       local: {
-        get: async key => key ? { [key]: clone(storage.data[key]) } : clone(storage.data),
+        get: async key => storage.get(key),
         set: value => storage.set(value),
         remove: key => storage.remove(key)
       },
       onChanged: { addListener: fn => { storage.listeners.add(fn); own.add(fn); }, removeListener: fn => { storage.listeners.delete(fn); own.delete(fn); } }
     },
-    runtime: { sendMessage: () => {} }
+    runtime: { sendMessage: async message => storage.ensureWorker().deliver(message) }
   };
 }
 
 function polyfillDialog(window) {
   const proto = window.HTMLDialogElement?.prototype;
   if (!proto) return;
-  if (!proto.showModal || /not implemented/i.test(String(proto.showModal))) {
-    proto.showModal = function () { this.open = true; };
-  }
   proto.showModal = function () { this.setAttribute('open', ''); };
   // Chromium 과 같이 close 이벤트는 비동기(다음 작업)로 전달한다.
   // 동기로 보내면 "창이 닫혔지만 close 이벤트 전" 구간의 결함을 놓친다(브라우저 검증에서 발견).
@@ -97,7 +184,7 @@ async function openEditor(storage, { confirmAnswer = true } = {}) {
     if (file === 'editor/editor.js') source += '\n;window.__readDraft = () => draft;';
     window.eval(source);
   }
-  await sleep(20); // init() 비동기 로드
+  await sleep(30); // init() 비동기 로드
   const $ = id => window.document.getElementById(id);
   const rows = () => [...window.document.querySelectorAll('#rows tr')];
   const page = {
@@ -127,7 +214,7 @@ async function openEditor(storage, { confirmAnswer = true } = {}) {
       return event.defaultPrevented;
     },
     // 페이지 종료: pagehide 를 보내고 이 페이지의 저장소 리스너를 떼어낸다.
-    // (진행 중인 비동기 저장은 실제 브라우저처럼 계속 진행될 수 있다)
+    // (이미 시작한 저장 요청은 background 가 이어서 처리한다)
     close() {
       window.dispatchEvent(new window.Event('pagehide'));
       for (const fn of ownListeners) storage.listeners.delete(fn);
@@ -154,24 +241,30 @@ async function openPopup(storage, extraction, { url = 'https://cart.gmarket.co.k
   return {
     window, $,
     message: () => $('message').textContent,
-    // 가져오기 버튼을 누르고 처리가 끝날 때까지(메시지가 '읽는 중'에서 바뀔 때까지) 기다린다.
-    async importCart(timeout = 2000) {
+    // 가져오기 버튼을 누르고 처리가 끝날 때까지(메시지가 진행 중 문구에서 바뀔 때까지) 기다린다.
+    async importCart(timeout = 4000) {
       $('extractBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
       const started = Date.now();
-      while (/읽는 중|연결하는 중/.test($('message').textContent) && Date.now() - started < timeout) await sleep(5);
+      while (/읽는 중|연결하는 중|저장하는 중/.test($('message').textContent) && Date.now() - started < timeout) await sleep(5);
+      return $('message').textContent;
+    },
+    // 버튼만 누르고 기다리지 않는다(동시 실행용)
+    startImport() { $('extractBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true })); },
+    async settle(timeout = 4000) {
+      const started = Date.now();
+      while (/읽는 중|연결하는 중|저장하는 중/.test($('message').textContent) && Date.now() - started < timeout) await sleep(5);
       return $('message').textContent;
     },
     close() { for (const fn of ownListeners) storage.listeners.delete(fn); }
   };
 }
+const extraction = (mall, items) => ({ ok: true, mall, detectedLinks: items.length, detectedRoots: items.length, namedItems: items.length, pricedItems: items.length, items });
+const product = (id, name, source, extra = {}) => ({ id, selected: true, name, option: 'EA', quantity: 1, totalPrice: 1000, source, url: '', ...extra });
 // 장바구니 다시 가져오기 결과 (G마켓 품목을 새 품목으로 교체)
-const GMARKET_IMPORT = () => ({
-  ok: true, mall: 'G마켓', detectedLinks: 1, detectedRoots: 1, namedItems: 1, pricedItems: 1,
-  items: [
-    { id: 'g-new', selected: true, name: '팝업에서 새로 가져온 상품', option: 'EA', quantity: 2, totalPrice: 7000, source: 'G마켓', sellerKey: 'gm-group-1', url: '' },
-    { id: 'g-ship', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 2500, source: 'G마켓', sellerKey: 'gm-group-1', shipping: { status: 'paid', sellerKey: 'gm-group-1', evidence: '배송비 2,500원' }, url: '' }
-  ]
-});
+const GMARKET_IMPORT = () => extraction('G마켓', [
+  product('g-new', '팝업에서 새로 가져온 상품', 'G마켓', { quantity: 2, totalPrice: 7000, sellerKey: 'gm-group-1' }),
+  { id: 'g-ship', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 2500, source: 'G마켓', sellerKey: 'gm-group-1', shipping: { status: 'paid', sellerKey: 'gm-group-1', evidence: '배송비 2,500원' }, url: '' }
+]);
 // 외부 저장소의 모든 편집 충돌 기록
 const conflictRecords = storage => Object.entries(storage.data).filter(([key]) => key.startsWith('draftConflict:')).map(([, value]) => value);
 
@@ -183,5 +276,14 @@ const P1_ITEMS = () => [
   { id: 'p2', selected: true, name: '풀', option: 'EA', quantity: 2, totalPrice: 6000, source: '11번가', sellerKey: 's77', url: '' },
   { id: 's2', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 0, source: '11번가', sellerKey: 's77', shipping: { status: 'unknown', sellerKey: 's77', evidence: '배송비 영역 없음' }, url: '' }
 ];
+// 조건이 만족될 때까지 기다린다 (최대 timeout)
+async function waitFor(check, timeout = 3000, step = 10) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    if (await check()) return true;
+    await sleep(step);
+  }
+  return false;
+}
 
-module.exports = { createStorage, openEditor, openPopup, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, clone };
+module.exports = { createStorage, startWorker, openEditor, openPopup, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, clone, waitFor };

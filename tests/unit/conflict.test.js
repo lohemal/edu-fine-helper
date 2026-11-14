@@ -1,239 +1,249 @@
-// P1-R10 — 팝업·편집기·편집기 여러 창의 저장 충돌. 최종 저장 데이터의 무손실 여부를 확인한다.
-// 실제 popup.js / editor.js / store.js 를 jsdom 에서 구동하며 chrome.storage.local 은 공유 메모리 저장소다.
+// P1-R10 / P1-R3 R10-2 — 저장 충돌 보존과 사용자 선택, 복수 충돌 기록.
+// P1-R3 저장 구조 변경에 따른 기대값 수정:
+//   겹치지 않는 변경(편집기는 11번가 품목 수정, 팝업은 G마켓 가져오기 등)은 background 단일 적용자가 품목 단위로
+//   각각 적용하므로 더 이상 충돌 창이 뜨지 않는다. 이런 시나리오는 "두 변경이 모두 저장됨"으로 검증한다.
+//   같은 품목을 양쪽에서 수정·삭제한 경우만 충돌 기록(draftConflict:*)으로 보존하고 사용자 선택을 받는다.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const path = require('path');
-const { JSDOM } = require('jsdom');
-const { ROOT } = require('./helpers/dom');
-const { createStorage, openEditor, openPopup, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep } = require('./helpers/editor-page');
+const {
+  createStorage, openEditor, openPopup, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, waitFor
+} = require('./helpers/editor-page');
 
-const names = items => (items || []).map(item => item.name);
-const draftNames = storage => names(storage.data.draft?.items);
+const names = storage => (storage.data.draft?.items || []).map(item => item.name);
+const itemOf = (storage, id) => storage.data.draft.items.find(item => item.id === id);
 const field = (page, id, name) => page.rows()[page.draft().items.findIndex(item => item.id === id)].querySelector(`[data-field="${name}"]`);
 const conflictOpen = page => page.$('conflictDialog').open === true;
-// 모든 버전(저장된 draft + 충돌 기록의 편집기/외부 버전)에 남아 있는 품목명
-const everywhere = storage => new Set([
-  ...draftNames(storage),
-  ...conflictRecords(storage).flatMap(record => [...names(record.local?.items), ...names(record.remote?.items)])
-]);
-async function chooseAll(page, choice) {
-  for (const input of page.window.document.querySelectorAll(`#conflictBody input[type=radio][value="${choice}"]`)) {
+const backups = storage => storage.keys('draftBackup:').map(key => storage.data[key]);
+function choose(page, value) {
+  for (const input of page.window.document.querySelectorAll(`#conflictBody input[type=radio][value="${value}"]`)) {
     input.checked = true;
     input.dispatchEvent(new page.window.Event('change', { bubbles: true }));
   }
 }
-
-test('R10: 편집기 미저장 상태에서 팝업이 가져온 새 품목은 편집기 자동 저장에 덮어써지지 않고, 병합 후 양쪽 변경이 모두 남는다', async () => {
+// 편집기 A 가 미저장 상태로 p2 를 고치는 사이 편집기 B 가 p2 를 다르게 고쳐 먼저 저장 → A 의 저장이 충돌
+async function sameItemConflict() {
   const storage = createStorage(seedDraft(P1_ITEMS()));
-  const editor = await openEditor(storage);
-  editor.type(field(editor, 'p2', 'name'), '풀 대용량');          // 디바운스 대기 중(미저장)
-  const popup = await openPopup(storage, GMARKET_IMPORT());
-  assert.match(await popup.importCart(), /저장했습니다/);
-  await sleep(450);                                                 // 편집기 디바운스 저장 시점 경과
-  assert.ok(draftNames(storage).includes('팝업에서 새로 가져온 상품'), '편집기 저장이 팝업 가져오기를 덮어씀');
-  assert.ok(everywhere(storage).has('풀 대용량'), '편집기 변경이 어디에도 보존되지 않음');
-  assert.ok(conflictOpen(editor), '충돌 안내가 표시되지 않음');
-  editor.click(editor.$('conflictMerge'));
-  await sleep(100);
-  const final = draftNames(storage);
-  assert.ok(final.includes('팝업에서 새로 가져온 상품'));
-  assert.ok(final.includes('풀 대용량'));
-  assert.ok(!final.includes('보드마카'), '팝업이 교체한 기존 G마켓 품목은 병합 후 제외');
-  assert.equal(conflictRecords(storage).length, 0, '해결 후 충돌 기록 정리');
-  assert.ok(storage.data.draftBackup, '해결 전 두 버전 백업 보관');
-  assert.deepEqual(editor.draft().items.map(item => item.name), final, '편집기 화면도 병합 결과');
-});
-
-test('R10: 편집기 저장이 늦게 끝나 팝업 저장을 덮어써도(순서 역전) 팝업 품목을 충돌 기록에 보존하고 병합으로 복구한다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
-  storage.delays.push(200);                                         // 편집기의 첫 draft 쓰기만 느림
-  const editor = await openEditor(storage);
-  const input = field(editor, 'p2', 'name');
-  editor.type(input, '풀 대용량');
-  editor.commit(input);                                             // 즉시 저장 시작(200ms)
-  await sleep(20);
-  const popup = await openPopup(storage, GMARKET_IMPORT());
-  await popup.importCart();                                         // 편집기 쓰기보다 먼저 완료
-  await sleep(400);
-  assert.ok(everywhere(storage).has('팝업에서 새로 가져온 상품'), '팝업 품목이 조용히 소실됨');
-  assert.ok(everywhere(storage).has('풀 대용량'));
-  assert.ok(conflictOpen(editor));
-  editor.click(editor.$('conflictMerge'));
-  await sleep(100);
-  assert.ok(draftNames(storage).includes('팝업에서 새로 가져온 상품'));
-  assert.ok(draftNames(storage).includes('풀 대용량'));
-});
-
-test('R10: 같은 품목을 양쪽에서 다르게 수정하면 자동으로 버리지 않고 사용자가 고른 값으로 병합한다', async () => {
-  for (const choice of ['local', 'remote']) {
-    const storage = createStorage(seedDraft(P1_ITEMS()));
-    const editor = await openEditor(storage);
-    editor.type(field(editor, 'p2', 'name'), '편집기에서 바꾼 이름');
-    const external = P1_ITEMS().map(item => item.id === 'p2' ? { ...item, name: '다른 창에서 바꾼 이름' } : item);
-    await storage.set({ draft: { items: external, updatedAt: '2026-11-14T09:00:00.000Z' } });
-    await sleep(350);
-    assert.ok(conflictOpen(editor));
-    assert.equal(draftNames(storage).filter(name => name === '다른 창에서 바꾼 이름').length, 1);
-    editor.click(editor.$('conflictMerge'));
-    await sleep(50);
-    assert.ok(conflictOpen(editor), '선택 전 병합 적용 시 한쪽을 자동으로 버림');
-    assert.match(editor.$('conflictBody').textContent, /편집기에서 바꾼 이름/);
-    assert.match(editor.$('conflictBody').textContent, /다른 창에서 바꾼 이름/);
-    await chooseAll(editor, choice);
-    editor.click(editor.$('conflictMerge'));
-    await sleep(100);
-    const expected = choice === 'local' ? '편집기에서 바꾼 이름' : '다른 창에서 바꾼 이름';
-    assert.equal(storage.data.draft.items.find(item => item.id === 'p2').name, expected);
-    assert.equal(conflictRecords(storage).length, 0);
-  }
-});
-
-test('R10: 한쪽 삭제·다른 쪽 수정은 충돌로 보고 사용자가 수정본 유지를 고를 수 있다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
-  const editor = await openEditor(storage);
-  editor.type(field(editor, 'p2', 'name'), '풀 수정본');
-  const external = P1_ITEMS().filter(item => item.id !== 'p2');      // 다른 창에서 p2 삭제
-  await storage.set({ draft: { items: external, updatedAt: '2026-11-14T09:00:00.000Z' } });
-  await sleep(350);
-  editor.click(editor.$('conflictMerge'));
-  await sleep(50);
-  assert.match(editor.$('conflictBody').textContent, /삭제/);
-  await chooseAll(editor, 'local');
-  editor.click(editor.$('conflictMerge'));
-  await sleep(100);
-  assert.equal(storage.data.draft.items.find(item => item.id === 'p2')?.name, '풀 수정본');
-});
-
-test('R10: 양쪽에서 서로 다른 품목을 추가하면 병합 결과에 둘 다 남는다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
-  storage.delays.push(150);
-  const editor = await openEditor(storage);
-  editor.click(editor.$('addBtn'));                                 // 새 행 추가 → 즉시 저장(150ms)
-  const added = editor.draft().items.at(-1).id;
-  await sleep(10);
-  const external = [...P1_ITEMS(), { id: 'ext-add', selected: true, name: '다른 창 추가 품목', option: 'EA', quantity: 1, totalPrice: 1000, source: '직접 추가', url: '' }];
-  await storage.set({ draft: { items: external, updatedAt: '2026-11-14T09:00:00.000Z' } });
-  await sleep(400);
-  editor.click(editor.$('conflictMerge'));
-  await sleep(100);
-  const ids = storage.data.draft.items.map(item => item.id);
-  assert.ok(ids.includes('ext-add'));
-  assert.ok(ids.includes(added));
-});
-
-test('R10: 편집기 변경 유지 / 외부 변경 유지를 고르면 고른 쪽이 저장되고 다른 쪽은 백업에 남는다', async () => {
-  for (const [button, kept, backedUp] of [['conflictKeepLocal', '풀 대용량', '팝업에서 새로 가져온 상품'], ['conflictKeepRemote', '팝업에서 새로 가져온 상품', '풀 대용량']]) {
-    const storage = createStorage(seedDraft(P1_ITEMS()));
-    const editor = await openEditor(storage);
-    editor.type(field(editor, 'p2', 'name'), '풀 대용량');
-    await (await openPopup(storage, GMARKET_IMPORT())).importCart();
-    await sleep(350);
-    editor.click(editor.$(button));
-    await sleep(100);
-    assert.ok(draftNames(storage).includes(kept));
-    assert.ok(!draftNames(storage).includes(backedUp));
-    const backup = JSON.stringify(storage.data.draftBackup);
-    assert.ok(backup.includes(backedUp), '선택하지 않은 버전이 백업되지 않음');
-    assert.equal(conflictRecords(storage).length, 0);
-  }
-});
-
-test('R10: 충돌 창을 닫거나(나중에) Esc 를 눌러도 어느 쪽도 폐기되지 않고, 충돌 중 편집도 보존된다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
-  const editor = await openEditor(storage);
-  editor.type(field(editor, 'p2', 'name'), '풀 대용량');
-  await (await openPopup(storage, GMARKET_IMPORT())).importCart();
-  await sleep(350);
-  editor.pressEsc(editor.$('conflictDialog'));
-  await sleep(20);
-  assert.equal(conflictOpen(editor), false);
-  assert.equal(editor.$('conflictNotice').hidden, false, '충돌 안내 배너 유지');
-  const qty = field(editor, 'p2', 'quantity');
-  editor.type(qty, 7);
-  editor.commit(qty);
-  await sleep(100);
-  assert.ok(draftNames(storage).includes('팝업에서 새로 가져온 상품'), '충돌 중 편집기가 draft 를 덮어씀');
-  const [record] = conflictRecords(storage);
-  assert.equal(record.local.items.find(item => item.id === 'p2').quantity, 7, '충돌 중 편집이 충돌 기록에 저장되지 않음');
-  editor.click(editor.$('exportBtn'));
-  assert.match(editor.calls.alert.join('\n'), /충돌/, '충돌 해결 전 내보내기 안내');
-});
-
-test('R10: 충돌 후 편집기를 새로고침해도 두 버전과 충돌 안내가 복원되고 병합할 수 있다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
-  const editor = await openEditor(storage);
-  editor.type(field(editor, 'p2', 'name'), '풀 대용량');
-  await (await openPopup(storage, GMARKET_IMPORT())).importCart();
-  await sleep(350);
-  editor.close();
-  const reopened = await openEditor(storage);
-  assert.ok(conflictOpen(reopened), '새로고침 후 충돌 안내 복원');
-  assert.ok(reopened.draft().items.some(item => item.name === '풀 대용량'), '편집기 버전 복원');
-  reopened.click(reopened.$('conflictMerge'));
-  await sleep(100);
-  assert.ok(draftNames(storage).includes('풀 대용량'));
-  assert.ok(draftNames(storage).includes('팝업에서 새로 가져온 상품'));
-});
-
-test('R10: 저장 실패로 미저장 상태일 때 외부 변경이 와도 양쪽을 보존하고 재시도·병합으로 복구한다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
-  storage.failures = 1;
-  const editor = await openEditor(storage);
-  const input = field(editor, 'p2', 'name');
-  editor.type(input, '풀 대용량');
-  editor.commit(input);
-  await sleep(50);
-  assert.match(editor.saveState(), /저장 실패/);
-  await (await openPopup(storage, GMARKET_IMPORT())).importCart();
-  await sleep(100);
-  assert.ok(everywhere(storage).has('풀 대용량'));
-  assert.ok(everywhere(storage).has('팝업에서 새로 가져온 상품'));
-  editor.click(editor.$('conflictMerge'));
-  await sleep(100);
-  assert.ok(draftNames(storage).includes('풀 대용량'));
-  assert.ok(draftNames(storage).includes('팝업에서 새로 가져온 상품'));
-});
-
-test('R10: 편집기 두 창이 동시에 서로 다른 품목을 저장해도 한쪽 변경이 조용히 사라지지 않는다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
-  storage.delays.push(150, 0);                                      // A 의 쓰기가 늦게 끝남
   const a = await openEditor(storage);
   const b = await openEditor(storage);
-  const aName = field(a, 'p1', 'name');
-  a.type(aName, 'A 창 수정');
-  a.commit(aName);
-  await sleep(10);
-  const bName = field(b, 'p2', 'name');
-  b.type(bName, 'B 창 수정');
-  b.commit(bName);
-  await sleep(400);
-  assert.ok(everywhere(storage).has('A 창 수정'));
-  assert.ok(everywhere(storage).has('B 창 수정'));
-  assert.ok(conflictOpen(a) || conflictOpen(b), '충돌을 감지하지 못함');
-  const resolver = conflictOpen(a) ? a : b;
-  resolver.click(resolver.$('conflictMerge'));
-  await sleep(150);
-  assert.ok(draftNames(storage).includes('A 창 수정'));
-  assert.ok(draftNames(storage).includes('B 창 수정'));
+  a.type(field(a, 'p2', 'name'), '편집기 A 이름');
+  const bInput = field(b, 'p2', 'name');
+  b.type(bInput, '편집기 B 이름');
+  b.commit(bInput);
+  await waitFor(() => conflictRecords(storage).length === 1 && conflictOpen(a), 3000);
+  return { storage, a, b };
+}
+
+test('R10: 편집기 미저장 상태에서 팝업이 가져온 새 품목과 편집기 수정이 모두 저장된다 (충돌 없이)', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const editor = await openEditor(storage);
+  editor.type(field(editor, 'p2', 'name'), '풀 대용량');
+  const popup = await openPopup(storage, GMARKET_IMPORT());
+  assert.match(await popup.importCart(), /저장했습니다/);
+  await waitFor(() => names(storage).includes('풀 대용량'));
+  assert.ok(names(storage).includes('팝업에서 새로 가져온 상품'));
+  assert.ok(names(storage).includes('풀 대용량'));
+  assert.ok(!names(storage).includes('보드마카'), '팝업이 교체한 기존 G마켓 품목은 제외');
+  assert.deepEqual(conflictRecords(storage), []);
+  await waitFor(() => editor.draft().items.some(item => item.name === '팝업에서 새로 가져온 상품'));
+  assert.deepEqual(editor.draft().items.map(item => item.name).sort(), names(storage).sort(), '편집기 화면 = 저장 데이터');
 });
 
-test('R10: 팝업 저장 경로는 읽은 뒤 다른 창이 먼저 저장하면 최신 데이터에 다시 적용한다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
-  const dom = new JSDOM('<body></body>', { url: 'https://extension.test/popup/popup.html', runScripts: 'outside-only' });
-  dom.window.chrome = { storage: { local: { get: async key => ({ [key]: JSON.parse(JSON.stringify(storage.data[key] ?? null)) ?? undefined }), set: value => storage.set(value), remove: key => storage.remove(key) } } };
-  dom.window.eval(fs.readFileSync(path.join(ROOT, 'shared/store.js'), 'utf8'));
-  let calls = 0;
-  await dom.window.DraftStore.update(async draft => {
-    calls++;
-    if (calls === 1) {
-      // 첫 시도에서 읽은 직후 다른 창(편집기)이 먼저 저장
-      await storage.set({ draft: { items: P1_ITEMS().map(item => item.id === 'p2' ? { ...item, name: '먼저 저장된 편집' } : item), updatedAt: '2026-11-14T09:00:00.000Z' } });
-    }
-    draft.items.push({ id: 'pop1', name: '팝업 추가', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓' });
-    return draft;
+test('R10: 같은 품목을 양쪽에서 다르게 수정하면 먼저 저장된 값을 유지하고 다른 값은 충돌 기록에 보존한다', async () => {
+  const { storage, a } = await sameItemConflict();
+  assert.equal(itemOf(storage, 'p2').name, '편집기 B 이름');
+  const [record] = conflictRecords(storage);
+  assert.equal(record.items[0].itemId, 'p2');
+  assert.equal(record.items[0].incoming.name, '편집기 A 이름');
+  assert.equal(record.items[0].current.name, '편집기 B 이름');
+  assert.match(a.$('conflictBody').textContent, /편집기 A 이름/);
+  assert.match(a.$('conflictBody').textContent, /편집기 B 이름/);
+});
+
+for (const [choice, expected] of [['incoming', '편집기 A 이름'], ['current', '편집기 B 이름']]) {
+  test(`R10: 같은 품목 충돌에서 "${choice}" 를 고르면 그 값이 저장되고 다른 값은 백업에 남는다`, async () => {
+    const { storage, a } = await sameItemConflict();
+    a.click(a.$('conflictApply'));
+    await sleep(50);
+    assert.ok(conflictOpen(a), '선택하지 않고 적용하면 어느 쪽도 버리지 않음');
+    assert.equal(conflictRecords(storage).length, 1);
+    choose(a, choice);
+    a.click(a.$('conflictApply'));
+    await waitFor(() => conflictRecords(storage).length === 0);
+    assert.equal(itemOf(storage, 'p2').name, expected);
+    const [backup] = backups(storage);
+    assert.ok(backup, '충돌별 백업 없음');
+    assert.equal(backup.conflict.items[0].incoming.name, '편집기 A 이름');
+    assert.equal(backup.conflict.items[0].current.name, '편집기 B 이름');
+    await waitFor(() => a.draft().items.find(item => item.id === 'p2')?.name === expected);
+    assert.equal(a.draft().items.find(item => item.id === 'p2').name, expected, '편집기 화면 갱신');
   });
-  assert.equal(calls, 2, '변경을 감지해 다시 적용해야 함');
-  assert.ok(draftNames(storage).includes('먼저 저장된 편집'));
-  assert.ok(draftNames(storage).includes('팝업 추가'));
+}
+
+test('R10: 한쪽 삭제·다른 쪽 수정은 삭제를 적용하지 않은 채 충돌로 보존하고, 수정본 복원을 고를 수 있다', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const a = await openEditor(storage);
+  const b = await openEditor(storage);
+  a.type(field(a, 'p2', 'name'), '풀 수정본');
+  b.click(b.rows()[b.draft().items.findIndex(item => item.id === 'p2')].querySelector('.delete'));
+  await waitFor(() => conflictRecords(storage).length === 1 && conflictOpen(a));
+  const [record] = conflictRecords(storage);
+  assert.equal(record.items[0].incoming.name, '풀 수정본');
+  assert.equal(record.items[0].current, null);
+  assert.match(a.$('conflictBody').textContent, /삭제/);
+  choose(a, 'incoming');
+  a.click(a.$('conflictApply'));
+  await waitFor(() => conflictRecords(storage).length === 0);
+  assert.equal(itemOf(storage, 'p2')?.name, '풀 수정본');
+});
+
+test('R10: 팝업이 읽은 뒤 편집기가 고친 품목은 다시 가져오기로 조용히 지우지 않고 충돌로 보존한다', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const editor = await openEditor(storage);
+  const popup = await openPopup(storage, GMARKET_IMPORT());
+  storage.delays.push(150); // 팝업 요청 기록 쓰기 지연 → 그사이 편집기 수정이 먼저 적용
+  popup.startImport();
+  await sleep(20);
+  const input = field(editor, 'p1', 'name');
+  editor.type(input, '보드마카 (편집기 수정)');
+  editor.commit(input);
+  await popup.settle();
+  await waitFor(() => conflictRecords(storage).length === 1);
+  assert.ok(names(storage).includes('보드마카 (편집기 수정)'), '그사이 수정된 품목을 지움');
+  assert.ok(names(storage).includes('팝업에서 새로 가져온 상품'));
+  const [record] = conflictRecords(storage);
+  assert.equal(record.items[0].kind, 'import-replace');
+  assert.equal(record.items[0].incoming, null);
+});
+
+test('R10: 편집기 변경 일괄 적용 / 현재 값 일괄 유지 버튼', async () => {
+  for (const [button, expected] of [['conflictUseIncoming', '편집기 A 이름'], ['conflictKeepCurrent', '편집기 B 이름']]) {
+    const { storage, a } = await sameItemConflict();
+    a.click(a.$(button));
+    await waitFor(() => conflictRecords(storage).length === 0);
+    assert.equal(itemOf(storage, 'p2').name, expected);
+    assert.equal(backups(storage).length, 1);
+  }
+});
+
+test('R10: 충돌 창을 닫거나 Esc 를 눌러도 기록은 남고, 해결 전 Excel 생성을 막는다', async () => {
+  const { storage, a } = await sameItemConflict();
+  a.pressEsc(a.$('conflictDialog'));
+  await sleep(20);
+  assert.equal(conflictOpen(a), false);
+  assert.equal(a.$('conflictNotice').hidden, false);
+  assert.match(a.$('conflictNotice').textContent, /1건/);
+  a.click(a.$('exportBtn'));
+  await sleep(50);
+  assert.equal(a.calls.files.length, 0);
+  assert.match(a.calls.alert.join('\n'), /충돌/);
+  assert.equal(conflictRecords(storage).length, 1);
+});
+
+// ---- R10-2: 복수 충돌 기록 ----------------------------------------------------------
+const item = (id, name, extra = {}) => ({ id, selected: true, name, option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '', ...extra });
+const record = (id, createdAt, itemId, incomingName, currentName, currentRev) => ({
+  id, createdAt, source: 'editor', requestId: id,
+  items: [{ itemId, kind: 'both-modified', incoming: item(itemId, incomingName), current: item(itemId, currentName), currentRev }]
+});
+function twoConflictStorage() {
+  return createStorage({
+    draft: { items: [item('x', '현재 X'), item('y', '현재 Y'), item('z', 'Z')], updatedAt: '2026-11-14T00:00:00.000Z', seq: 5, revs: { x: 4, y: 5, z: 1 }, appliedOps: [], opResults: {} },
+    'draftConflict:c1': record('c1', '2026-11-14T01:00:00.000Z', 'x', '보존된 X', '현재 X', 4),
+    'draftConflict:c2': record('c2', '2026-11-14T02:00:00.000Z', 'y', '보존된 Y', '현재 Y', 5)
+  });
+}
+
+test('R10-2: 충돌 기록 2건이 있으면 건수를 표시하고, 첫 번째만 해결해도 남은 1건을 계속 표시하며 Excel 을 막는다', async () => {
+  const storage = twoConflictStorage();
+  const editor = await openEditor(storage);
+  assert.ok(conflictOpen(editor));
+  assert.match(editor.$('conflictCount').textContent, /2건/);
+  assert.match(editor.$('conflictBody').textContent, /보존된 X/, '오래된 충돌부터 표시');
+  editor.click(editor.$('conflictKeepCurrent'));
+  await waitFor(() => conflictRecords(storage).length === 1);
+  await waitFor(() => /1건/.test(editor.$('conflictCount').textContent));
+  assert.match(editor.$('conflictCount').textContent, /1건/);
+  assert.match(editor.$('conflictBody').textContent, /보존된 Y/, '남은 충돌로 넘어감');
+  assert.match(editor.$('conflictNotice').textContent, /1건/);
+  editor.pressEsc(editor.$('conflictDialog'));
+  await sleep(20);
+  editor.click(editor.$('exportBtn'));
+  await sleep(50);
+  assert.equal(editor.calls.files.length, 0, '남은 충돌이 있는데 내보내기 허용');
+  assert.match(editor.calls.alert.join('\n'), /1건/);
+  editor.click(editor.$('conflictOpen'));
+  editor.click(editor.$('conflictUseIncoming'));
+  await waitFor(() => conflictRecords(storage).length === 0);
+  assert.equal(itemOf(storage, 'x').name, '현재 X');
+  assert.equal(itemOf(storage, 'y').name, '보존된 Y');
+  await waitFor(() => editor.$('conflictNotice').hidden === true);
+  editor.click(editor.$('exportBtn'));
+  await waitFor(() => editor.calls.files.length === 1);
+  assert.equal(editor.calls.files.length, 1, '모든 충돌 해결 후 내보내기 가능');
+  const saved = backups(storage);
+  assert.equal(saved.length, 2, '충돌별 백업이 각각 남아야 함(단일 키 덮어쓰기 금지)');
+  assert.deepEqual(saved.map(entry => entry.conflict.id).sort(), ['c1', 'c2']);
+});
+
+test('R10-2: 일부 해결 후 새로고침하면 남은 충돌이 복원된다', async () => {
+  const storage = twoConflictStorage();
+  const editor = await openEditor(storage);
+  editor.click(editor.$('conflictKeepCurrent'));
+  await waitFor(() => conflictRecords(storage).length === 1);
+  editor.close();
+  const reopened = await openEditor(storage);
+  assert.ok(conflictOpen(reopened));
+  assert.match(reopened.$('conflictCount').textContent, /1건/);
+  assert.match(reopened.$('conflictBody').textContent, /보존된 Y/);
+});
+
+test('R10-2: 충돌을 보는 동안 다른 창이 그 품목을 또 바꾸면 적용하지 않고 최신 값으로 다시 묻는다', async () => {
+  const storage = twoConflictStorage();
+  const editor = await openEditor(storage);
+  const other = await openEditor(storage);
+  other.click(other.$('conflictLater'));
+  const input = field(other, 'x', 'name');
+  other.type(input, '다른 창 최신 X');
+  other.commit(input);
+  await waitFor(() => itemOf(storage, 'x').name === '다른 창 최신 X');
+  editor.click(editor.$('conflictUseIncoming'));
+  await waitFor(() => /다시|최신/.test(editor.$('conflictSummary').textContent));
+  assert.equal(itemOf(storage, 'x').name, '다른 창 최신 X', '최신 변경을 덮어씀');
+  assert.equal(conflictRecords(storage).length, 2, '기록 유지');
+  const updated = conflictRecords(storage).find(entry => entry.id === 'c1');
+  assert.equal(updated.items[0].current.name, '다른 창 최신 X', '충돌 기록의 현재 값을 최신으로 갱신');
+  assert.match(editor.$('conflictBody').textContent, /다른 창 최신 X/);
+});
+
+test('R10-2: 충돌 해결 저장이 실패하면 기록을 유지하고 실패를 표시하며, 다시 시도할 수 있다', async () => {
+  const storage = twoConflictStorage();
+  const editor = await openEditor(storage);
+  storage.failures = 1;
+  editor.click(editor.$('conflictKeepCurrent'));
+  await waitFor(() => /실패/.test(editor.$('conflictSummary').textContent));
+  assert.match(editor.$('conflictSummary').textContent, /실패/);
+  assert.equal(conflictRecords(storage).length, 2);
+  assert.equal(backups(storage).length, 0);
+  editor.click(editor.$('conflictKeepCurrent'));
+  await waitFor(() => conflictRecords(storage).length === 1);
+  assert.equal(conflictRecords(storage).length, 1);
+});
+
+test('R10-2: 충돌 해결 중 새 충돌이 생겨도 건수에 반영되고 모두 해결해야 끝난다', async () => {
+  const { storage, a, b } = await sameItemConflict();
+  // 두 번째 충돌: B 가 p1 을 고쳐 저장하는 사이 A 도 p1 을 고침
+  a.type(field(a, 'p1', 'name'), 'A 의 p1');
+  const bInput = field(b, 'p1', 'name');
+  b.type(bInput, 'B 의 p1');
+  b.commit(bInput);
+  await waitFor(() => conflictRecords(storage).length === 2, 3000);
+  await waitFor(() => /2건/.test(a.$('conflictCount').textContent));
+  assert.match(a.$('conflictCount').textContent, /2건/);
+  a.click(a.$('conflictKeepCurrent'));
+  await waitFor(() => conflictRecords(storage).length === 1);
+  a.click(a.$('conflictKeepCurrent'));
+  await waitFor(() => conflictRecords(storage).length === 0);
+  assert.equal(backups(storage).length, 2);
+  assert.equal(itemOf(storage, 'p1').name, 'B 의 p1');
+  assert.equal(itemOf(storage, 'p2').name, '편집기 B 이름');
 });
