@@ -231,9 +231,11 @@ $('exportBtn').addEventListener('click', exportExcel);
 $('dialogClose').addEventListener('click', () => $('detailDialog').close());
 $('exportBack').addEventListener('click', () => $('exportDialog').close('back'));
 // 돌아가기·Esc·창 닫기는 모두 취소이며, 저장된 미확인(unknown) 상태는 어떤 경우에도 바꾸지 않는다.
+// 브라우저는 close 이벤트를 비동기로 보내므로, 창이 실제로 열려 있는지도 함께 확인한다.
+$('exportDialog').addEventListener('cancel', () => { exportPending = false; });
 $('exportDialog').addEventListener('close', () => { exportPending = false; });
 $('exportAnyway').addEventListener('click', () => {
-  if (!exportPending) return;
+  if (!exportPending || !$('exportDialog').open) return;
   exportPending = false;
   $('exportDialog').close('export');
   writeExcel(draft.items.map(HelperUtils.normalizeItem));

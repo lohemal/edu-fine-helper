@@ -65,11 +65,13 @@ function polyfillDialog(window) {
     proto.showModal = function () { this.open = true; };
   }
   proto.showModal = function () { this.setAttribute('open', ''); };
+  // Chromium 과 같이 close 이벤트는 비동기(다음 작업)로 전달한다.
+  // 동기로 보내면 "창이 닫혔지만 close 이벤트 전" 구간의 결함을 놓친다(브라우저 검증에서 발견).
   proto.close = function (value) {
     if (!this.hasAttribute('open')) return;
     this.removeAttribute('open');
     if (value !== undefined) this.returnValue = value;
-    this.dispatchEvent(new window.Event('close'));
+    setTimeout(() => this.dispatchEvent(new window.Event('close')), 0);
   };
   Object.defineProperty(proto, 'open', { configurable: true, get() { return this.hasAttribute('open'); }, set(v) { if (v) this.setAttribute('open', ''); else this.removeAttribute('open'); } });
 }

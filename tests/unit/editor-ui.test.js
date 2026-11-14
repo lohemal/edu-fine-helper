@@ -108,7 +108,9 @@ test('A안: 돌아가기·Esc 로 확인 창을 닫으면 내보내지 않고, �
   page.click(page.$('exportBtn'));
   page.pressEsc(page.$('exportDialog'));
   assert.equal(page.$('exportDialog').open, false);
-  page.click(page.$('exportAnyway')); // 닫힌 창의 버튼에 이벤트가 전달되어도
+  page.click(page.$('exportAnyway')); // 창은 닫혔지만 close 이벤트가 오기 전에 진행 버튼 이벤트가 전달되어도
+  await sleep(10);
+  page.click(page.$('exportAnyway')); // close 이벤트 이후에도
   assert.equal(page.calls.files.length, 0);
 });
 
