@@ -115,5 +115,59 @@
       .map(item => item.name);
   };
 
-  window.HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping };
+  // P1-R10 3자 병합 (기준 base / 편집기 local / 외부 remote), 품목 id 기준.
+  //  - 한쪽만 바뀌었으면 바뀐 쪽, 양쪽이 같게 바뀌었으면 그 값
+  //  - 한쪽만 추가 → 추가, 한쪽 삭제 + 다른 쪽 변경 없음 → 삭제
+  //  - 양쪽이 다르게 수정, 한쪽 삭제 + 다른 쪽 수정 → conflict (자동으로 어느 쪽도 버리지 않음, 사용자 선택 필요)
+  //  비교는 정규화한 값(계산 필드 unitPrice 제외)으로 한다. id 가 없는 품목은 품명·옵션·총금액으로 대응시킨다.
+  const mergeKey = item => item?.id ? `id:${item.id}` : `noid:${cleanName(item?.name)}|${item?.option || ''}|${Number(item?.totalPrice) || 0}`;
+  const comparable = item => {
+    const normalized = normalizeItem({ ...item, id: item.id || 'noid' });
+    delete normalized.unitPrice;
+    return JSON.stringify(normalized);
+  };
+  function mergeItems(baseItems = [], localItems = [], remoteItems = []) {
+    const index = list => new Map((list || []).map(item => [mergeKey(item), item]));
+    const B = index(baseItems);
+    const L = index(localItems);
+    const R = index(remoteItems);
+    const same = (a, b) => comparable(a) === comparable(b);
+    const decide = key => {
+      const b = B.get(key);
+      const l = L.get(key);
+      const r = R.get(key);
+      if (l && r) {
+        if (same(l, r) || (b && same(l, b))) return { item: r };
+        if (b && same(r, b)) return { item: l };
+        return { conflict: { key, kind: b ? 'both-modified' : 'both-added', local: l, remote: r } };
+      }
+      if (l) {
+        if (!b) return { item: l };
+        return same(l, b) ? { item: null } : { conflict: { key, kind: 'remote-deleted', local: l, remote: null } };
+      }
+      if (r) {
+        if (!b) return { item: r };
+        return same(r, b) ? { item: null } : { conflict: { key, kind: 'local-deleted', local: null, remote: r } };
+      }
+      return { item: null };
+    };
+    const order = [...R.keys(), ...[...L.keys()].filter(key => !R.has(key))];
+    const entries = order.map(key => ({ key, ...decide(key) }));
+    return { entries, conflicts: entries.filter(entry => entry.conflict).map(entry => entry.conflict) };
+  }
+  // choices: { [conflict.key]: 'local' | 'remote' } — 모든 충돌을 고르지 않으면 null
+  function finalizeMerge(merge, choices = {}) {
+    const items = [];
+    for (const entry of merge.entries) {
+      if (entry.conflict) {
+        const choice = choices[entry.key];
+        if (choice !== 'local' && choice !== 'remote') return null;
+        const picked = choice === 'local' ? entry.conflict.local : entry.conflict.remote;
+        if (picked) items.push(picked);
+      } else if (entry.item) items.push(entry.item);
+    }
+    return items;
+  }
+
+  window.HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge };
 })();
