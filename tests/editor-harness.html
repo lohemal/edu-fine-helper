@@ -8,12 +8,30 @@
   const KEY = 'edu-fine-helper-harness';
   const read = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } };
   const write = value => localStorage.setItem(KEY, JSON.stringify(value));
+  // chrome.storage.onChanged 대체: 같은 탭은 직접 통지, 다른 탭은 localStorage 'storage' 이벤트로 통지한다.
+  const listeners = new Set();
+  const notify = (before, after) => {
+    const changes = {};
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) changes[key] = { oldValue: before[key], newValue: after[key] };
+    }
+    if (Object.keys(changes).length) setTimeout(() => listeners.forEach(fn => fn(changes, 'local')), 0);
+  };
+  const commit = next => { const before = read(); write(next); notify(before, next); };
+  window.addEventListener('storage', event => {
+    if (event.key !== KEY) return;
+    const parse = value => { try { return JSON.parse(value || '{}'); } catch { return {}; } };
+    notify(parse(event.oldValue), parse(event.newValue));
+  });
   window.chrome = window.chrome || {};
-  window.chrome.storage = { local: {
-    get: async key => { const all = read(); return key ? { [key]: all[key] } : all; },
-    set: async value => write({ ...read(), ...value }),
-    remove: async key => { const all = read(); delete all[key]; write(all); }
-  }};
+  window.chrome.storage = {
+    local: {
+      get: async key => { const all = read(); return key ? { [key]: all[key] } : all; },
+      set: async value => commit({ ...read(), ...value }),
+      remove: async key => { const all = read(); delete all[key]; commit(all); }
+    },
+    onChanged: { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) }
+  };
   const SEEDS = {
     // v1.1.1 저장 데이터 (상태 필드 없음)
     legacy: [

@@ -60,9 +60,10 @@ function showConflict(record) {
 }
 function renderConflictDialog(message = '') {
   const { record, merge } = conflictState;
-  const auto = merge.entries.filter(entry => !entry.conflict).length;
+  const kept = merge.entries.filter(entry => !entry.conflict && entry.item).length;
+  const removed = merge.entries.filter(entry => !entry.conflict && !entry.item).length;
   $('conflictSummary').innerHTML = `<p>편집기 버전 <b>${draft.items.length}</b>개 품목 · 다른 창 버전 <b>${(record.remote?.items || []).length}</b>개 품목</p>
-    <p>병합하면 자동 반영 ${auto}개${merge.conflicts.length ? `, 직접 선택이 필요한 품목 <b>${merge.conflicts.length}</b>개` : ''}입니다.</p>${message ? `<p class="conflict-message">${escapeHtml(message)}</p>` : ''}`;
+    <p>병합하면 <b>${kept}</b>개 품목이 자동으로 정리됩니다${removed ? ` (한쪽에서 삭제된 ${removed}개 제외)` : ''}${merge.conflicts.length ? `. 양쪽에서 다르게 바뀐 <b>${merge.conflicts.length}</b>개 품목은 아래에서 직접 선택해 주세요` : ''}.</p>${message ? `<p class="conflict-message">${escapeHtml(message)}</p>` : ''}`;
   $('conflictBody').innerHTML = merge.conflicts.map((conflict, index) => `<fieldset data-key="${escapeHtml(conflict.key)}">
       <legend>${escapeHtml((conflict.local || conflict.remote).name || '품목')}</legend>
       <label><input type="radio" name="conflict-${index}" value="local"> 편집기: ${escapeHtml(describeItem(conflict.local))}</label>
