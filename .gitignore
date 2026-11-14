@@ -12,3 +12,6 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Claude Code 세션 설정
+.claude/

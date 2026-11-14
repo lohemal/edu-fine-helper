@@ -1,0 +1,61 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>편집기 수동 검증 하네스</title>
+<style>#harness{position:fixed;right:12px;bottom:12px;z-index:9999;background:#fff;border:1px solid #cfd6e2;border-radius:10px;padding:10px;font:12px sans-serif;box-shadow:0 4px 14px #0002}#harness button{margin:2px;padding:6px 8px;font:inherit}</style>
+</head><body>
+<script>
+// 개발용 하네스: 확장 프로그램 밖(일반 브라우저)에서 editor/editor.html 을 열어 보기 위해
+// chrome.storage.local 을 localStorage 로 대체하고 시드 데이터를 넣는다. 배포 파일에는 포함되지 않는다.
+(function () {
+  const KEY = 'edu-fine-helper-harness';
+  const read = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } };
+  const write = value => localStorage.setItem(KEY, JSON.stringify(value));
+  window.chrome = window.chrome || {};
+  window.chrome.storage = { local: {
+    get: async key => { const all = read(); return key ? { [key]: all[key] } : all; },
+    set: async value => write({ ...read(), ...value }),
+    remove: async key => { const all = read(); delete all[key]; write(all); }
+  }};
+  const SEEDS = {
+    // v1.1.1 저장 데이터 (상태 필드 없음)
+    legacy: [
+      { id: 'l1', selected: true, name: '상품명: A4 복사용지 80g', option: 'EA', quantity: 2, totalPrice: 24600, unitPrice: 12300, source: 'G마켓', url: 'https://item.gmarket.co.kr/Item?goodscode=1' },
+      { id: 'l2', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 3000, unitPrice: 3000, source: 'G마켓', url: '' }
+    ],
+    // P1 사례: 미확인 배송비, 미확인 수량, 반올림 차이, 정상 배송비
+    p1: [
+      { id: 'p1', selected: true, name: '보드마카 검정 12자루', option: 'EA', quantity: 1, totalPrice: 8900, source: 'G마켓', sellerKey: 'gm-group-1', url: 'https://item.gmarket.co.kr/Item?goodscode=2001' },
+      { id: 'p2', selected: true, name: '화이트보드 지우개', option: 'EA', quantity: 2, totalPrice: 6000, source: 'G마켓', sellerKey: 'gm-group-1', url: 'https://item.gmarket.co.kr/Item?goodscode=2002' },
+      { id: 's1', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 3000, source: 'G마켓', sellerKey: 'gm-group-1', shipping: { status: 'paid', sellerKey: 'gm-group-1', evidence: '배송비 3,000원' }, url: '' },
+      { id: 'p3', selected: true, name: 'A4 복사용지', option: 'EA', quantity: 0, quantityStatus: 'unknown', totalPrice: 24600, source: 'G마켓', sellerKey: 'gm-unverified', url: 'https://item.gmarket.co.kr/Item?goodscode=6001' },
+      { id: 's2', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 0, source: 'G마켓', sellerKey: 'gm-unverified', shipping: { status: 'unknown', sellerKey: 'gm-unverified', evidence: '배송비 표시를 찾지 못함' }, url: '' },
+      { id: 'p4', selected: true, name: '풀 15g 10개', option: 'EA', quantity: 3, totalPrice: 10000, source: '11번가', sellerKey: 's77', url: 'https://www.11st.co.kr/products/7101' },
+      { id: 's3', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 0, source: '11번가', sellerKey: 's77', shipping: { status: 'unknown', sellerKey: 's77', evidence: '배송비 영역 없음' }, url: '' }
+    ]
+  };
+  const seed = new URLSearchParams(location.search).get('seed');
+  if (seed && SEEDS[seed]) write({ draft: { items: SEEDS[seed], updatedAt: new Date().toISOString() } });
+  window.__harness = {
+    seed(name) { location.search = `?seed=${name}`; },
+    dump() { return read(); }
+  };
+})();
+</script>
+<div id="harness">하네스:
+  <button onclick="__harness.seed('p1')">시드 P1 사례</button>
+  <button onclick="__harness.seed('legacy')">시드 v1.1.1 데이터</button>
+  <button onclick="console.log(JSON.stringify(__harness.dump(), null, 2))">저장값 콘솔 출력</button>
+</div>
+<script>
+(async function mountEditor() {
+  const editorBase = new URL('../editor/', location.href);
+  const html = await (await fetch(new URL('editor.html', editorBase))).text();
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  for (const link of doc.querySelectorAll('link[rel="stylesheet"]')) {
+    const el = document.createElement('link'); el.rel = 'stylesheet'; el.href = new URL(link.getAttribute('href'), editorBase).href; document.head.appendChild(el);
+  }
+  const scripts = [...doc.querySelectorAll('script[src]')].map(s => new URL(s.getAttribute('src'), editorBase).href);
+  doc.querySelectorAll('script').forEach(s => s.remove());
+  const host = document.createElement('div'); host.innerHTML = doc.body.innerHTML; document.body.prepend(host);
+  for (const src of scripts) await new Promise((resolve, reject) => { const el = document.createElement('script'); el.src = src; el.onload = resolve; el.onerror = reject; document.body.appendChild(el); });
+})();
+</script>
+</body></html>

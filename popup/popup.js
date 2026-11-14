@@ -1,10 +1,22 @@
 const $ = id => document.getElementById(id);
 let currentTab;
 
+function reviewSummary(items) {
+  const report = HelperUtils.inspect(items);
+  const shipping = report.issues.filter(issue => issue.type === 'shipping').length;
+  const quantity = report.issues.filter(issue => issue.type === 'quantity').length;
+  const rounding = report.issues.filter(issue => issue.type === 'rounding').length;
+  const parts = [];
+  if (shipping) parts.push(`배송비 미확인 ${shipping}건`);
+  if (quantity) parts.push(`수량 미확인 ${quantity}건`);
+  if (rounding) parts.push(`단가 반올림 차이 ${rounding}건`);
+  return parts.length ? `확인 필요: ${parts.join(' · ')} — 편집기에서 확인해 주세요.` : '';
+}
 async function refresh() {
   const draft = await DraftStore.load();
   $('itemCount').textContent = `${draft.items.length}개`;
   $('total').textContent = HelperUtils.won(draft.items.reduce((sum, item) => sum + Number(item.totalPrice || 0), 0));
+  $('review').textContent = draft.items.length ? reviewSummary(draft.items) : '';
 }
 async function init() {
   [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -37,8 +49,9 @@ $('extractBtn').addEventListener('click', async () => {
     const result = await requestCart(currentTab.id);
     if (!result?.ok) throw new Error(result?.error || '장바구니를 읽지 못했습니다. 페이지를 새로고침해 주세요.');
     const chosen = result.items.filter(item => item.selected).map(HelperUtils.normalizeItem);
-    if (!chosen.length) {
-      const valid = result.items || [];
+    const products = chosen.filter(item => !HelperUtils.isShipping(item));
+    if (!products.length) {
+      const valid = (result.items || []).filter(item => !item.shipping);
       if (valid.length && valid.every(item => !item.selected)) {
         throw new Error(`추출 가능한 상품 ${valid.length}개를 찾았지만 선택된 상품이 없습니다. 장바구니 체크박스를 확인해 주세요.`);
       }
@@ -50,12 +63,13 @@ $('extractBtn').addEventListener('click', async () => {
     if (result.mall) {
       draft.items = draft.items.filter(item => item.source !== result.mall);
     }
-    const keys = new Set(draft.items.map(item => `${item.name}|${item.option}|${item.totalPrice}`));
-    const fresh = chosen.filter(item => !keys.has(`${item.name}|${item.option}|${item.totalPrice}`));
+    const keys = new Set(draft.items.map(HelperUtils.dedupKey));
+    const fresh = chosen.filter(item => !keys.has(HelperUtils.dedupKey(item)));
     draft.items.push(...fresh);
     await DraftStore.save(draft);
     await refresh();
-    message(`${fresh.length}개 품목을 저장했습니다${chosen.length !== fresh.length ? ` (중복 ${chosen.length - fresh.length}개 제외)` : ''}.`);
+    const review = reviewSummary(fresh);
+    message(`${fresh.length}개 품목을 저장했습니다${chosen.length !== fresh.length ? ` (중복 ${chosen.length - fresh.length}개 제외)` : ''}.${review ? ` ${review}` : ''}`, Boolean(review));
   } catch (error) { message(error.message, true); }
 });
 $('editorBtn').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'OPEN_EDITOR' }));
