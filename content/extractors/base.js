@@ -38,54 +38,90 @@
   //   free    : 무료배송임을 명확하게 확인함
   //   unknown : 배송비를 확인할 수 없거나 불확실함 (amount 0, 임의 확정 금지)
   // evidence 에는 판단 근거가 된 짧은 문구만 남긴다(상품명·판매자명·HTML 보관 금지).
-  const AMOUNT = /([\d,]+)\s*원/g;
-  const CONDITIONAL_PATTERNS = [
-    // "50,000원 이상 구매 시 무료", "30,000원 이상 결제하면 무료배송"
-    /[\d,]+\s*원\s*이상\s*(?:구매|결제|주문)?\s*(?:시|하면|일\s*때)?\s*무료(?:\s*배송)?/g,
-    // "무료배송 (50,000원 이상)", "조건부 무료배송 50,000원 이상"
-    /(?:조건부\s*)?무료\s*배송\s*\(?\s*[\d,]+\s*원\s*이상\s*(?:구매|결제|주문)?\s*(?:시)?\s*\)?/g,
-    // 남은 "50,000원 이상" 기준금액
-    /[\d,]+\s*원\s*이상/g
-  ];
+  //
+  // 판정 방식(P1-R02/R03): 문자열의 금액을 하나씩 찾아 주변 표현으로 의미를 분류한다.
+  //   condition : 구매·무료배송 기준금액   ("5만원 이상", "50,000원 미만", "최소 주문금액 1만원", "무료배송까지 12,000원 남음")
+  //   surcharge : 지역·반품 등 추가요금   ("도서산간 5,000원 추가")
+  //   other     : 배송비가 아닌 금액       ("상품금액 19,400원", "결제예정금액 …")
+  //   fee       : 그 외 — 청구 배송비 후보
+  // "무료" 표시도 조건에 묶인 것("조건부 무료배송", "5만원 이상 무료", "무료배송 (5만원 이상)")과
+  // 무조건 무료("배송비 무료", 조건 뒤에 다시 표시된 "무료배송")로 나눈다.
+  // 배송비 후보가 정확히 한 금액일 때만 paid, 후보가 없고 무조건 무료만 있을 때만 free,
+  // 그 밖(조건부 무료만 있음, 후보가 여럿, 유료 금액과 무조건 무료가 함께 있음)은 unknown 이다.
+  const AMOUNT = /(\d[\d,]*(?:\.\d+)?)\s*(만)?\s*원/g;
+  const FREE = /무료(?:\s*배송)?/g;
+  const CONDITION_AFTER = /^\s*(?:이상|미만|초과|이하|부터)|^\s*(?:구매|결제|주문)\s*(?:시|하면|금액)|^\s*(?:남음|남았|더\s*(?:구매|담))/;
+  const CONDITION_BEFORE = /(?:무료\s*배송\s*(?:조건|기준)|기준\s*금액|최소\s*(?:구매|주문|결제)?\s*금액|(?:구매|주문|결제)\s*금액|까지)\s*[:：]?\s*$/;
+  const SURCHARGE_AFTER = /^\s*추가/;
+  const SURCHARGE_BEFORE = /(?:도서\s*산간|산간|제주|추가\s*배송비|반품\s*(?:배송비)?|교환\s*(?:배송비)?)\s*(?:지역)?\s*[:：]?\s*$/;
+  const OTHER_BEFORE = /(?:상품\s*금액|결제\s*(?:예정\s*)?금액|합계|총\s*금액|할인|쿠폰|적립|판매가|상품가)\s*[:：]?\s*$/;
   const clip = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const wonText = value => `${value.toLocaleString('ko-KR')}원`;
+
+  function amountTokens(text) {
+    const tokens = [...text.matchAll(AMOUNT)].map(match => {
+      const number = Number(match[1].replace(/,/g, ''));
+      return { start: match.index, end: match.index + match[0].length, value: Math.round(match[2] ? number * 10000 : number) };
+    }).filter(token => Number.isFinite(token.value));
+    tokens.forEach((token, index) => {
+      const before = text.slice(Math.max(index ? tokens[index - 1].end : 0, token.start - 20), token.start);
+      const after = text.slice(token.end, token.end + 12);
+      token.before = before;
+      token.kind = CONDITION_AFTER.test(after) || CONDITION_BEFORE.test(before) ? 'condition'
+        : SURCHARGE_AFTER.test(after) || SURCHARGE_BEFORE.test(before) ? 'surcharge'
+        : OTHER_BEFORE.test(before) ? 'other'
+        : 'fee';
+    });
+    return tokens;
+  }
+  function freeTokens(text, amounts) {
+    return [...text.matchAll(FREE)].map(match => {
+      const start = match.index;
+      const end = start + match[0].length;
+      const before = text.slice(Math.max(0, start - 8), start);
+      const after = text.slice(end, end + 12);
+      if (/^\s*(?:반품|교환|설치|포장)/.test(after)) return null; // 배송비가 아닌 무료 서비스
+      const previous = [...amounts].reverse().find(token => token.end <= start);
+      const next = amounts.find(token => token.start >= end);
+      const lead = after.match(/^\s*[(\[（]?\s*/)[0].length;
+      const conditional = /조건부\s*$/.test(before)
+        || /^\s*(?:배송)?\s*(?:조건|기준|까지)/.test(after)
+        // "무료배송 (5만원 이상)" — 바로 뒤 금액이 조건금액
+        || Boolean(next && next.kind === 'condition' && next.start === end + lead)
+        // "5만원 이상 (구매 시) 무료" — 바로 앞 조건금액과 조건 표현만으로 이어짐
+        || Boolean(previous && previous.kind === 'condition'
+          && /^\s*(?:이상|초과|미만|이하)?\s*(?:(?:구매|결제|주문)\s*)?(?:시|하면|일\s*때)?\s*$/.test(text.slice(previous.end, start)));
+      return { start, end, conditional };
+    }).filter(Boolean);
+  }
+  function feeEvidence(text, token) {
+    const label = token.before.match(/배송비\s*[:：|]?\s*$/);
+    return label ? clip(text.slice(token.start - label[0].length, token.end)) : clip(text);
+  }
   function parseShipping(raw) {
     const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
     if (!text) return { status: 'unknown', amount: 0, evidence: '배송비 표시 없음' };
-    let conditional = false;
-    let stripped = text;
-    for (const pattern of CONDITIONAL_PATTERNS) {
-      stripped = stripped.replace(pattern, () => { conditional = true; return ' '; });
+    const amounts = amountTokens(text);
+    const frees = freeTokens(text, amounts);
+    const fees = amounts.filter(token => token.kind === 'fee');
+    const feeValues = [...new Set(fees.map(token => token.value))];
+    const unconditionalFree = frees.some(token => !token.conditional);
+    const conditional = amounts.some(token => token.kind === 'condition') || frees.some(token => token.conditional);
+    if (feeValues.length > 1) {
+      return { status: 'unknown', amount: 0, evidence: clip(`배송비 후보 여러 개: ${feeValues.map(wonText).join(', ')}`) };
     }
-    // 1) "배송비 3,000원" 처럼 라벨에 바로 붙은 금액이 가장 신뢰할 수 있다.
-    const labeled = stripped.match(/배송비\s*[:：|]?\s*([\d,]+)\s*원/);
-    if (labeled) {
-      const amount = Number(labeled[1].replace(/,/g, '')) || 0;
-      return amount > 0
-        ? { status: 'paid', amount, evidence: clip(labeled[0]) }
-        : { status: 'free', amount: 0, evidence: clip(labeled[0]) };
+    if (feeValues.length === 1) {
+      const [value] = feeValues;
+      if (value === 0) return unconditionalFree || !conditional
+        ? { status: 'free', amount: 0, evidence: feeEvidence(text, fees[0]) }
+        : { status: 'unknown', amount: 0, evidence: clip(`0원 표시와 배송 조건이 함께 있음: ${text}`) };
+      if (unconditionalFree) return { status: 'unknown', amount: 0, evidence: clip(`유료 금액과 무료 표시가 함께 있음: ${text}`) };
+      return { status: 'paid', amount: value, evidence: feeEvidence(text, fees[0]) };
     }
-    // 2) "배송비 무료", "배송비: 무료배송" 처럼 라벨에 바로 붙은 무료 표시
-    const labeledFree = stripped.match(/배송비\s*[:：|]?\s*무료/);
-    if (labeledFree) return { status: 'free', amount: 0, evidence: clip(labeledFree[0]) };
-    const amounts = [...stripped.matchAll(AMOUNT)].map(match => Number(match[1].replace(/,/g, ''))).filter(value => Number.isFinite(value));
-    // 3) 조건 문구를 제외하고 남은 금액이 하나뿐이면 그 금액 (예: 11번가 "2,500원")
-    if (amounts.length === 1) {
-      return amounts[0] > 0
-        ? { status: 'paid', amount: amounts[0], evidence: clip(text) }
-        : { status: 'free', amount: 0, evidence: clip(text) };
-    }
-    if (amounts.length === 0) {
-      // 4) 조건 문구를 제외하고도 "무료"가 남아 있으면 무료배송으로 확인된 것
-      if (/무료/.test(stripped)) return { status: 'free', amount: 0, evidence: clip(text) };
-      return {
-        status: 'unknown', amount: 0,
-        evidence: conditional ? `조건부 무료배송만 표시: ${clip(text)}` : `금액 없음: ${clip(text)}`
-      };
-    }
-    // 5) 금액 후보가 여러 개면 임의로 고르지 않는다.
+    if (unconditionalFree) return { status: 'free', amount: 0, evidence: clip(text) };
     return {
       status: 'unknown', amount: 0,
-      evidence: `금액 후보 ${amounts.map(value => `${value.toLocaleString('ko-KR')}원`).join(', ')}`
+      evidence: clip(conditional ? `조건부 무료배송만 표시: ${text}` : `금액 없음: ${text}`)
     };
   }
   window.CartExtractorBase = { money, quantity, text, visible, parseShipping };
