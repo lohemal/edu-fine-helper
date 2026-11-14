@@ -11,6 +11,7 @@
   const CONFLICT_PREFIX = 'draftConflict:';
   const BACKUP_PREFIX = 'draftBackup:';
   const REJECTED_PREFIX = 'draftOpRejected:';
+  const REVIEW_PREFIX = 'draftConflictReview:';
   const MAX_APPLIED = 300;
   const MAX_RESULTS = 100;
   const RETRY_DELAYS = [100, 300, 1000, 3000];
@@ -41,6 +42,8 @@
     const hadDone = Boolean(draft.done && typeof draft.done === 'object');
     draft.done = draft.done && typeof draft.done === 'object' ? draft.done : {};
     draft.resolved = draft.resolved && typeof draft.resolved === 'object' ? draft.resolved : {};
+    // P1-R5: 열린(미해결) 충돌 목록. 없으면 null — P1-R4 이전 데이터는 processPending 에서 한 번 채운다.
+    draft.openConflicts = draft.openConflicts && typeof draft.openConflicts === 'object' ? draft.openConflicts : null;
     draft.doneWatermark = Number.isFinite(draft.doneWatermark) ? draft.doneWatermark : null;
     // P1-R3 형식(완료 기록 없음)일 때만 appliedOps 를 완료 기록으로 옮긴다(생성 시각을 모르므로 t=0).
     if (!hadDone) for (const id of draft.appliedOps) if (!draft.done[id]) draft.done[id] = { t: 0, h: null, s: 'applied' };
@@ -54,6 +57,9 @@
     return draft;
   }
   const revOf = (draft, id) => draft.revs[id] ?? 0;
+  // P1-R5: 충돌 해결 증거 — resolved 캐시(최대 500) 또는 해결 요청의 완료 기록 done[*].c(최대 1,000)
+  const resolvedEvidence = (draft, conflictId) => Boolean(draft.resolved[conflictId])
+    || Object.values(draft.done).some(entry => entry && entry.c === conflictId);
   const bornOf = (draft, id) => draft.born[id] ?? 0;
   const touch = (draft, id, seq, created = false) => { draft.revs[id] = seq; if (created) draft.born[id] = seq; };
   const forget = (draft, id) => { delete draft.revs[id]; delete draft.born[id]; };
@@ -188,6 +194,13 @@
   //  I4. 충돌 해결 완료는 draft.resolved[conflictId] 에 같은 쓰기로 기록한다. 이 증거가 있는 충돌 키만 정리하고,
   //      resolved[conflictId] 는 그 충돌 키가 없어진 뒤에만(그리고 상한을 넘을 때만) 지운다.
   //  I5. 백업 키는 덮어쓰지 않는다(이미 있으면 요청 id 를 붙인 새 키).
+  //  I6. (P1-R5) 충돌 C(= 충돌을 만든 요청 id)는 생성 요청의 draft 쓰기에서 openConflicts[C] 에 들어가고,
+  //      해결 요청의 draft 쓰기에서 빠진다. 미해결 판정은 openConflicts 만으로 한다(보관 한도와 무관).
+  //  I7. 해결 요청은 openConflicts 에 있는 충돌에만 적용한다. 과거 해결 요청이 다시 나타나도 과거 선택값을 적용하지 않는다.
+  //  I8. openConflicts 에 없는 충돌 키는 해결 증거(resolved[C] 또는 done[*].c === C)가 있으면 정리하고, 생성 요청이
+  //      아직 대기 중이면 유지하며, 그 밖(증거가 보관 기간을 지나 해결 여부를 증명할 수 없음)은 목록 데이터를 바꾸지 않고
+  //      draftConflictReview:* 로 격리한다. 미해결로 띄우지도, 해결된 것으로 간주하지도 않는다.
+  //      resolved·done 은 기존 한도(500/1,000)로 정리되지만 미해결 판정에는 쓰이지 않으므로 한도를 늘릴 필요가 없다.
   // 생성 시각 t(X): requestId 앞부분(r1-<base36 ms>-…)에서 읽는다(재전송 때 createdAt 이 바뀌어도 원래 시각 유지).
   //   그런 형식이 아니면 createdAt 을 쓴다. 같은 시각이면 requestId 사전순 — 서로 다른 창 사이의 실제 생성 순서를
   //   보장하는 것은 아니며, 각 요청이 baseRev/baseSeq 로 충돌을 보존하므로 순서와 무관하게 값이 사라지지 않는다.
@@ -249,6 +262,25 @@
         logger.warn?.('[에듀파인 품의 도우미] 정리 실패(다음 처리 때 다시 시도)', key, error?.message);
       }
     }
+    // P1-R4 이전 데이터(열린 목록 없음): 해결 증거가 없는 현재 충돌 키를 열린 충돌로 본다(미해결을 해결로 바꾸지 않음).
+    function ensureOpen(draft, context) {
+      if (draft.openConflicts) return;
+      draft.openConflicts = {};
+      for (const conflictId of context.conflictIds) {
+        if (!resolvedEvidence(draft, conflictId)) draft.openConflicts[conflictId] = { t: requestTime({ requestId: conflictId }), migrated: true };
+      }
+    }
+    // 해결 여부를 증명할 수 없는 충돌 기록: 데이터를 바꾸지 않고 검토 대상(draftConflictReview:*)으로 옮긴다.
+    async function isolateForReview(conflictId, record, reason) {
+      const all = (await S.get(null)) || {};
+      const exists = Object.entries(all).some(([key, value]) => key.startsWith(REVIEW_PREFIX) && value?.conflictId === conflictId && JSON.stringify(value.record) === JSON.stringify(record));
+      if (!exists) {
+        let key = REVIEW_PREFIX + conflictId;
+        for (let n = 2; all[key]; n++) key = `${REVIEW_PREFIX}${conflictId}:${n}`;
+        await S.set({ [key]: { conflictId, record, reason, at: now() } });
+      }
+      await safeRemove(CONFLICT_PREFIX + conflictId);
+    }
     async function quarantine(op, kind, reason) {
       const all = (await S.get(null)) || {};
       let key = REJECTED_PREFIX + op.requestId;
@@ -300,7 +332,7 @@
           return { status: 'rejected', kind: 'conflicting-duplicate', reason, requestId: id, draft };
         }
         // 이미 적용됨(정리 전 중단, 재전송) → 다시 적용하지 않고 남은 키만 정리한다.
-        if (done.c && draft.resolved[done.c]) await safeRemove(CONFLICT_PREFIX + done.c);
+        if (done.c && done.s === 'applied' && !draft.openConflicts?.[done.c]) await safeRemove(CONFLICT_PREFIX + done.c);
         await safeRemove(opKey);
         return { ...(draft.opResults[id] || {}), status: 'duplicate', original: done.s, conflictKey: done.k || draft.opResults[id]?.conflictKey || null, requestId: id, draft };
       }
@@ -323,13 +355,24 @@
       else if (op.type === 'patch') outcome = applyPatch(draft, op, seq);
       else {
         record = (await S.get(CONFLICT_PREFIX + op.conflictId))[CONFLICT_PREFIX + op.conflictId];
-        if (!record || draft.resolved[op.conflictId]) {
-          // 충돌 기록이 없다는 사실만으로 해결 성공을 추정하지 않는다.
-          if (record) await safeRemove(CONFLICT_PREFIX + op.conflictId); // 해결 증거가 있는 잔여 키
+        ensureOpen(draft, context);
+        if (!draft.openConflicts[op.conflictId]) {
+          // P1-R5: 열린 충돌이 아니면 해결을 적용하지 않는다(과거 선택값 재적용 금지).
+          //  해결 증거가 있으면 이미 해결된 것, 없으면 해결 여부 불명 → 기록은 검토 대상으로 격리(데이터 변경 없음).
           await safeRemove(opKey);
-          return draft.resolved[op.conflictId]
-            ? { status: 'already-resolved', requestId: id, resolvedBy: draft.resolved[op.conflictId].r, draft }
+          if (resolvedEvidence(draft, op.conflictId)) {
+            if (record) await safeRemove(CONFLICT_PREFIX + op.conflictId);
+            return { status: 'already-resolved', requestId: id, draft };
+          }
+          if (record) await isolateForReview(op.conflictId, record, '해결 여부를 확인할 수 없는 과거 충돌 기록에 대한 해결 요청');
+          return record
+            ? { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft }
             : { status: 'missing-conflict', requestId: id, draft };
+        }
+        if (!record) {
+          // 열린 충돌인데 기록이 없음 → 해결 성공을 추정하지 않는다.
+          await safeRemove(opKey);
+          return { status: 'missing-conflict', requestId: id, draft };
         }
         outcome = applyResolve(draft, op, record, seq);
         if (outcome.stale) {
@@ -358,7 +401,12 @@
       const result = { status: 'applied', requestId: id, conflictKey, conflicts: conflicts.map(entry => entry.itemId), added: outcome.added ?? 0, skipped: outcome.skipped ?? 0 };
       draft.seq = seq;
       draft.updatedAt = now();
-      if (op.type === 'resolve') draft.resolved[op.conflictId] = { r: id, at: now() };
+      ensureOpen(draft, context);
+      if (conflictKey) draft.openConflicts[id] = { t: requestTime(op) };
+      if (op.type === 'resolve') {
+        draft.resolved[op.conflictId] = { r: id, at: now() };
+        delete draft.openConflicts[op.conflictId];
+      }
       recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId } : {});
       const protectedOps = new Set([...context.pendingIds, ...[...lingering].filter(key => key.startsWith(OP_PREFIX)).map(key => key.slice(OP_PREFIX.length))]);
       prune(draft, protectedOps, context.conflictIds);
@@ -420,9 +468,19 @@
           conflictIds: new Set(Object.keys(all).filter(key => key.startsWith(CONFLICT_PREFIX)).map(key => key.slice(CONFLICT_PREFIX.length)))
         };
         activeContext = context;
-        // 해결 증거(I4)가 있는 잔여 충돌 키 정리
+        // P1-R5 충돌 키 분류(I6~I8): 열린 충돌은 유지, 해결 증거가 있으면 정리, 생성 요청이 대기 중이면 유지,
+        // 그 밖(해결 여부를 증명할 수 없음)은 데이터 변경 없이 검토 대상으로 격리한다.
         const draftNow = migrate(all[KEY]);
-        for (const conflictId of context.conflictIds) if (draftNow.resolved[conflictId]) await safeRemove(CONFLICT_PREFIX + conflictId);
+        // 이전 데이터(열린 목록 없음)는 메모리에서만 계산한다. 다음 요청 적용 때 같은 draft 쓰기로 저장된다.
+        ensureOpen(draftNow, context);
+        for (const conflictId of [...context.conflictIds]) {
+          if (draftNow.openConflicts[conflictId]) continue;
+          if (resolvedEvidence(draftNow, conflictId)) { await safeRemove(CONFLICT_PREFIX + conflictId); continue; }
+          if (context.pendingIds.has(conflictId)) continue;
+          try {
+            await isolateForReview(conflictId, all[CONFLICT_PREFIX + conflictId], '열린 충돌 목록에 없고 해결 증거도 보관 기간이 지나 해결 여부를 확인할 수 없는 과거 충돌 기록');
+          } catch (error) { /* 저장소 오류: 다음 처리 때 다시 분류 */ }
+        }
         const results = {};
         let blocked = null;
         for (const [index, op] of ops.entries()) {
@@ -476,5 +534,5 @@
     return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, requestTime, hashOp, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
+  root.DraftCoordinator = { create, migrate, requestTime, hashOp, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
 })(typeof self !== 'undefined' ? self : globalThis);
