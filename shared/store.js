@@ -53,6 +53,10 @@
   // 요청 기록 자체를 쓰지 못하면 예외를 던진다(아무것도 저장되지 않음).
   async function submit(op, { timeout = 8000, confirmWait = 300 } = {}) {
     const request = { ...clone(op), requestId: op.requestId || newRequestId(), createdAt: op.createdAt || now() };
+    const existing = (await chrome.storage.local.get(OP_PREFIX + request.requestId))[OP_PREFIX + request.requestId];
+    if (existing && contentKey(existing) !== contentKey(request)) {
+      throw new Error('같은 요청 번호로 처리 대기 중인 다른 내용의 요청이 있어 덮어쓰지 않았습니다. 다시 시도해 주세요.');
+    }
     await chrome.storage.local.set({ [OP_PREFIX + request.requestId]: request });
     let response = null;
     try {
@@ -70,6 +74,10 @@
     if (result?.status === 'error' || response?.ok === false) return { status: 'error', error: result?.error || response?.error, requestId: request.requestId };
     return { status: 'pending', requestId: request.requestId };
   }
+  // 요청 내용 비교용(재전송 때 바뀌는 createdAt 등 제외)
+  function contentKey(op) {
+    return JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
+  }
   // 반영 대기 중인 요청이 나중에 적용되면 알린다(창이 열려 있는 동안).
   function watchApplied(requestId, callback) {
     const listener = (changes, area) => {
@@ -83,12 +91,16 @@
     return () => chrome.storage.onChanged.removeListener?.(listener);
   }
   // 저장소의 모든 미해결 충돌 기록(오래된 순). 메모리 상태가 아니라 항상 저장소에서 읽는다.
-  //  해결 완료 증거(draft.resolved)가 있는 잔여 키는 미해결이 아니다(background 가 정리 예정).
+  //  P1-R5: 미해결 여부는 draft.openConflicts(충돌 생성·해결과 같은 쓰기로 관리)로만 판단한다.
+  //  열린 목록에 없는 키는 해결됐거나 해결 여부를 증명할 수 없는 과거 기록이며, background 가 정리·검토 격리한다.
+  //  열린 목록이 아직 없는 이전 데이터는 해결 증거(resolved)가 없는 키를 미해결로 본다(미해결을 숨기지 않음).
   async function listConflicts() {
     const all = (await chrome.storage.local.get(null)) || {};
+    const open = all[KEY]?.openConflicts;
     const resolved = all[KEY]?.resolved || {};
+    const isOpen = id => open && typeof open === 'object' ? Boolean(open[id]) : !resolved[id];
     return Object.entries(all)
-      .filter(([key, value]) => key.startsWith(CONFLICT_PREFIX) && value && !resolved[key.slice(CONFLICT_PREFIX.length)])
+      .filter(([key, value]) => key.startsWith(CONFLICT_PREFIX) && value && isOpen(key.slice(CONFLICT_PREFIX.length)))
       .map(([key, value]) => ({ key, id: value.id || key.slice(CONFLICT_PREFIX.length), ...value }))
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)));
   }
@@ -98,10 +110,12 @@
     const all = (await chrome.storage.local.get(null)) || {};
     const status = all[QUEUE_STATUS_KEY] || {};
     const quarantined = Object.entries(all).filter(([key]) => key.startsWith(REJECTED_PREFIX)).map(([, value]) => value);
+    const review = Object.keys(all).filter(key => key.startsWith('draftConflictReview:')).length;
     return {
       state: status.state || 'ok', kind: status.kind || '', reason: status.reason || '', since: status.at || '',
       pending: Object.keys(all).filter(key => key.startsWith(OP_PREFIX)).length,
       quarantined: quarantined.length,
+      review,
       quarantinedErrors: quarantined.filter(entry => entry?.kind === 'error').length,
       quarantinedReasons: [...new Set(quarantined.map(entry => entry?.reason).filter(Boolean))]
     };
@@ -209,7 +223,8 @@
       if (dirty()) flush();
     }
     async function send() {
-      const result = await submit({ type: 'patch', source: 'editor', requestId: inflight.requestId, baseSeq, changes: [...inflight.changes.values()] });
+      inflight.op ??= { type: 'patch', source: 'editor', requestId: inflight.requestId, createdAt: now(), baseSeq, changes: [...inflight.changes.values()] };
+      const result = await submit(inflight.op);
       if (!inflight || inflight.requestId !== result.requestId) return; // 저장소 변경 통지로 이미 처리됨
       if (['applied', 'duplicate'].includes(result.status) && result.draft) return finishInflight(result);
       if (result.status === 'rejected') {
@@ -268,7 +283,7 @@
         }
       }
       if (Object.keys(changesMap).some(key => key.startsWith(CONFLICT_PREFIX)) || changesMap[KEY]?.newValue?.resolved) refreshConflicts();
-      if (Object.keys(changesMap).some(key => key.startsWith(REJECTED_PREFIX) || key === QUEUE_STATUS_KEY || key.startsWith(OP_PREFIX))) onQueue();
+      if (Object.keys(changesMap).some(key => key.startsWith(REJECTED_PREFIX) || key === QUEUE_STATUS_KEY || key.startsWith(OP_PREFIX) || key.startsWith('draftConflictReview:'))) onQueue();
     }
     function initialize(raw) {
       setBase(raw);

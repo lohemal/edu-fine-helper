@@ -99,6 +99,7 @@ async function resolveCurrent(choices) {
   conflictMessage = result.status === 'applied' || result.status === 'duplicate' || result.status === 'missing-conflict' ? ''
     : result.status === 'already-resolved' ? '이 충돌은 이미 다른 창에서 해결되었습니다. 목록을 최신 상태로 다시 표시했습니다.'
     : result.status === 'missing-conflict' ? '충돌 기록을 찾을 수 없어 적용하지 않았습니다(해결 완료로 추정하지 않음). 목록을 다시 확인해 주세요.'
+    : result.status === 'rejected' && result.kind === 'not-open' ? '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다. 현재 목록은 바뀌지 않았습니다.'
     : result.status === 'rejected' ? `충돌 해결 요청이 적용되지 않고 보관되었습니다(${result.reason || '사유 미상'}).`
     : result.status === 'stale' ? '그사이 다른 창에서 이 품목이 다시 바뀌어 적용하지 않았습니다. 최신 값으로 다시 표시했으니 다시 선택해 주세요.'
     : result.status === 'invalid' ? '모든 품목의 값을 선택해 주세요.'
@@ -138,6 +139,7 @@ function showQueueStatus(status) {
   const parts = [];
   if (status.state === 'blocked') parts.push(`백그라운드 저장이 멈춰 있습니다 — 대기 중인 저장 요청 ${status.pending}건. ${status.reason}`);
   else if (status.pending > 0 && sync.state() === 'waiting') parts.push(`반영을 기다리는 저장 요청 ${status.pending}건이 있습니다.`);
+  if (status.review > 0) parts.push(`해결 여부를 확인할 수 없는 과거 충돌 기록 ${status.review}건을 목록 변경 없이 검토 대상으로 보관했습니다(Excel 은 막지 않음).`);
   if (status.quarantined > 0) parts.push(`적용하지 않고 보관한 저장 요청 ${status.quarantined}건이 있습니다(${status.quarantinedReasons.join(' / ')}).${status.quarantinedErrors ? ' 오류로 보관된 요청은 다시 시도할 수 있습니다.' : ' 필요한 변경은 편집기에서 다시 입력해 주세요.'}`);
   el.hidden = parts.length === 0;
   el.querySelector('.text').textContent = parts.join(' ');
