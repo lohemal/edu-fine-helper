@@ -159,6 +159,43 @@
     const score = entry => (entry.parsed.status !== 'unknown' ? 1000 : 0) + entry.groupDepth;
     return score(b) > score(a) ? b : a;
   }
+  // P1-R08: 같은 상품 집합을 담당하는 행들에서 배송 정책 문구와 실제 청구액 표시를 분리해 판정한다.
+  //  - 정책 문구가 없으면 기존처럼 가장 확실한 행을 사용한다(일반 유료·무료배송 유지).
+  //  - 정책 문구만 있으면 unknown(정책 근거 유지).
+  //  - 정책 문구와 별도 표시가 함께 있으면, 별도 표시가 정책과 독립된 청구액이라는 근거가 있을 때만 사용한다.
+  //      · 합계·청구액 요소: 클래스/id 에 sum·total·charge, 또는 "배송비 합계"·"결제 배송비"·"청구 배송비" 문구
+  //      · 정책은 유료인데 현재 표시가 무료(조건 충족 상태로만 설명 가능)
+  //    그 외(정책 금액과 같은 일반 표시 — 기본 배송비 안내인지 청구액인지 불명)는 unknown 이다.
+  const CHARGED_MARK = /sum|total|charge/i;
+  const CHARGED_TEXT = /배송비\s*합계|결제\s*배송비|청구\s*배송비/;
+  function isChargedElement(row) {
+    const marks = [row, ...row.querySelectorAll('*')]
+      .map(element => `${typeof element.className === 'string' ? element.className : ''} ${element.id || ''}`).join(' ');
+    return CHARGED_MARK.test(marks) || CHARGED_TEXT.test(row.textContent || '');
+  }
+  function resolveRows(rows) {
+    const pick = list => list.reduce((a, b) => betterRow(a, b));
+    const policies = rows.filter(row => row.parsed.policy);
+    if (!policies.length) return pick(rows);
+    const known = rows.filter(row => !row.parsed.policy && row.parsed.status !== 'unknown');
+    const policy = pick(policies);
+    if (!known.length) return policy;
+    const charged = pick(known);
+    const policyFee = policies.some(row => (row.parsed.candidates || []).some(value => value > 0));
+    if (isChargedElement(charged.row) || (charged.parsed.status === 'free' && policyFee)) {
+      return { ...charged, parsed: { ...charged.parsed, evidence: `청구 배송비 표시(정책 문구 별도): ${charged.parsed.evidence}`.slice(0, 80) } };
+    }
+    return { ...charged, parsed: { status: 'unknown', amount: 0, policy: true, evidence: `정책 문구와 일반 표시만 있어 청구액 미확인: ${charged.parsed.evidence}`.slice(0, 80) } };
+  }
+  function resolveByKey(rows, keyOf) {
+    const lists = new Map();
+    for (const row of rows) {
+      const key = keyOf(row);
+      if (!lists.has(key)) lists.set(key, []);
+      lists.get(key).push(row);
+    }
+    return [...lists.values()].map(list => ({ ...resolveRows(list), texts: list.map(row => row.text).join(' ') }));
+  }
   // 카드 하단 배송비(P1-R04)
   //  상품 카드마다 배송비가 표시될 때, 그 금액이 상품별인지 판매자(묶음) 단위인지를 판단할 근거를 찾는다.
   //   - 판매자 근거: 카드 바깥 조상의 판매자/배송그룹 data 속성, 또는 seller/shop/bundle 클래스 묶음 요소
@@ -236,19 +273,12 @@
     const byId = new Map(entries.map(entry => [entry.id, entry]));
     const anySelected = ids => ids.some(id => byId.get(id).selected);
     const described = shippingRows().map(row => describeRow(row, entries)).filter(entry => entry.coverage.length);
-    const outside = new Map();
-    for (const entry of described.filter(item => item.inside === null)) {
-      outside.set(entry.key, outside.has(entry.key) ? betterRow(outside.get(entry.key), entry) : entry);
-    }
-    const outsideRows = [...outside.values()];
+    const outsideRows = resolveByKey(described.filter(item => item.inside === null), entry => entry.key);
     const kept = outsideRows.filter(entry => !outsideRows.some(other => other !== entry && isSubset(other.coverage, entry.coverage)));
     const covered = new Set(kept.flatMap(entry => entry.coverage));
-    const cards = new Map();
-    for (const entry of described.filter(item => item.inside !== null && !covered.has(item.inside))) {
-      cards.set(entry.inside, cards.has(entry.inside) ? betterRow(cards.get(entry.inside), entry) : entry);
-    }
-    cards.forEach((_row, id) => covered.add(id));
-    const groups = [...kept.map(entry => fromRow(entry, entry.coverage)), ...cardGroups([...cards.values()], entries, byId)]
+    const cardRows = resolveByKey(described.filter(item => item.inside !== null && !covered.has(item.inside)), entry => entry.inside);
+    cardRows.forEach(row => covered.add(row.inside));
+    const groups = [...kept.map(entry => fromRow(entry, entry.coverage)), ...cardGroups(cardRows, entries, byId)]
       .map((group, index) => ({ ...group, sellerKey: `gm-group-${index + 1}`, selected: anySelected(group.coverage) }));
     const uncovered = entries.filter(entry => !covered.has(entry.id)).map(entry => entry.id);
     if (uncovered.length) {

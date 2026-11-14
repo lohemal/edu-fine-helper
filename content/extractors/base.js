@@ -48,13 +48,21 @@
   // 무조건 무료("배송비 무료", 조건 뒤에 다시 표시된 "무료배송")로 나눈다.
   // 배송비 후보가 정확히 한 금액일 때만 paid, 후보가 없고 무조건 무료만 있을 때만 free,
   // 그 밖(조건부 무료만 있음, 후보가 여럿, 유료 금액과 무조건 무료가 함께 있음)은 unknown 이다.
+  //
+  // P1-R08 배송 정책(policy)과 실제 청구액(charged) 분리:
+  //   조건금액(이상·미만·초과·이하·구매 시·무료배송 기준·무료배송까지 N원), 지역 추가요금, 조건부 무료 표시가
+  //   하나라도 함께 있는 문구는 "배송 정책"이다. 현재 구매금액·배송지가 조건을 충족하는지 이 문구만으로는
+  //   알 수 없으므로 배송비 후보가 하나여도 청구액으로 확정하지 않고 unknown + policy: true 로 돌려준다.
+  //   (후보 금액은 candidates 와 evidence 요약으로만 전달한다.)
+  //   조건이 없는 단순 표시("배송비 3,000원", "배송비 무료", 11번가 판매자 배송비 합계 "2,500원")만 청구액으로 본다.
+  //   최소 주문금액·상품금액 등 배송비 적용과 무관한 금액은 other 로 분류해 정책으로 보지 않는다.
   const AMOUNT = /(\d[\d,]*(?:\.\d+)?)\s*(만)?\s*원/g;
   const FREE = /무료(?:\s*배송)?/g;
   const CONDITION_AFTER = /^\s*(?:이상|미만|초과|이하|부터)|^\s*(?:구매|결제|주문)\s*(?:시|하면|금액)|^\s*(?:남음|남았|더\s*(?:구매|담))/;
-  const CONDITION_BEFORE = /(?:무료\s*배송\s*(?:조건|기준)|기준\s*금액|최소\s*(?:구매|주문|결제)?\s*금액|(?:구매|주문|결제)\s*금액|까지)\s*[:：]?\s*$/;
+  const CONDITION_BEFORE = /(?:무료\s*배송\s*(?:조건|기준)|기준\s*금액|까지)\s*[:：]?\s*$/;
   const SURCHARGE_AFTER = /^\s*추가/;
   const SURCHARGE_BEFORE = /(?:도서\s*산간|산간|제주|추가\s*배송비|반품\s*(?:배송비)?|교환\s*(?:배송비)?)\s*(?:지역)?\s*[:：]?\s*$/;
-  const OTHER_BEFORE = /(?:상품\s*금액|결제\s*(?:예정\s*)?금액|합계|총\s*금액|할인|쿠폰|적립|판매가|상품가)\s*[:：]?\s*$/;
+  const OTHER_BEFORE = /(?:상품\s*금액|결제\s*(?:예정\s*)?금액|합계|총\s*금액|할인|쿠폰|적립|판매가|상품가|최소\s*(?:구매|주문|결제)?\s*금액|(?:구매|주문)\s*금액)\s*[:：]?\s*$/;
   const clip = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const wonText = value => `${value.toLocaleString('ko-KR')}원`;
 
@@ -98,6 +106,20 @@
     const label = token.before.match(/배송비\s*[:：|]?\s*$/);
     return label ? clip(text.slice(token.start - label[0].length, token.end)) : clip(text);
   }
+  // 정책 문구 근거 요약: 원문(판매자명·안내문 등) 대신 후보 금액과 조건만 남긴다.
+  function policyEvidence(text, amounts, frees, feeValues) {
+    const parts = [];
+    if (feeValues.length) parts.push(`후보 ${feeValues.map(wonText).join(', ')}`);
+    const conditions = [...new Set(amounts.filter(token => token.kind === 'condition').map(token => {
+      const word = text.slice(token.end, token.end + 12).match(/^\s*(이상|미만|초과|이하|부터|구매\s*시|결제\s*시|주문\s*시|남음)/)?.[1];
+      return `${wonText(token.value)}${word ? ` ${word.replace(/\s+/g, ' ')}` : ' 기준'}`;
+    }))];
+    if (conditions.length) parts.push(`조건 ${conditions.join(', ')}`);
+    else if (frees.some(token => token.conditional)) parts.push('조건부 무료');
+    const surcharges = amounts.filter(token => token.kind === 'surcharge').map(token => wonText(token.value));
+    if (surcharges.length) parts.push(`추가요금 ${surcharges.join(', ')}`);
+    return `배송 정책 문구(현재 청구액 미확인): ${parts.join(' · ')}`.slice(0, 80);
+  }
   function parseShipping(raw) {
     const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
     if (!text) return { status: 'unknown', amount: 0, evidence: '배송비 표시 없음' };
@@ -107,6 +129,10 @@
     const feeValues = [...new Set(fees.map(token => token.value))];
     const unconditionalFree = frees.some(token => !token.conditional);
     const conditional = amounts.some(token => token.kind === 'condition') || frees.some(token => token.conditional);
+    const policy = conditional || amounts.some(token => token.kind === 'surcharge');
+    if (policy) {
+      return { status: 'unknown', amount: 0, policy: true, candidates: feeValues, evidence: policyEvidence(text, amounts, frees, feeValues) };
+    }
     if (feeValues.length > 1) {
       return { status: 'unknown', amount: 0, evidence: clip(`배송비 후보 여러 개: ${feeValues.map(wonText).join(', ')}`) };
     }
