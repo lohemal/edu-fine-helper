@@ -64,8 +64,9 @@ function showConflicts(list) {
     conflictMessage = '';
     return;
   }
+  const missing = list.filter(entry => entry.missing).length;
   $('conflictNotice').hidden = false;
-  $('conflictNotice').querySelector('.text').textContent = `미해결 저장 충돌 ${list.length}건 — 다른 창에서 같은 품목을 다르게 바꿨습니다. 두 값 모두 보존되어 있으며, 선택하기 전에는 어느 쪽도 삭제되지 않습니다.`;
+  $('conflictNotice').querySelector('.text').textContent = `미해결 저장 충돌 ${list.length}건${missing ? ` (그중 ${missing}건은 상세 기록이 누락되어 복구가 필요합니다)` : ''} — 두 값 모두 보존되어 있으며, 선택하기 전에는 어느 쪽도 삭제되지 않습니다.`;
   renderConflictDialog();
   // 새 충돌이 생겼거나 처음 발견하면 확인 창을 연다.
   if (list.length > previous && !$('conflictDialog').open) $('conflictDialog').showModal();
@@ -74,6 +75,12 @@ function renderConflictDialog() {
   const record = conflictList[0];
   if (!record) return;
   $('conflictCount').textContent = `미해결 충돌 ${conflictList.length}건 (오래된 순서로 하나씩 확인합니다)`;
+  if (record.missing) {
+    // P1-R6(R12): 열린 표식은 있는데 상세 기록이 없음 — 해결 여부·값을 알 수 없으므로 해결 처리하지 않는다.
+    $('conflictSummary').innerHTML = `<p class="conflict-message">무결성 오류: 이 충돌은 미해결로 기록되어 있지만 상세 기록(${escapeHtml(record.key)})이 누락되었습니다. 어떤 값을 남길지 알 수 없어 해결 처리하지 않으며, 상세 기록이 복구될 때까지 Excel 생성을 막습니다. 백업(draftBackup:*)이나 다른 기기의 데이터로 복구가 필요합니다.</p>${conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : ''}`;
+    $('conflictBody').innerHTML = '';
+    return;
+  }
   if (!Array.isArray(record.items)) {
     // P1-R2 형식 기록: 편집기 버전 전체를 보존한 기록
     $('conflictSummary').innerHTML = `<p>이전 형식의 충돌 기록입니다. 보존된 편집기 버전(${(record.local?.items || []).length}개 품목)을 적용하거나 현재 목록을 유지할 수 있습니다.</p>${conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : ''}`;
@@ -95,6 +102,10 @@ function openConflictDialog() {
 async function resolveCurrent(choices) {
   const record = conflictList[0];
   if (!record) return;
+  if (record.missing) {
+    conflictMessage = '상세 기록이 누락된 충돌은 해결할 수 없습니다. 상세 기록이 복구되면 다시 선택할 수 있습니다.';
+    return renderConflictDialog();
+  }
   const result = await sync.resolve(record.id, choices);
   conflictMessage = result.status === 'applied' || result.status === 'duplicate' || result.status === 'missing-conflict' ? ''
     : result.status === 'already-resolved' ? '이 충돌은 이미 다른 창에서 해결되었습니다. 목록을 최신 상태로 다시 표시했습니다.'
@@ -317,10 +328,17 @@ function openExportDialog(report, items) {
   $('exportDialog').showModal();
 }
 async function exportExcel() {
-  // R10-2: 내보내기 직전에 저장소의 모든 충돌 기록을 다시 조회한다(메모리 상태만으로 판단하지 않음).
-  const pending = await sync.refreshConflicts();
+  // R10-2 / P1-R6: 내보내기 직전에 저장소의 충돌 상태를 다시 조회한다(메모리 상태만으로 판단하지 않음).
+  // 조회 실패, 정상 미해결 충돌, 상세 기록 누락 충돌 중 하나라도 있으면 내보내지 않는다.
+  let pending;
+  try {
+    pending = await sync.refreshConflicts();
+  } catch (error) {
+    return alert(`저장 충돌 상태를 확인하지 못해 Excel 생성을 중단했습니다(${error?.message || '저장소 조회 실패'}). 잠시 후 다시 시도해 주세요.`);
+  }
   if (pending.length) {
-    alert(`미해결 저장 충돌 ${pending.length}건이 있습니다. 충돌을 모두 해결한 뒤 Excel을 만들어 주세요.`);
+    const missing = pending.filter(entry => entry.missing).length;
+    alert(`미해결 저장 충돌 ${pending.length}건이 있습니다${missing ? ` (그중 ${missing}건은 상세 기록이 누락되어 복구가 필요합니다)` : ''}. 충돌을 모두 해결한 뒤 Excel을 만들어 주세요.`);
     return openConflictDialog();
   }
   const items = draft.items.map(HelperUtils.normalizeItem);

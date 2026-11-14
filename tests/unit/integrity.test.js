@@ -45,7 +45,7 @@ test('R12-2: 열린 표식 2건 중 상세 기록 1건 누락 → 2건으로 표
   const storage = createStorage({ draft: draftWith({ openConflicts: open('c-ok', 'c-lost') }), 'draftConflict:c-ok': record('c-ok', '보존된 값') });
   const DS = await client(storage);
   const list = await DS.listConflicts();
-  assert.deepEqual(list.map(entry => [entry.id, Boolean(entry.missing)]).sort(), [['c-lost', true], ['c-ok', false]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(list.map(entry => [entry.id, Boolean(entry.missing)]))).sort(), [['c-lost', true], ['c-ok', false]]); // jsdom 배열 → 값 비교
   const editor = await openEditor(storage);
   assert.match(editor.$('conflictCount').textContent, /2건/);
   const attempt = await exportAttempt(editor);

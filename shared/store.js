@@ -94,15 +94,33 @@
   //  P1-R5: 미해결 여부는 draft.openConflicts(충돌 생성·해결과 같은 쓰기로 관리)로만 판단한다.
   //  열린 목록에 없는 키는 해결됐거나 해결 여부를 증명할 수 없는 과거 기록이며, background 가 정리·검토 격리한다.
   //  열린 목록이 아직 없는 이전 데이터는 해결 증거(resolved)가 없는 키를 미해결로 본다(미해결을 숨기지 않음).
+  //  P1-R6(R12): 상세 기록 키가 아니라 열린 표식(openConflicts)을 기준으로 열거한다.
+  //   1) 열린 표식 + 상세 기록 → 정상 미해결 충돌
+  //   2) 열린 표식만 → 상세 기록 누락 무결성 오류(missing: true) — 숨기지 않고 미해결로 센다(Excel 차단)
+  //   3) 열린 표식이 없는 이전 데이터 → 해결 증거(resolved)가 없는 상세 기록을 미해결로(기존 호환)
+  //   4) 열린 표식이 있는 데이터에서 표식 없는 과거 상세 기록 → 미해결 아님(background 가 증거로 정리·검토 격리)
+  //  조회 자체가 실패하면 예외를 그대로 던진다(호출 측이 "확인 불가"로 처리).
   async function listConflicts() {
     const all = (await chrome.storage.local.get(null)) || {};
-    const open = all[KEY]?.openConflicts;
-    const resolved = all[KEY]?.resolved || {};
-    const isOpen = id => open && typeof open === 'object' ? Boolean(open[id]) : !resolved[id];
-    return Object.entries(all)
-      .filter(([key, value]) => key.startsWith(CONFLICT_PREFIX) && value && isOpen(key.slice(CONFLICT_PREFIX.length)))
-      .map(([key, value]) => ({ key, id: value.id || key.slice(CONFLICT_PREFIX.length), ...value }))
-      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)));
+    const draft = all[KEY] || {};
+    const open = draft.openConflicts && typeof draft.openConflicts === 'object' ? draft.openConflicts : null;
+    const resolved = draft.resolved || {};
+    const records = new Map(Object.entries(all)
+      .filter(([key, value]) => key.startsWith(CONFLICT_PREFIX) && value)
+      .map(([key, value]) => [key.slice(CONFLICT_PREFIX.length), { key, value }]));
+    const list = [];
+    if (open) {
+      for (const [id, mark] of Object.entries(open)) {
+        const found = records.get(id);
+        if (found) list.push({ key: found.key, id: found.value.id || id, ...found.value });
+        else list.push({ key: CONFLICT_PREFIX + id, id, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
+      }
+    } else {
+      for (const [id, found] of records) if (!resolved[id]) list.push({ key: found.key, id: found.value.id || id, ...found.value });
+    }
+    // 해결할 수 있는 정상 충돌을 먼저, 상세 기록이 없는 충돌은 뒤에(오래된 순)
+    return list.sort((a, b) => (Number(Boolean(a.missing)) - Number(Boolean(b.missing)))
+      || String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)));
   }
 
   // 저장 대기열 상태: background 정체 원인, 대기 요청 수, 적용하지 않고 보관(격리)한 요청 수와 사유
@@ -265,12 +283,14 @@
       timer = setTimeout(flush, delay);
       emit();
     }
+    // 조회 실패 시 이전 목록을 유지하고 예외를 던진다(미해결 충돌을 0건으로 바꾸지 않음).
     async function refreshConflicts() {
       conflicts = await listConflicts();
       onConflicts(conflicts);
       emit();
       return conflicts;
     }
+    const refreshQuietly = () => refreshConflicts().catch(error => console.error('[에듀파인 품의 도우미] 충돌 상태 조회 실패', error));
     function onStorageChanged(changesMap, area) {
       if (area !== 'local') return;
       if (changesMap[KEY]) {
@@ -282,7 +302,7 @@
           emit();
         }
       }
-      if (Object.keys(changesMap).some(key => key.startsWith(CONFLICT_PREFIX)) || changesMap[KEY]?.newValue?.resolved) refreshConflicts();
+      if (Object.keys(changesMap).some(key => key.startsWith(CONFLICT_PREFIX)) || changesMap[KEY]?.newValue?.resolved || changesMap[KEY]?.newValue?.openConflicts) refreshQuietly();
       if (Object.keys(changesMap).some(key => key.startsWith(REJECTED_PREFIX) || key === QUEUE_STATUS_KEY || key.startsWith(OP_PREFIX) || key.startsWith('draftConflictReview:'))) onQueue();
     }
     function initialize(raw) {
