@@ -1,0 +1,14 @@
+# 의존성
+node_modules/
+
+# 테스트·빌드 산출물
+*.xlsx
+coverage/
+*.log
+
+# OS / 편집기
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
