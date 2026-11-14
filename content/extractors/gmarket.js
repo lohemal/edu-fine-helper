@@ -267,6 +267,24 @@
     }
     return groups;
   }
+  // P1-R11: 배송비 표시가 담당하는 상품 중 일부만 선택된 경우의 적용 범위 확인.
+  //  표시 금액이 선택 상품만 반영한 값인지 DOM 으로 확인할 수 없으므로(동적 재계산 여부 미검증),
+  //  - 같은 판매자 + 묶음배송 근거가 있는 1회 배송비는 선택 상품 수와 무관하므로 유지
+  //  - 그 밖의 유료 금액(전체 합계, 판매자 구분 불가, 묶음 근거 없음)은 unknown 으로 바꾼다.
+  //  무료·미확인은 그대로 둔다(일부만 선택해도 무료 표시를 유료로 바꿀 근거가 없음).
+  function applySelectionScope(group, entries, byId) {
+    const selected = group.coverage.filter(id => byId.get(id).selected);
+    if (!selected.length || selected.length === group.coverage.length || group.status !== 'paid') return group;
+    const anchors = group.coverage.map(id => sellerAnchor(byId.get(id), entries));
+    const keys = new Set(anchors.map(anchor => anchor ? anchor.key : null));
+    const singleSeller = keys.size === 1 && !keys.has(null);
+    const bundle = singleSeller && (group.bundle || BUNDLE_TEXT.test(group.rowText || '') || BUNDLE_TEXT.test(ownText(anchors[0].node, entries)));
+    if (bundle) return { ...group, evidence: `${group.evidence} · 묶음배송 1회(일부 상품만 선택)`.slice(0, 80) };
+    return {
+      ...group, status: 'unknown', amount: 0,
+      evidence: `일부 상품만 선택(${selected.length}/${group.coverage.length}) — 표시 배송비 ${won(group.amount)}가 선택 상품 기준인지 확인 불가`.slice(0, 80)
+    };
+  }
   // 3) 판매자 그룹별 배송비 결정
   //   - 같은 coverage 행은 하나로 합침(판매자 영역 행 + 전체 요약 행 중복 제거)
   //   - 다른 행의 coverage 를 완전히 포함하는 행은 전체 결제 요약으로 보고 제외
@@ -281,7 +299,8 @@
     const covered = new Set(kept.flatMap(entry => entry.coverage));
     const cardRows = resolveByKey(described.filter(item => item.inside !== null && !covered.has(item.inside)), entry => entry.inside);
     cardRows.forEach(row => covered.add(row.inside));
-    const groups = [...kept.map(entry => fromRow(entry, entry.coverage)), ...cardGroups(cardRows, entries, byId)]
+    const groups = [...kept.map(entry => ({ ...fromRow(entry, entry.coverage), rowText: entry.texts })), ...cardGroups(cardRows, entries, byId)]
+      .map(group => applySelectionScope(group, entries, byId))
       .map((group, index) => ({ ...group, sellerKey: `gm-group-${index + 1}`, selected: anySelected(group.coverage) }));
     const uncovered = entries.filter(entry => !covered.has(entry.id)).map(entry => entry.id);
     if (uncovered.length) {
