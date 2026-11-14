@@ -37,6 +37,13 @@
     draft.born = draft.born && typeof draft.born === 'object' ? draft.born : {};
     draft.appliedOps = Array.isArray(draft.appliedOps) ? draft.appliedOps : [];
     draft.opResults = draft.opResults && typeof draft.opResults === 'object' ? draft.opResults : {};
+    // P1-R4: 영속 완료 기록(done)·충돌 해결 증거(resolved)·만료 경계(doneWatermark)
+    const hadDone = Boolean(draft.done && typeof draft.done === 'object');
+    draft.done = draft.done && typeof draft.done === 'object' ? draft.done : {};
+    draft.resolved = draft.resolved && typeof draft.resolved === 'object' ? draft.resolved : {};
+    draft.doneWatermark = Number.isFinite(draft.doneWatermark) ? draft.doneWatermark : null;
+    // P1-R3 형식(완료 기록 없음)일 때만 appliedOps 를 완료 기록으로 옮긴다(생성 시각을 모르므로 t=0).
+    if (!hadDone) for (const id of draft.appliedOps) if (!draft.done[id]) draft.done[id] = { t: 0, h: null, s: 'applied' };
     const seen = new Set();
     draft.items = draft.items.map((item, index) => {
       let id = item.id || `legacy-${index}`;
@@ -171,118 +178,303 @@
     return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: now(), requestId: op.requestId } };
   }
 
+  // ---- P1-R4 영속 멱등성 -------------------------------------------------------------------
+  // 불변식
+  //  I1. 요청 X 의 효과와 완료 기록 done[X] 는 같은 draft 쓰기에 들어간다(원자적).
+  //  I2. done[X] 는 (a) 완료 기록이 MAX_DONE 을 넘고 (b) 요청 키 draftOp:X 가 남아 있지 않을 때만, 오래된 것부터 지운다.
+  //      지울 때 doneWatermark 를 X 의 생성 시각 이상으로 올린다.
+  //  I3. 요청 X 는 done[X] 가 없고 생성 시각 t(X) > doneWatermark 일 때만 새 요청으로 적용한다.
+  //      t(X) <= doneWatermark 이면 이미 적용됐는지 증명할 수 없으므로 적용하지 않고 보관(draftOpRejected:*)한다.
+  //  I4. 충돌 해결 완료는 draft.resolved[conflictId] 에 같은 쓰기로 기록한다. 이 증거가 있는 충돌 키만 정리하고,
+  //      resolved[conflictId] 는 그 충돌 키가 없어진 뒤에만(그리고 상한을 넘을 때만) 지운다.
+  //  I5. 백업 키는 덮어쓰지 않는다(이미 있으면 요청 id 를 붙인 새 키).
+  // 생성 시각 t(X): requestId 앞부분(r1-<base36 ms>-…)에서 읽는다(재전송 때 createdAt 이 바뀌어도 원래 시각 유지).
+  //   그런 형식이 아니면 createdAt 을 쓴다. 같은 시각이면 requestId 사전순 — 서로 다른 창 사이의 실제 생성 순서를
+  //   보장하는 것은 아니며, 각 요청이 baseRev/baseSeq 로 충돌을 보존하므로 순서와 무관하게 값이 사라지지 않는다.
+  const MAX_DONE = 1000;
+  const MAX_RESOLVED = 500;
+  const QUEUE_STATUS_KEY = 'draftQueueStatus';
+  const requestTime = op => {
+    const match = /^r1-([0-9a-z]+)-/.exec(String(op?.requestId || ''));
+    if (match) return parseInt(match[1], 36);
+    const parsed = Date.parse(op?.createdAt || '');
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  // 재전송 판별용 내용 해시(createdAt 등 재전송 때 바뀌는 값 제외)
+  const hashOp = op => {
+    const text = JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
+    let hash = 5381;
+    for (let index = 0; index < text.length; index++) hash = ((hash * 33) ^ text.charCodeAt(index)) >>> 0;
+    return hash.toString(36);
+  };
+  const storageError = error => {
+    const wrapped = error instanceof Error ? error : new Error(String(error));
+    wrapped.storageError = true;
+    wrapped.quota = /QUOTA/i.test(wrapped.message);
+    return wrapped;
+  };
+
   function create(storage, { logger = console } = {}) {
     let chain = Promise.resolve();
     let laterTimer = null;
+    const recent = new Map();     // 이 worker 가 최근에 낸 요청별 결과(같은 제출의 다른 처리 회차에 결과 전달)
+    const lingering = new Set();  // 정리(삭제)에 실패해 남아 있는 키
+    let lastStatus = null;
+    const S = {
+      get: key => storage.get(key).catch(error => { throw storageError(error); }),
+      set: value => storage.set(value).catch(error => { throw storageError(error); }),
+      remove: key => storage.remove(key).catch(error => { throw storageError(error); })
+    };
     const enqueue = task => {
       const run = chain.then(task);
       chain = run.catch(() => {});
       return run;
     };
-    const readDraft = async () => migrate((await storage.get(KEY))[KEY]);
-    function remember(draft, op, result) {
+    const readDraft = async () => migrate((await S.get(KEY))[KEY]);
+    const rememberResult = (id, result) => {
+      recent.delete(id);
+      recent.set(id, result);
+      if (recent.size > 500) recent.delete(recent.keys().next().value);
+    };
+    // 정리 실패는 치명적이지 않다: 키가 남아 있다는 사실만 기록하고(완료 기록 보호) 다음 처리 때 다시 정리한다.
+    let activeContext = null;
+    async function safeRemove(key) {
+      try {
+        await S.remove(key);
+        lingering.delete(key);
+        if (activeContext && key.startsWith(OP_PREFIX)) activeContext.pendingIds.delete(key.slice(OP_PREFIX.length));
+        if (activeContext && key.startsWith(CONFLICT_PREFIX)) activeContext.conflictIds.delete(key.slice(CONFLICT_PREFIX.length));
+      } catch (error) {
+        lingering.add(key);
+        logger.warn?.('[에듀파인 품의 도우미] 정리 실패(다음 처리 때 다시 시도)', key, error?.message);
+      }
+    }
+    async function quarantine(op, kind, reason) {
+      const all = (await S.get(null)) || {};
+      let key = REJECTED_PREFIX + op.requestId;
+      for (let n = 2; all[key]; n++) key = `${REJECTED_PREFIX}${op.requestId}:${n}`;
+      await S.set({ [key]: { op, kind, reason, at: now() } });
+      return key;
+    }
+    function recordDone(draft, op, result, extra = {}) {
+      draft.done[op.requestId] = { t: requestTime(op), h: hashOp(op), s: result.status, ...(result.conflictKey ? { k: result.conflictKey } : {}), ...extra };
       draft.appliedOps = [...draft.appliedOps.filter(id => id !== op.requestId), op.requestId].slice(-MAX_APPLIED);
       const results = { ...draft.opResults, [op.requestId]: result };
       const keys = Object.keys(results);
       draft.opResults = Object.fromEntries(keys.slice(-MAX_RESULTS).map(key => [key, results[key]]));
     }
-    async function applyOne(op) {
-      const opKey = OP_PREFIX + op.requestId;
+    function prune(draft, protectedOps, presentConflicts) {
+      const ids = Object.keys(draft.done);
+      if (ids.length > MAX_DONE) {
+        const sorted = ids.sort((a, b) => (draft.done[a].t - draft.done[b].t) || a.localeCompare(b));
+        let excess = ids.length - MAX_DONE;
+        for (const id of sorted) {
+          if (excess <= 0) break;
+          if (protectedOps.has(id)) continue; // I2: 요청 키가 남아 있으면 지우지 않는다
+          draft.doneWatermark = Math.max(draft.doneWatermark ?? -1, draft.done[id].t);
+          delete draft.done[id];
+          excess--;
+        }
+      }
+      const resolvedIds = Object.keys(draft.resolved);
+      if (resolvedIds.length > MAX_RESOLVED) {
+        let excess = resolvedIds.length - MAX_RESOLVED;
+        for (const id of resolvedIds.sort((a, b) => String(draft.resolved[a].at).localeCompare(String(draft.resolved[b].at)))) {
+          if (excess <= 0) break;
+          if (presentConflicts.has(id)) continue; // I4: 충돌 키가 남아 있으면 해결 증거를 지우지 않는다
+          delete draft.resolved[id];
+          excess--;
+        }
+      }
+    }
+    async function applyOne(op, context) {
+      const id = op.requestId;
+      const opKey = OP_PREFIX + id;
       const draft = await readDraft();
-      if (draft.appliedOps.includes(op.requestId)) {
-        // 이미 적용됨(쓰기 후 정리 전 중단, 중복 제출) → 다시 적용하지 않고 정리만 한다.
-        if (op.type === 'resolve' && draft.opResults[op.requestId]?.status === 'applied') await storage.remove(CONFLICT_PREFIX + op.conflictId);
-        await storage.remove(opKey);
-        return { ...(draft.opResults[op.requestId] || {}), status: 'duplicate', requestId: op.requestId, draft };
+      const done = draft.done[id];
+      if (done) {
+        if (done.h && done.h !== hashOp(op)) {
+          const reason = '이미 처리된 요청 번호로 다른 내용이 다시 제출되어 적용하지 않고 보관했습니다.';
+          await quarantine(op, 'conflicting-duplicate', reason);
+          await safeRemove(opKey);
+          return { status: 'rejected', kind: 'conflicting-duplicate', reason, requestId: id, draft };
+        }
+        // 이미 적용됨(정리 전 중단, 재전송) → 다시 적용하지 않고 남은 키만 정리한다.
+        if (done.c && draft.resolved[done.c]) await safeRemove(CONFLICT_PREFIX + done.c);
+        await safeRemove(opKey);
+        return { ...(draft.opResults[id] || {}), status: 'duplicate', original: done.s, conflictKey: done.k || draft.opResults[id]?.conflictKey || null, requestId: id, draft };
+      }
+      if (draft.doneWatermark !== null && requestTime(op) <= draft.doneWatermark) {
+        const reason = '처리 기록 보관 기간이 지난 오래된 요청이라 이미 적용됐는지 확인할 수 없어, 적용하지 않고 보관했습니다.';
+        await quarantine(op, 'expired', reason);
+        await safeRemove(opKey);
+        return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
+      }
+      if (!['import', 'patch', 'resolve'].includes(op.type)) {
+        const reason = `알 수 없는 요청 종류: ${op.type}`;
+        await quarantine(op, 'invalid', reason);
+        await safeRemove(opKey);
+        return { status: 'rejected', kind: 'invalid', reason, requestId: id, draft };
       }
       const seq = draft.seq + 1;
       let outcome;
       let record = null;
       if (op.type === 'import') outcome = applyImport(draft, op, seq);
       else if (op.type === 'patch') outcome = applyPatch(draft, op, seq);
-      else if (op.type === 'resolve') {
-        record = (await storage.get(CONFLICT_PREFIX + op.conflictId))[CONFLICT_PREFIX + op.conflictId];
-        if (!record) {
-          await storage.remove(opKey);
-          return { status: 'missing-conflict', requestId: op.requestId, draft };
+      else {
+        record = (await S.get(CONFLICT_PREFIX + op.conflictId))[CONFLICT_PREFIX + op.conflictId];
+        if (!record || draft.resolved[op.conflictId]) {
+          // 충돌 기록이 없다는 사실만으로 해결 성공을 추정하지 않는다.
+          if (record) await safeRemove(CONFLICT_PREFIX + op.conflictId); // 해결 증거가 있는 잔여 키
+          await safeRemove(opKey);
+          return draft.resolved[op.conflictId]
+            ? { status: 'already-resolved', requestId: id, resolvedBy: draft.resolved[op.conflictId].r, draft }
+            : { status: 'missing-conflict', requestId: id, draft };
         }
         outcome = applyResolve(draft, op, record, seq);
         if (outcome.stale) {
-          await storage.set({ [CONFLICT_PREFIX + op.conflictId]: outcome.refreshed });
-          await storage.remove(opKey);
-          return { status: 'stale', requestId: op.requestId, draft };
+          await S.set({ [CONFLICT_PREFIX + op.conflictId]: outcome.refreshed });
+          await safeRemove(opKey);
+          return { status: 'stale', requestId: id, draft };
         }
         if (outcome.invalid) {
-          await storage.remove(opKey);
-          return { status: 'invalid', error: outcome.invalid, requestId: op.requestId, draft };
+          await safeRemove(opKey);
+          return { status: 'invalid', error: outcome.invalid, requestId: id, draft };
         }
-      } else {
-        await storage.set({ [REJECTED_PREFIX + op.requestId]: { op, rejectedAt: now() } });
-        await storage.remove(opKey);
-        return { status: 'invalid', error: `알 수 없는 요청 종류: ${op.type}`, requestId: op.requestId, draft };
       }
       const conflicts = outcome.conflicts || [];
-      const conflictKey = conflicts.length ? CONFLICT_PREFIX + op.requestId : null;
-      // 1) 충돌 기록·백업을 먼저 쓴다(키가 요청별로 고정이므로 재적용해도 중복되지 않음)
+      const conflictKey = conflicts.length ? CONFLICT_PREFIX + id : null;
+      // 1) 충돌 기록·백업을 먼저 쓴다(충돌 키는 요청별로 고정, 백업은 덮어쓰지 않음)
       const extra = {};
-      if (conflictKey) extra[conflictKey] = { id: op.requestId, createdAt: op.createdAt || now(), source: op.source || '', requestId: op.requestId, opType: op.type, items: conflicts };
-      if (outcome.backup) extra[BACKUP_PREFIX + record.id] = outcome.backup;
-      if (Object.keys(extra).length) await storage.set(extra);
-      // 2) draft 와 적용 기록을 한 번에 쓴다
-      const result = { status: 'applied', requestId: op.requestId, conflictKey, conflicts: conflicts.map(entry => entry.itemId), added: outcome.added ?? 0, skipped: outcome.skipped ?? 0 };
+      if (conflictKey) extra[conflictKey] = { id, createdAt: op.createdAt || now(), source: op.source || '', requestId: id, opType: op.type, items: conflicts };
+      if (outcome.backup) {
+        const backupKey = BACKUP_PREFIX + record.id;
+        const existing = (await S.get(backupKey))[backupKey];
+        extra[existing && existing.requestId !== id ? `${backupKey}:${id}` : backupKey] = outcome.backup;
+      }
+      if (Object.keys(extra).length) await S.set(extra);
+      if (conflictKey) context.conflictIds.add(id);
+      // 2) draft·완료 기록·해결 증거를 한 번에 쓴다 (I1, I4)
+      const result = { status: 'applied', requestId: id, conflictKey, conflicts: conflicts.map(entry => entry.itemId), added: outcome.added ?? 0, skipped: outcome.skipped ?? 0 };
       draft.seq = seq;
       draft.updatedAt = now();
-      remember(draft, op, result);
-      await storage.set({ [KEY]: draft });
-      // 3) 해결된 충돌 기록과 요청 키 정리 (여기서 중단돼도 다음 처리에서 정리됨)
-      if (op.type === 'resolve') await storage.remove(CONFLICT_PREFIX + op.conflictId);
-      await storage.remove(opKey);
+      if (op.type === 'resolve') draft.resolved[op.conflictId] = { r: id, at: now() };
+      recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId } : {});
+      const protectedOps = new Set([...context.pendingIds, ...[...lingering].filter(key => key.startsWith(OP_PREFIX)).map(key => key.slice(OP_PREFIX.length))]);
+      prune(draft, protectedOps, context.conflictIds);
+      await S.set({ [KEY]: draft });
+      // 3) 정리 (실패해도 다음 처리 때 다시 정리, 완료 기록은 I2 로 보호)
+      if (op.type === 'resolve') await safeRemove(CONFLICT_PREFIX + op.conflictId);
+      await safeRemove(opKey);
       return { ...result, draft };
     }
-    async function applyWithRetry(op) {
+    async function applyWithRetry(op, context) {
       for (let attempt = 0; ; attempt++) {
         try {
-          return await applyOne(op);
+          return await applyOne(op, context);
         } catch (error) {
+          if (!error?.storageError) {
+            // 요청 자체의 영구 오류(형식 오류 등) → 그 요청만 격리하고 다음 요청을 계속 처리한다.
+            const reason = `요청을 적용하는 중 오류가 발생해 적용하지 않고 보관했습니다: ${String(error?.message || error)}`;
+            logger.error?.('[에듀파인 품의 도우미] 요청 격리', op.requestId, error);
+            try {
+              await quarantine(op, 'error', reason);
+              await safeRemove(OP_PREFIX + op.requestId);
+              return { status: 'rejected', kind: 'error', reason, requestId: op.requestId };
+            } catch (quarantineError) {
+              error = quarantineError;
+            }
+          }
           if (attempt >= RETRY_DELAYS.length) {
-            logger.error?.('[에듀파인 품의 도우미] 저장 요청 적용 실패', op.requestId, error);
-            return { status: 'error', error: String(error?.message || error), requestId: op.requestId };
+            logger.error?.('[에듀파인 품의 도우미] 저장 요청 적용 실패(저장소 오류)', op.requestId, error);
+            return { status: 'error', storage: true, quota: Boolean(error?.quota), error: String(error?.message || error), requestId: op.requestId };
           }
           await sleep(RETRY_DELAYS[attempt]);
         }
       }
     }
-    // 남아 있는 요청을 생성 순서대로 적용한다. 실패한 요청이 있으면 순서를 지키기 위해 거기서 멈추고 나중에 다시 시도한다.
+    async function writeStatus(status) {
+      if (lastStatus && lastStatus.state === status.state && lastStatus.pending === status.pending && lastStatus.reason === status.reason) return;
+      try {
+        await storage.set({ [QUEUE_STATUS_KEY]: status });
+        lastStatus = status;
+      } catch (error) {
+        logger.warn?.('[에듀파인 품의 도우미] 대기 상태 기록 실패', error?.message);
+      }
+    }
+    // 남아 있는 요청을 생성 시각 순으로 적용한다.
+    //  - 저장소 오류(용량 부족·일시 오류)로 적용하지 못하면 뒤 요청을 진행하지 않고 멈춘다(무결성 우선).
+    //    원인과 대기 건수를 draftQueueStatus 에 남기고 5초 뒤 다시 시도한다.
+    //  - 요청 자체의 영구 오류는 그 요청만 격리하고 계속 진행한다.
     function processPending() {
       return enqueue(async () => {
-        const all = (await storage.get(null)) || {};
+        let all;
+        try { all = (await S.get(null)) || {}; } catch (error) { return {}; }
+        if (!lastStatus && all[QUEUE_STATUS_KEY]) lastStatus = all[QUEUE_STATUS_KEY];
         const ops = Object.entries(all)
           .filter(([key, value]) => key.startsWith(OP_PREFIX) && value && value.requestId)
           .map(([, value]) => value)
-          .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.requestId).localeCompare(String(b.requestId)));
+          .sort((a, b) => (requestTime(a) - requestTime(b)) || String(a.requestId).localeCompare(String(b.requestId)));
+        const context = {
+          pendingIds: new Set(ops.map(op => op.requestId)),
+          conflictIds: new Set(Object.keys(all).filter(key => key.startsWith(CONFLICT_PREFIX)).map(key => key.slice(CONFLICT_PREFIX.length)))
+        };
+        activeContext = context;
+        // 해결 증거(I4)가 있는 잔여 충돌 키 정리
+        const draftNow = migrate(all[KEY]);
+        for (const conflictId of context.conflictIds) if (draftNow.resolved[conflictId]) await safeRemove(CONFLICT_PREFIX + conflictId);
         const results = {};
-        for (const op of ops) {
-          const result = await applyWithRetry(op);
+        let blocked = null;
+        for (const [index, op] of ops.entries()) {
+          const result = await applyWithRetry(op, context);
           results[op.requestId] = result;
+          rememberResult(op.requestId, result);
           if (result.status === 'error') {
-            clearTimeout(laterTimer);
-            laterTimer = setTimeout(() => processPending(), LATER_RETRY);
+            blocked = { result, pending: ops.length - index };
             break;
           }
+        }
+        activeContext = null;
+        if (blocked) {
+          clearTimeout(laterTimer);
+          laterTimer = setTimeout(() => processPending(), LATER_RETRY);
+          await writeStatus({
+            state: 'blocked', kind: blocked.result.quota ? 'quota' : 'storage', pending: blocked.pending, at: now(),
+            reason: blocked.result.quota
+              ? `저장 공간이 부족해 목록을 저장하지 못했습니다(${blocked.result.error}). 대기 중인 요청은 보관되어 있으며 순서대로 다시 시도합니다.`
+              : `저장소 오류로 목록을 저장하지 못했습니다(${blocked.result.error}). 대기 중인 요청은 보관되어 있으며 순서대로 다시 시도합니다.`
+          });
+        } else if (lastStatus?.state === 'blocked') {
+          await writeStatus({ state: 'ok', pending: 0, at: now(), reason: '' });
         }
         return results;
       });
     }
-    // 요청자 메시지 처리: 남은 요청을 처리한 뒤 그 요청의 결과를 돌려준다(이미 적용된 요청이면 기록된 결과).
+    // 격리된 요청 중 일시적일 수 있는 오류(kind: error)를 다시 대기열에 넣는다(같은 requestId → 중복 적용 없음).
+    function requeue() {
+      return enqueue(async () => {
+        const all = (await S.get(null)) || {};
+        let count = 0;
+        for (const [key, entry] of Object.entries(all)) {
+          if (!key.startsWith(REJECTED_PREFIX) || entry?.kind !== 'error' || !entry.op?.requestId) continue;
+          await S.set({ [OP_PREFIX + entry.op.requestId]: entry.op });
+          await safeRemove(key);
+          count++;
+        }
+        return count;
+      }).then(async count => { await processPending(); return count; });
+    }
+    // 요청자 메시지 처리: 남은 요청을 처리한 뒤 그 요청의 결과를 돌려준다.
     async function process(requestId) {
       const results = await processPending();
       if (results[requestId]) return results[requestId];
+      if (recent.has(requestId)) return recent.get(requestId);
       const draft = await readDraft();
-      if (draft.appliedOps.includes(requestId)) return { ...(draft.opResults[requestId] || {}), status: 'duplicate', requestId, draft };
+      if (draft.done[requestId]) return { ...(draft.opResults[requestId] || {}), status: 'duplicate', original: draft.done[requestId].s, requestId, draft };
       return { status: 'missing', requestId };
     }
-    return { processPending, process };
+    return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX };
+  root.DraftCoordinator = { create, migrate, requestTime, hashOp, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
 })(typeof self !== 'undefined' ? self : globalThis);

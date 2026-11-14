@@ -19,6 +19,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .catch(error => sendResponse({ ok: false, error: String(error?.message || error) }));
     return true;
   }
+  if (message?.type === 'DRAFT_REQUEUE') {
+    // 사용자 복구: 오류로 격리된 요청을 같은 requestId 로 다시 대기열에 넣고 처리한다(중복 적용 없음).
+    coordinator.requeue().then(count => sendResponse({ ok: true, requeued: count }), error => sendResponse({ ok: false, error: String(error?.message || error) }));
+    return true;
+  }
   if (message?.type === 'DRAFT_PROCESS') {
     coordinator.processPending().then(() => sendResponse({ ok: true }), error => sendResponse({ ok: false, error: String(error?.message || error) }));
     return true;
