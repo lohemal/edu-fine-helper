@@ -1,0 +1,29 @@
+<!doctype html><html lang="ko"><body>
+<!-- P2-1 (합성 DOM, 실제 G마켓 구조 미검증):
+     1) 같은 상품·같은 가격의 서로 다른 옵션 2개 (옵션 행마다 수량·가격)
+     2) 옵션 영역 + "옵션변경" 버튼이 있는 단일 옵션 상품
+     3) 옵션 정보가 없는 상품 (상품명에 숫자 포함) -->
+<div class="box__cart">
+  <div class="box__seller-group" data-seller="OPT">
+    <div class="box__seller-info"><span class="text__seller">테스트판매자옵션</span> <span class="text__delivery">배송비 2,500원</span></div>
+    <ul>
+      <li class="cart--basket_item"><input type="checkbox" checked>
+        <a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=7001">[테스트] 학급 단체 티셔츠</a>
+        <div class="box__option-item"><span class="text__option">색상: 빨강 / 크기: L</span><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">3,000원</span></div></div>
+        <div class="box__option-item"><span class="text__option">색상: 파랑 / 크기: L</span><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">3,000원</span></div></div>
+      </li>
+      <li class="cart--basket_item"><input type="checkbox" checked>
+        <a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=7002">[테스트] 물풀</a>
+        <div class="box__option"><span class="text__option">선택옵션: 용량 500ml</span> <button type="button" class="button__option-change">옵션변경</button></div>
+        <input class="text__count" value="2">
+        <div class="box__price-seller"><span class="text__value">6,000원</span></div>
+      </li>
+      <li class="cart--basket_item"><input type="checkbox" checked>
+        <a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=7003">[테스트] A4 복사용지 80g 500매</a>
+        <input class="text__count" value="1">
+        <div class="box__price-seller"><span class="text__value">5,000원</span></div>
+      </li>
+    </ul>
+  </div>
+</div>
+</body></html>

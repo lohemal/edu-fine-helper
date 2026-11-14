@@ -1,0 +1,21 @@
+<!doctype html><html lang="ko"><body>
+<!-- P2-1 (합성 DOM, 실제 11번가 구조 미검증): 옵션 표시가 있는 상품 1개 + 옵션 없는 상품 1개 -->
+<div class="seller_box">
+  <ul>
+    <li class="prd_item">
+      <input type="checkbox" checked>
+      <div class="prd_name"><a href="https://www.11st.co.kr/products/8001" name="[테스트] 색연필" data-log-body='{"basket_sequence":"81","content_name":"[테스트] 색연필"}'>[테스트] 색연필</a></div>
+      <div class="prd_option"><span class="option_txt">옵션 : 24색 세트</span></div>
+      <input class="input_count_modify" name="qty_81" value="2" data-log-body='{"basket_sequence":"81","order_quantity":"2"}'>
+      <div id="price_box_s81_sale_price"><i class="number">12,000</i>원</div>
+    </li>
+    <li class="prd_item">
+      <input type="checkbox" checked>
+      <div class="prd_name"><a href="https://www.11st.co.kr/products/8002" name="[테스트] 지우개" data-log-body='{"basket_sequence":"82","content_name":"[테스트] 지우개"}'>[테스트] 지우개</a></div>
+      <input class="input_count_modify" name="qty_82" value="1" data-log-body='{"basket_sequence":"82","order_quantity":"1"}'>
+      <div id="price_box_s81_sale_price"><i class="number">1,000</i>원</div>
+    </li>
+  </ul>
+  <div class="delivery"><span>배송비</span> <span id="delivery_fee_sum_s81">2,500원</span></div>
+</div>
+</body></html>
