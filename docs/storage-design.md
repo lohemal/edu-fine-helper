@@ -74,3 +74,15 @@ draftBackup:<conflictId>  = { conflict, choices, resolvedAt }             // 충
 - service worker가 하나라는 전제에 의존합니다. MV3는 확장마다 service worker를 하나만 실행합니다.
 - 여러 키를 한 번에 쓰는 `set` 호출의 원자성은 문서로 보장되지 않으므로 이 설계는 그것에 의존하지 않습니다.
 - 실제 Chrome·Edge에서 service worker 중단·재시작 시점의 동작은 테스트 환경에서 모의한 것이며, 실제 브라우저에서는 검증하지 않았습니다.
+
+## 8. 검증
+
+- **자동 테스트(Node):**
+  - `tests/unit/concurrency.test.js`, `tests/unit/conflict.test.js`는 실제 `background.js`·`coordinator.js`·`store.js`·`popup.js`·`editor.js`를 함께 구동합니다.
+  - 확인 대상은 최종 `draft`, 남은 요청 키, `appliedOps`, 충돌 기록, 충돌별 백업, 화면 표시입니다.
+  - service worker 중단은 worker 의 저장소 호출과 메시지 응답을 영원히 끝나지 않게 만드는 방식으로 모의합니다. 쓰기 전 중단과 쓰기 후·정리 전 중단을 모두 다룹니다.
+- **브라우저 모의(Chromium):**
+  - `tests/background-harness.html` 탭이 background 역할을 하고, `tests/editor-harness.html` 탭들이 `BroadcastChannel`로 요청합니다.
+  - 탭을 닫았다 다시 여는 방식으로 중단·재시작을 흉내 냅니다.
+  - 이 하네스의 저장소는 탭 간 localStorage 한 키이므로 실제 `chrome.storage.local`과 다릅니다.
+- **미검증:** 실제 확장 설치 상태의 service worker 중단·재시작, `chrome.storage` 동시 쓰기, Edge 동작.

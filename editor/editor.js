@@ -18,7 +18,7 @@ function showSaveState(state, error) {
     : state === 'waiting' ? '저장 요청은 보관되었지만 반영을 아직 확인하지 못했습니다. 반영되면 자동으로 표시됩니다.' : '';
 }
 const sync = DraftStore.createEditorSync({
-  getItems: () => draft.items,
+  getItems: () => draft?.items || [], // 초기화 실패 시에도 이탈 경고 처리 등이 예외를 내지 않게
   setItems: items => { draft = { ...draft, items }; render(); showSyncNotice('다른 창에서 변경된 품목을 반영했습니다.'); },
   onState: showSaveState,
   onConflicts: list => showConflicts(list)

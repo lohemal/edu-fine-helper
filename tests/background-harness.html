@@ -1,0 +1,24 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>background 하네스</title>
+<style>body{font:13px sans-serif;margin:16px}pre{background:#f3f5f9;padding:10px;border-radius:8px;white-space:pre-wrap}</style>
+</head><body>
+<h1>background service worker 모의 (개발용)</h1>
+<p>이 탭이 열려 있는 동안 편집기 하네스 탭의 저장 요청을 실제 <code>shared/coordinator.js</code>로 처리합니다. 탭을 닫으면 service worker 중단, 다시 열면 재시작을 흉내 냅니다.</p>
+<pre id="log"></pre>
+<script src="harness-chrome.js"></script>
+<script>
+  // background.js 의 importScripts 를 일반 탭에서 흉내 낸다.
+  window.importScripts = (...files) => files.forEach(file => {
+    const request = new XMLHttpRequest();
+    request.open('GET', `../${file}`, false);
+    request.send();
+    (0, eval)(request.responseText);
+  });
+  window.self = window;
+  const log = text => { document.getElementById('log').textContent += `${new Date().toLocaleTimeString()} ${text}\n`; };
+  const original = chrome.storage.local.set;
+  chrome.storage.local.set = async value => { if (value.draft) log(`draft 쓰기 seq=${value.draft.seq} 적용=${value.draft.appliedOps.slice(-1)[0]}`); return original(value); };
+  __serveBackground();
+  importScripts('background.js');
+  log('background 시작 — 남은 요청 처리');
+</script>
+</body></html>
