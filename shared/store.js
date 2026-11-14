@@ -1,7 +1,11 @@
 (function () {
+  // P1-R3 저장 구조 (docs/storage-design.md)
+  //  - 팝업·편집기는 draft 를 직접 쓰지 않는다. 변경을 요청으로 만들어 자기 키 draftOp:<requestId> 에 기록하고,
+  //    background service worker(shared/coordinator.js)가 유일한 작성자로서 순서대로 적용한다.
+  //  - 성공은 background 가 draft 쓰기를 마친 뒤의 응답, 또는 draft.appliedOps 에 requestId 가 나타난 것으로만 판단한다.
   const KEY = 'draft';
+  const OP_PREFIX = 'draftOp:';
   const CONFLICT_PREFIX = 'draftConflict:';
-  const BACKUP_KEY = 'draftBackup';
   const defaultDraft = () => ({
     items: [], updatedAt: new Date().toISOString()
   });
@@ -9,9 +13,8 @@
     .test(String(item?.name || '').replace(/\s+/g, ''));
   const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
   const now = () => new Date().toISOString();
-  const newWriteId = () => (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
-  // 저장된 draft 의 버전 식별자. v1.1.1 데이터에는 writeId 가 없으므로 updatedAt 으로 대신한다.
-  const versionOf = raw => !raw ? 'empty' : (raw.writeId || `legacy:${raw.updatedAt || ''}`);
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const newRequestId = () => (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
   const cleanDraft = raw => {
     const draft = { ...defaultDraft(), ...(raw || {}) };
     draft.items = (draft.items || []).filter(item => !isPromotionRow(item));
@@ -19,221 +22,239 @@
   };
   async function readRaw() { return (await chrome.storage.local.get(KEY))[KEY]; }
   async function load() { return cleanDraft(await readRaw()); }
-  // P1-R10: 모든 저장에 writeId(이 버전)와 baseWriteId(이 버전을 만들 때 읽은 버전)를 기록한다.
-  // 저장 계보로 "다른 창의 저장을 보지 못하고 덮어쓴 경우"를 감지한다. v1.1.1 데이터와 호환(필드 추가만).
-  async function save(draft, updatedAt = now(), meta = {}) {
-    const value = { ...draft, updatedAt, writeId: meta.writeId || newWriteId(), baseWriteId: meta.baseWriteId ?? versionOf(draft) };
-    await chrome.storage.local.set({ [KEY]: value });
-    return value;
-  }
-  async function clear() { await chrome.storage.local.remove(KEY); }
 
-  // P1-R10: 팝업 등 "읽고-고치고-쓰는" 저장 경로.
-  // 쓰기 직전에 다시 읽어 그사이 다른 창이 저장했으면 최신 데이터에 mutator 를 다시 적용한다.
-  // 한계: chrome.storage.local 에는 원자적 compare-and-swap 이 없어 "재확인 → 쓰기" 사이의 아주 짧은 구간은 남는다.
-  // 그 구간의 덮어쓰기는 열려 있는 편집기가 저장 계보(baseWriteId)로 감지해 충돌 기록에 보존한다.
-  async function update(mutator, { attempts = 5 } = {}) {
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      const raw = await readRaw();
-      const base = versionOf(raw);
-      const next = await mutator(cleanDraft(clone(raw)));
-      if (versionOf(await readRaw()) !== base) continue;
-      return save(next, now(), { baseWriteId: base });
+  // 저장소에 기록된 적용 결과를 기다린다(background 응답을 받지 못한 경우).
+  function waitApplied(requestId, timeout) {
+    return new Promise(resolve => {
+      let done = false;
+      const finish = value => { if (done) return; done = true; chrome.storage.onChanged?.removeListener?.(listener); clearTimeout(timer); resolve(value); };
+      const check = draft => draft?.appliedOps?.includes(requestId)
+        ? finish({ ...(draft.opResults?.[requestId] || {}), status: draft.opResults?.[requestId]?.status || 'applied', requestId, draft })
+        : null;
+      const listener = (changes, area) => { if (area === 'local' && changes[KEY]) check(changes[KEY].newValue); };
+      const timer = setTimeout(() => finish(null), timeout);
+      chrome.storage.onChanged?.addListener(listener);
+      readRaw().then(check, () => {});
+    });
+  }
+  // 요청 제출. 반환 status:
+  //   applied / duplicate : draft 에 반영됨(영속화 확인)
+  //   stale / invalid / missing-conflict : 충돌 해결 요청이 적용되지 않음
+  //   pending : 요청은 저장소에 기록됐지만 반영을 아직 확인하지 못함(background 가 나중에 적용)
+  //   error   : background 가 적용에 실패함(요청 기록은 남아 있어 다시 시도·재시작 시 적용됨)
+  // 요청 기록 자체를 쓰지 못하면 예외를 던진다(아무것도 저장되지 않음).
+  async function submit(op, { timeout = 8000, confirmWait = 300 } = {}) {
+    const request = { ...clone(op), requestId: op.requestId || newRequestId(), createdAt: op.createdAt || now() };
+    await chrome.storage.local.set({ [OP_PREFIX + request.requestId]: request });
+    let response = null;
+    try {
+      response = await Promise.race([
+        chrome.runtime.sendMessage({ type: 'DRAFT_APPLY', requestId: request.requestId }),
+        sleep(timeout).then(() => null)
+      ]);
+    } catch (error) {
+      response = null; // background 중단·연결 실패 → 저장소에서 반영 여부를 확인
     }
-    throw new Error('다른 창에서 품목이 계속 변경되고 있어 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+    const result = response?.ok ? response.result : null;
+    if (result && !['error', 'missing'].includes(result.status)) return { ...result, requestId: request.requestId };
+    const applied = await waitApplied(request.requestId, confirmWait);
+    if (applied) return applied;
+    if (result?.status === 'error' || response?.ok === false) return { status: 'error', error: result?.error || response?.error, requestId: request.requestId };
+    return { status: 'pending', requestId: request.requestId };
   }
-  async function loadConflicts() {
-    const all = await chrome.storage.local.get(null);
-    return Object.entries(all || {})
-      .filter(([key]) => key.startsWith(CONFLICT_PREFIX))
-      .map(([key, record]) => ({ key, record }))
-      .sort((a, b) => String(a.record?.createdAt).localeCompare(String(b.record?.createdAt)));
+  // 반영 대기 중인 요청이 나중에 적용되면 알린다(창이 열려 있는 동안).
+  function watchApplied(requestId, callback) {
+    const listener = (changes, area) => {
+      const draft = area === 'local' && changes[KEY]?.newValue;
+      if (draft?.appliedOps?.includes(requestId)) {
+        chrome.storage.onChanged.removeListener?.(listener);
+        callback({ ...(draft.opResults?.[requestId] || {}), requestId, draft });
+      }
+    };
+    chrome.storage.onChanged?.addListener(listener);
+    return () => chrome.storage.onChanged.removeListener?.(listener);
+  }
+  // 저장소의 모든 미해결 충돌 기록(오래된 순). 메모리 상태가 아니라 항상 저장소에서 읽는다.
+  async function listConflicts() {
+    const all = (await chrome.storage.local.get(null)) || {};
+    return Object.entries(all)
+      .filter(([key, value]) => key.startsWith(CONFLICT_PREFIX) && value)
+      .map(([key, value]) => ({ key, id: value.id || key.slice(CONFLICT_PREFIX.length), ...value }))
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)));
   }
 
-  // P1-R07/R10 편집기 자동 저장 + 다른 창과의 저장 조정
-  //  - 직렬화: 저장·충돌 기록·해결 작업을 하나의 Promise 체인에서 순서대로 실행한다.
-  //  - revision: 편집할 때마다 증가, 저장(또는 충돌 기록 저장)이 끝나면 savedRevision 갱신.
-  //  - 기준 버전(base): 편집기 내용이 어느 저장 버전에서 출발했는지(writeId + 품목 스냅샷).
-  //  - 쓰기 직전 재확인: 저장소 버전이 base 와 다르면(다른 창이 저장함) draft 를 덮어쓰지 않고 충돌로 전환한다.
-  //  - 쓰기 진행 중 도착한 외부 변경: 우리 쓰기가 그 변경을 덮어쓴 것이므로, 통지로 받은 외부 버전을 충돌 기록에 보존한다.
-  //  - 쓰기 후 다른 창이 우리 버전을 보지 못하고 덮어씀(baseWriteId 불일치): 우리 버전을 충돌 기록에 보존한다.
-  //  - 충돌 중에는 draft 를 쓰지 않고 편집기 버전을 충돌 기록(draftConflict:<id>)에 계속 저장한다.
-  //    사용자가 병합/편집기 유지/외부 유지 중 하나를 고르기 전에는 어느 버전도 폐기하지 않는다.
-  //  - 해결 시 선택하지 않은 버전을 포함한 충돌 기록 전체를 draftBackup 에 남긴다.
-  //  - 한계: 탭을 닫는 순간 시작한 비동기 저장의 완료는 브라우저가 보장하지 않는다.
-  //          원자적 CAS 가 없으므로 동시 쓰기를 "막는" 것이 아니라 "감지해 보존"한다.
-  function createAutoSaver({ getDraft, delay = 250, onState = () => {}, onConflict = () => {}, onRemote = () => {} }) {
-    let revision = 0;
-    let savedRevision = 0;
-    let saving = false;
+  // 편집기 동기화
+  //  - base: 편집기 내용의 기준(품목별 저장소 값과 버전 rev). 편집기 품목과 base 의 차이가 저장할 변경이다.
+  //  - 저장 요청은 한 번에 하나(직렬화). 요청에는 품목별 baseRev 를 담아 background 가 다른 창의 변경과 비교한다.
+  //  - 저장소 변경(다른 창의 요청 반영)을 받으면, 편집기에서 고치지 않은 품목만 새 값으로 바꾸고,
+  //    고친 품목은 편집기 값과 기존 baseRev 를 유지한다 → 다음 저장 때 background 가 충돌을 감지·보존한다.
+  function createEditorSync({ getItems, setItems, delay = 250, onState = () => {}, onConflicts = () => {} }) {
+    const cmp = item => {
+      if (!item) return 'null';
+      const normalized = HelperUtils.normalizeItem({ ...item, id: item.id || 'noid' });
+      delete normalized.unitPrice;
+      return JSON.stringify(normalized);
+    };
+    let base = new Map();
+    let baseSeq = 0;
+    let inflight = null;       // { requestId, changes: Map, sent: Map, waiting }
     let lastError = null;
     let timer = null;
+    let conflicts = [];
     let chain = Promise.resolve();
-    let base = { writeId: 'empty', items: [] };
-    let conflict = null;     // { key, record }
-    let inFlight = null;     // 진행 중인 draft 쓰기 { base, writeId, remote }
-    const ownWrites = new Map(); // writeId → 그 쓰기의 기준 버전 스냅샷
-    const state = () => saving ? 'saving' : lastError ? 'error' : revision > savedRevision ? 'pending' : conflict ? 'conflict' : 'saved';
+    const enqueue = task => { const run = chain.then(task); chain = run.catch(() => {}); return run; };
     const emit = () => { try { onState(state(), lastError); } catch (error) { console.error(error); } };
-    const enqueue = task => {
-      const run = chain.then(task);
-      chain = run.catch(() => {});
-      return run;
-    };
-    const versionRecord = raw => ({ writeId: versionOf(raw), updatedAt: raw?.updatedAt || '', items: clone(raw?.items || []) });
-    async function writeConflict() {
-      await chrome.storage.local.set({ [conflict.key]: conflict.record });
-      onConflict(clone(conflict.record));
+    function setBase(raw) {
+      const revs = raw?.revs || {};
+      base = new Map((raw?.items || []).filter(item => item?.id).map(item => [item.id, { item: clone(item), rev: revs[item.id] ?? 0 }]));
+      baseSeq = raw?.seq || 0;
     }
-    async function enterConflict(remoteRaw, localItems, baseSnap, storageWriteId = versionOf(remoteRaw)) {
-      const remote = versionRecord(remoteRaw);
-      if (!conflict) {
-        conflict = {
-          key: CONFLICT_PREFIX + newWriteId(),
-          record: { createdAt: now(), base: clone(baseSnap), local: { items: clone(localItems) }, remote, storageWriteId, previousRemotes: [] }
-        };
-      } else {
-        updateRemote(remoteRaw, storageWriteId);
-        conflict.record.local = { items: clone(localItems) };
+    function changes() {
+      const local = getItems();
+      const localById = new Map(local.map(item => [item.id, item]));
+      const out = new Map();
+      for (const [id, item] of localById) {
+        const entry = base.get(id);
+        if (!entry) out.set(id, { id, item: clone(item), baseRev: null });
+        else if (cmp(item) !== cmp(entry.item)) out.set(id, { id, item: clone(item), baseRev: entry.rev });
       }
-      await writeConflict();
+      for (const [id, entry] of base) if (!localById.has(id)) out.set(id, { id, item: null, baseRev: entry.rev });
+      return out;
     }
-    function updateRemote(remoteRaw, storageWriteId = versionOf(remoteRaw)) {
-      const record = conflict.record;
-      if (record.remote && record.remote.writeId !== versionOf(remoteRaw)) {
-        record.previousRemotes = [record.remote, ...(record.previousRemotes || [])].slice(0, 5);
+    const dirty = () => changes().size > 0;
+    function state() {
+      if (inflight) return inflight.waiting ? (lastError ? 'error' : 'waiting') : 'saving';
+      if (lastError) return 'error';
+      if (timer || dirty()) return 'pending';
+      return conflicts.length ? 'conflict' : 'saved';
+    }
+    // 저장소 draft 를 편집기 상태에 반영한다. ownResult 가 있으면 이 편집기 요청의 결과다.
+    function adopt(raw, ownResult = null) {
+      const items = raw?.items || [];
+      const revs = raw?.revs || {};
+      const next = new Map(items.filter(item => item?.id).map(item => [item.id, { item: clone(item), rev: revs[item.id] ?? 0 }]));
+      const own = ownResult && inflight && ownResult.requestId === inflight.requestId ? inflight : null;
+      const conflicted = new Set(ownResult?.conflicts || []);
+      const local = getItems();
+      const localById = new Map(local.map(item => [item.id, item]));
+      const nextBase = new Map();
+      const nextLocal = new Map();
+      for (const id of new Set([...localById.keys(), ...base.keys(), ...next.keys()])) {
+        const mine = localById.get(id) || null;
+        const old = base.get(id);
+        const fresh = next.get(id);
+        const sent = own?.changes.get(id);
+        if (sent) {
+          const editedAfterSend = cmp(mine) !== own.sent.get(id);
+          if (fresh) nextBase.set(id, fresh);
+          nextLocal.set(id, conflicted.has(id) && !editedAfterSend ? (fresh ? fresh.item : null) : mine);
+          continue;
+        }
+        const changedHere = cmp(mine) !== cmp(old ? old.item : null);
+        if (!changedHere) {
+          if (fresh) nextBase.set(id, fresh);
+          nextLocal.set(id, fresh ? fresh.item : null);
+        } else {
+          if (old) nextBase.set(id, old);
+          else if (fresh && cmp(fresh.item) === cmp(mine)) nextBase.set(id, fresh);
+          nextLocal.set(id, mine);
+        }
       }
-      record.remote = versionRecord(remoteRaw);
-      record.storageWriteId = storageWriteId;
+      const ordered = [];
+      for (const item of local) { const value = nextLocal.get(item.id); if (value) ordered.push(value); }
+      for (const item of items) if (item?.id && !localById.has(item.id) && nextLocal.get(item.id)) ordered.push(nextLocal.get(item.id));
+      base = nextBase;
+      baseSeq = raw?.seq || 0;
+      const changed = ordered.length !== local.length || ordered.some((item, index) => cmp(item) !== cmp(local[index]));
+      if (changed) setItems(ordered);
+    }
+    function finishInflight(result) {
+      adopt(result.draft, result);
+      inflight = null;
+      lastError = null;
+      emit();
+      if (dirty()) flush();
+    }
+    async function send() {
+      const result = await submit({ type: 'patch', source: 'editor', requestId: inflight.requestId, baseSeq, changes: [...inflight.changes.values()] });
+      if (!inflight || inflight.requestId !== result.requestId) return; // 저장소 변경 통지로 이미 처리됨
+      if (['applied', 'duplicate'].includes(result.status) && result.draft) return finishInflight(result);
+      inflight.waiting = true;
+      lastError = result.status === 'error' ? new Error(result.error || '저장 요청을 적용하지 못했습니다.') : null;
+      emit();
     }
     function flush() {
       clearTimeout(timer);
       timer = null;
       return enqueue(async () => {
-        if (savedRevision >= revision) return;
-        const target = revision;
-        const snapshot = clone(getDraft());
-        saving = true;
+        if (inflight) {
+          // 반영 확인 대기 중인 요청은 같은 requestId 로 다시 처리를 요청한다(중복 적용 없음).
+          if (inflight.waiting) { inflight.waiting = false; lastError = null; emit(); await send().catch(error => { inflight.waiting = true; lastError = error; emit(); }); }
+          return;
+        }
+        const diff = changes();
+        if (!diff.size) { emit(); return; }
+        inflight = { requestId: newRequestId(), changes: diff, sent: new Map([...diff].map(([id, change]) => [id, cmp(change.item)])), waiting: false };
         emit();
         try {
-          if (conflict) {
-            conflict.record.local = { items: snapshot.items };
-            await writeConflict();
-          } else {
-            const current = await readRaw();
-            if (versionOf(current) !== base.writeId) {
-              await enterConflict(current, snapshot.items, base);
-            } else {
-              const writeId = newWriteId();
-              ownWrites.set(writeId, base);
-              inFlight = { base, writeId, remote: null };
-              await save(snapshot, now(), { writeId, baseWriteId: base.writeId });
-              const landed = inFlight;
-              inFlight = null;
-              base = { writeId, items: clone(snapshot.items) };
-              // 우리 쓰기가 끝나기 전에 도착한 외부 저장은 방금 덮어쓰였다 → 그 버전을 보존한다.
-              if (landed.remote) await enterConflict(landed.remote, snapshot.items, landed.base, writeId);
-            }
-          }
-          savedRevision = Math.max(savedRevision, target);
-          lastError = null;
+          await send();
         } catch (error) {
-          inFlight = null;
+          // 요청 기록을 쓰지 못함 → 아무것도 저장되지 않았다. 변경은 편집기에 남아 있어 다시 시도할 수 있다.
+          inflight = null;
           lastError = error;
-          console.error('[에듀파인 품의 도우미] 저장 실패', error);
-        } finally {
-          saving = false;
           emit();
         }
       });
     }
     function markDirty() {
-      revision++;
       clearTimeout(timer);
       timer = setTimeout(flush, delay);
       emit();
     }
-    async function handleExternal(newValue, oldValue) {
-      const remote = newValue || { items: [], writeId: 'empty' };
-      try {
-        if (conflict) {
-          updateRemote(remote);
-          await writeConflict();
-          return;
-        }
-        const dirty = revision > savedRevision || Boolean(lastError);
-        const clobbered = oldValue && ownWrites.has(oldValue.writeId) && remote.baseWriteId !== oldValue.writeId;
-        if (dirty) {
-          const target = revision;
-          await enterConflict(remote, clone(getDraft()).items, base);
-          savedRevision = Math.max(savedRevision, target);
-          lastError = null;
-        } else if (clobbered) {
-          // 다른 창이 우리 저장을 보지 못하고 덮어씀 → 우리 버전(oldValue)을 보존
-          await enterConflict(remote, oldValue.items || [], ownWrites.get(oldValue.writeId));
-        } else {
-          base = { writeId: versionOf(remote), items: clone(remote.items || []) };
-          onRemote(cleanDraft(clone(remote)));
-        }
-      } catch (error) {
-        lastError = error;
-        revision++;
-        console.error('[에듀파인 품의 도우미] 충돌 기록 저장 실패', error);
-      } finally { emit(); }
-    }
-    function onStorageChanged(changes, area) {
-      if (area !== 'local' || !changes[KEY]) return;
-      const { newValue, oldValue } = changes[KEY];
-      if (newValue && ownWrites.has(newValue.writeId)) return;
-      if (inFlight) { inFlight.remote = newValue || { items: [], writeId: 'empty' }; return; }
-      enqueue(() => handleExternal(newValue, oldValue));
-    }
-    // 편집기 시작: 저장소 버전을 기준으로 삼고, 남아 있는 충돌 기록이 있으면 이어서 처리한다.
-    function initialize(raw, existingConflict = null) {
-      base = { writeId: versionOf(raw), items: clone(raw?.items || []) };
-      conflict = existingConflict ? { key: existingConflict.key, record: existingConflict.record } : null;
-      chrome.storage.onChanged?.addListener(onStorageChanged);
+    async function refreshConflicts() {
+      conflicts = await listConflicts();
+      onConflicts(conflicts);
       emit();
+      return conflicts;
     }
-    // 충돌 해결: 사용자가 고른 품목 목록을 저장하고, 해결 전 두 버전은 draftBackup 에 남긴다.
-    // 사용자가 보던 뒤에 다른 창이 또 저장했으면 적용하지 않고 최신 외부 버전으로 충돌 정보를 갱신한다(false 반환).
-    function resolve(items, reason) {
-      return enqueue(async () => {
-        if (!conflict) return true;
-        saving = true;
-        emit();
-        try {
-          const current = await readRaw();
-          if (versionOf(current) !== conflict.record.storageWriteId) {
-            updateRemote(current);
-            await writeConflict();
-            return false;
-          }
-          await chrome.storage.local.set({ [BACKUP_KEY]: { savedAt: now(), reason, ...clone(conflict.record), local: { items: clone(getDraft().items) } } });
-          const writeId = newWriteId();
-          ownWrites.set(writeId, base);
-          await save({ ...cleanDraft(current), items }, now(), { writeId, baseWriteId: versionOf(current) });
-          await chrome.storage.local.remove(conflict.key);
-          conflict = null;
-          base = { writeId, items: clone(items) };
-          savedRevision = revision;
-          lastError = null;
-          return true;
-        } catch (error) {
-          lastError = error;
-          console.error('[에듀파인 품의 도우미] 충돌 해결 저장 실패', error);
-          return false;
-        } finally {
-          saving = false;
+    function onStorageChanged(changesMap, area) {
+      if (area !== 'local') return;
+      if (changesMap[KEY]) {
+        const raw = changesMap[KEY].newValue;
+        if (inflight && raw?.appliedOps?.includes(inflight.requestId)) {
+          finishInflight({ ...(raw.opResults?.[inflight.requestId] || {}), requestId: inflight.requestId, draft: raw });
+        } else {
+          adopt(raw);
           emit();
         }
+      }
+      if (Object.keys(changesMap).some(key => key.startsWith(CONFLICT_PREFIX))) refreshConflicts();
+    }
+    function initialize(raw) {
+      setBase(raw);
+      chrome.storage.onChanged?.addListener(onStorageChanged);
+      emit();
+      return refreshConflicts();
+    }
+    // 충돌 해결 요청. 반환: 'applied' | 'stale' | 'error' | 'invalid' | 'pending'
+    async function resolve(conflictId, choices) {
+      return enqueue(async () => {
+        let result;
+        try {
+          result = await submit({ type: 'resolve', source: 'editor', conflictId, choices });
+        } catch (error) {
+          return { status: 'error', error: String(error?.message || error) };
+        }
+        if (result.draft && ['applied', 'duplicate'].includes(result.status)) { adopt(result.draft); emit(); }
+        await refreshConflicts();
+        return result;
       });
     }
     return {
-      markDirty, flush, initialize, resolve, state,
-      conflict: () => conflict ? clone(conflict.record) : null,
-      hasUnsaved: () => saving || revision > savedRevision || Boolean(lastError)
+      initialize, markDirty, flush, resolve, refreshConflicts, state,
+      conflicts: () => conflicts,
+      hasUnsaved: () => Boolean(inflight) || Boolean(timer) || Boolean(lastError) || dirty()
     };
   }
-  window.DraftStore = { load, save, clear, update, readRaw, loadConflicts, versionOf, defaultDraft, cleanDraft, createAutoSaver };
+  window.DraftStore = { load, readRaw, submit, watchApplied, listConflicts, defaultDraft, cleanDraft, createEditorSync, newRequestId };
 })();

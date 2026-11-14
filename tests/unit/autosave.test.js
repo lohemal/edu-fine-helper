@@ -15,7 +15,8 @@ test('저장: 빠른 연속 입력은 마지막 값으로 저장되고 저장 �
   await sleep(400);
   assert.equal(savedNames(storage)[0], '보드마카 검정');
   assert.equal(page.saveState(), '자동 저장됨');
-  assert.ok(storage.writes.length <= 2, `디바운스로 저장 횟수 제한 (실제 ${storage.writes.length})`);
+  const draftWrites = storage.writes.filter(write => write.draft);
+  assert.ok(draftWrites.length <= 2, `디바운스로 저장 횟수 제한 (실제 draft 쓰기 ${draftWrites.length})`);
 });
 
 test('저장: 앞선 저장이 지연돼도 저장은 한 번에 하나씩 순서대로 처리되어 최신 값이 남는다', async () => {
@@ -29,9 +30,9 @@ test('저장: 앞선 저장이 지연돼도 저장은 한 번에 하나씩 순�
   page.type(input, '두 번째');
   page.commit(input);            // 첫 저장 진행 중 요청
   await sleep(450);
-  assert.equal(storage.maxActive, 1, '저장소 쓰기가 동시에 진행됨');
+  assert.equal(storage.maxDraftActive, 1, 'draft 쓰기가 동시에 진행됨');
   assert.equal(savedNames(storage)[0], '두 번째', '오래된 저장이 최신 값을 덮어씀');
-  assert.deepEqual(storage.writes.map(write => write.draft.items[0].name), ['첫 번째', '두 번째']);
+  assert.deepEqual(storage.writes.filter(write => write.draft).map(write => write.draft.items[0].name), ['첫 번째', '두 번째']);
   assert.equal(page.saveState(), '자동 저장됨');
 });
 

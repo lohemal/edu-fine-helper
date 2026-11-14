@@ -44,6 +44,7 @@ test('R05: 무료배송 확인은 행을 삭제하지 않고 free + confirmedByU
   assert.doesNotMatch(reloaded.validation(), /1행|2행: G마켓 배송비/, '확인된 무료배송은 경고 없음');
   // Excel 에는 무료배송 행을 출력하지 않는다 (11번가 미확인은 남아 있으므로 확인 창 경유)
   reloaded.click(reloaded.$('exportBtn'));
+  await sleep(30); // P1-R3: 내보내기 전 충돌 기록 조회(비동기) 대기
   reloaded.click(reloaded.$('exportAnyway'));
   assert.equal(reloaded.calls.files.length, 1);
   assert.deepEqual(reloaded.calls.files[0].rows.map(row => row[0]), ['내용', '보드마카', '풀']);
@@ -86,6 +87,7 @@ test('A안: 미확인 배송비가 있으면 확인 창이 뜨고, 명시적 진
   const storage = createStorage(seedDraft(P1_ITEMS()));
   const page = await openEditor(storage);
   page.click(page.$('exportBtn'));
+  await sleep(30); // P1-R3: 내보내기 전 충돌 기록 조회(비동기) 대기
   const dialog = page.$('exportDialog');
   assert.equal(dialog.open, true);
   assert.match(dialog.textContent, new RegExp(WARNING_TEXT.replace(/[.]/g, '\\.')));
@@ -103,9 +105,11 @@ test('A안: 돌아가기·Esc 로 확인 창을 닫으면 내보내지 않고, �
   const storage = createStorage(seedDraft(P1_ITEMS()));
   const page = await openEditor(storage);
   page.click(page.$('exportBtn'));
+  await sleep(30); // P1-R3: 내보내기 전 충돌 기록 조회(비동기) 대기
   page.click(page.$('exportBack'));
   assert.equal(page.$('exportDialog').open, false);
   page.click(page.$('exportBtn'));
+  await sleep(30); // P1-R3: 내보내기 전 충돌 기록 조회(비동기) 대기
   page.pressEsc(page.$('exportDialog'));
   assert.equal(page.$('exportDialog').open, false);
   page.click(page.$('exportAnyway')); // 창은 닫혔지만 close 이벤트가 오기 전에 진행 버튼 이벤트가 전달되어도
@@ -120,6 +124,7 @@ test('경고 없는 상태에서 Excel 버튼을 빠르게 두 번 눌러도 1�
   const page = await openEditor(storage);
   page.click(page.$('exportBtn'));
   page.click(page.$('exportBtn'));
+  await sleep(30); // P1-R3: 내보내기 전 충돌 기록 조회(비동기) 대기
   assert.equal(page.calls.files.length, 1);
   assert.deepEqual(page.calls.files[0].rows[0], ['내용', '규격', '단위', '수량', '예상단가']);
 });
@@ -133,6 +138,7 @@ test('v1.1.1 저장 데이터를 그대로 불러오고 Excel 을 같은 형식�
   const page = await openEditor(storage);
   assert.match(page.validation(), /Excel로 내보낼 수 있습니다/);
   page.click(page.$('exportBtn'));
+  await sleep(30); // P1-R3: 내보내기 전 충돌 기록 조회(비동기) 대기
   assert.deepEqual(page.calls.files[0].rows, [['내용', '규격', '단위', '수량', '예상단가'], ['A4 복사용지 80g', 'EA', '', 2, 12300], ['배송비', '', '', 1, 3000]]);
   assert.equal(page.calls.files[0].sheet, '품목내역');
 });

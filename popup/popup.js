@@ -43,9 +43,19 @@ async function requestCart(tabId) {
     return chrome.tabs.sendMessage(tabId, { type: 'EXTRACT_CART' });
   }
 }
+let importRequest = null; // 이 팝업에서 마지막으로 보낸 가져오기 요청 (같은 requestId 로 재시도)
+function importedMessage(applied, delayed = false) {
+  const added = applied.added ?? 0;
+  const skipped = applied.skipped ?? 0;
+  const conflicts = (applied.conflicts || []).length;
+  return `${added}개 품목을 저장했습니다${skipped ? ` (중복 ${skipped}개 제외)` : ''}${delayed ? ' — 지연 처리 완료' : ''}.`
+    + (conflicts ? ` 그사이 편집기에서 수정된 품목 ${conflicts}개는 지우지 않고 보존했습니다. 편집기에서 확인해 주세요.` : '');
+}
 $('extractBtn').addEventListener('click', async () => {
   message('장바구니 상품을 읽는 중…');
   try {
+    // P1-R3: 가져오기 직전 목록 버전(seq). 이 시점에 있던 해당 쇼핑몰 품목만 교체 대상이다.
+    const before = await DraftStore.readRaw();
     const result = await requestCart(currentTab.id);
     if (!result?.ok) throw new Error(result?.error || '장바구니를 읽지 못했습니다. 페이지를 새로고침해 주세요.');
     const chosen = result.items.filter(item => item.selected).map(HelperUtils.normalizeItem);
@@ -57,23 +67,37 @@ $('extractBtn').addEventListener('click', async () => {
       }
       throw new Error(`상품을 찾지 못했습니다. 링크 ${result.detectedLinks || 0} · 영역 ${result.detectedRoots || 0} · 품명 ${result.namedItems || 0} · 가격 ${result.pricedItems || 0}`);
     }
-    // P1-R10: 읽기-수정-쓰기를 DraftStore.update 로 처리한다. 쓰기 직전에 다시 읽어
-    // 그사이 편집기 등 다른 창이 저장했으면 최신 데이터에 같은 가져오기를 다시 적용한다.
-    let fresh = [];
-    await DraftStore.update(draft => {
-      // 다시 가져오면 해당 쇼핑몰 품목을 현재 장바구니의 체크 상태로 교체한다.
-      // 사용자가 편집기에서 직접 추가한 품목과 다른 쇼핑몰 품목은 유지한다.
-      if (result.mall) {
-        draft.items = draft.items.filter(item => item.source !== result.mall);
-      }
-      const keys = new Set(draft.items.map(HelperUtils.dedupKey));
-      fresh = chosen.filter(item => !keys.has(HelperUtils.dedupKey(item)));
-      draft.items.push(...fresh);
-      return draft;
+    // P1-R3: draft 를 직접 쓰지 않고 가져오기 요청을 background 단일 작성자에게 보낸다.
+    // 다시 가져오면 해당 쇼핑몰 품목을 현재 장바구니의 체크 상태로 교체한다(직접 추가·다른 쇼핑몰 품목 유지).
+    // 같은 장바구니 내용으로 다시 누르면(직전 요청이 실패·대기) 같은 requestId 로 재시도해 중복 적용을 막는다.
+    const op = { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen };
+    const signature = JSON.stringify([op.mall, chosen.map(HelperUtils.dedupKey)]);
+    if (!importRequest || importRequest.signature !== signature || importRequest.done) {
+      importRequest = { signature, requestId: DraftStore.newRequestId(), done: false };
+    }
+    message('가져온 품목을 저장하는 중…');
+    let applied;
+    try {
+      applied = await DraftStore.submit({ ...op, requestId: importRequest.requestId });
+    } catch (error) {
+      throw new Error(`저장 실패: 가져온 품목을 저장하지 못했습니다(${error.message}). 다시 시도해 주세요.`);
+    }
+    if (applied.status === 'applied' || applied.status === 'duplicate') {
+      importRequest.done = true;
+      await refresh();
+      // 확인 필요 건수는 refresh() 가 #review 영역에 표시한다.
+      message(importedMessage(applied));
+      return;
+    }
+    // 요청은 기록됐지만 반영을 확인하지 못함 → 성공으로 표시하지 않는다. 이 창이 열려 있으면 반영 시 알린다.
+    DraftStore.watchApplied(applied.requestId, async later => {
+      importRequest.done = true;
+      await refresh();
+      message(importedMessage(later, true));
     });
-    await refresh();
-    // 확인 필요 건수는 refresh() 가 #review 영역에 표시한다.
-    message(`${fresh.length}개 품목을 저장했습니다${chosen.length !== fresh.length ? ` (중복 ${chosen.length - fresh.length}개 제외)` : ''}.`);
+    message(applied.status === 'error'
+      ? `저장 실패: 백그라운드에서 적용하지 못했습니다(${applied.error || '저장소 오류'}). 요청은 보관되어 자동으로 다시 시도합니다. 다시 시도 버튼을 눌러도 중복 저장되지 않습니다.`
+      : '아직 처리되지 않았습니다 — 요청은 보관되었고 백그라운드 처리를 기다리는 중입니다. 다시 시도해도 중복 저장되지 않습니다.', true);
   } catch (error) { message(error.message, true); }
 });
 $('editorBtn').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'OPEN_EDITOR' }));
