@@ -169,5 +169,6 @@
     return items;
   }
 
-  window.HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge };
+  // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge };
 })();
