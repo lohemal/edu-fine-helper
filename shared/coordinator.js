@@ -370,9 +370,9 @@
             : { status: 'missing-conflict', requestId: id, draft };
         }
         if (!record) {
-          // 열린 충돌인데 기록이 없음 → 해결 성공을 추정하지 않는다.
+          // 열린 충돌인데 상세 기록이 없음(R12) → 해결 성공을 추정하지 않고 열린 표식도 지우지 않는다.
           await safeRemove(opKey);
-          return { status: 'missing-conflict', requestId: id, draft };
+          return { status: 'missing-conflict', recoveryNeeded: true, requestId: id, draft };
         }
         outcome = applyResolve(draft, op, record, seq);
         if (outcome.stale) {
@@ -473,6 +473,10 @@
         const draftNow = migrate(all[KEY]);
         // 이전 데이터(열린 목록 없음)는 메모리에서만 계산한다. 다음 요청 적용 때 같은 draft 쓰기로 저장된다.
         ensureOpen(draftNow, context);
+        // P1-R6(R12): 열린 표식은 있는데 상세 기록이 없는 충돌 — 표식을 지우거나 해결하지 않고 알리기만 한다
+        // (편집기는 이를 미해결·복구 필요로 표시하고 Excel 을 막는다). 생성 요청이 대기 중이면 곧 기록된다.
+        const missingRecords = Object.keys(draftNow.openConflicts).filter(conflictId => !all[CONFLICT_PREFIX + conflictId] && !context.pendingIds.has(conflictId));
+        if (missingRecords.length) logger.warn?.('[에듀파인 품의 도우미] 상세 기록이 없는 열린 충돌(복구 필요)', missingRecords);
         for (const conflictId of [...context.conflictIds]) {
           if (draftNow.openConflicts[conflictId]) continue;
           if (resolvedEvidence(draftNow, conflictId)) { await safeRemove(CONFLICT_PREFIX + conflictId); continue; }
