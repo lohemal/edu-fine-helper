@@ -27,22 +27,25 @@ for (const header of ['50,000원 미만 3,000원', '50,000원 이상 무료 / �
     assert.deepEqual(selectedShipping(result).map(statusAmount), [['unknown', 0]]);
   });
 }
-test('R08: 정책 문구와 별도로 합계·청구액으로 표시된 요소가 있으면 그 금액을 청구액으로 사용한다', () => {
+// P1-R3 기대값 수정: 클래스명(text__delivery-total)은 청구액 근거가 아니다(Codex R08 반례: policy-total 등).
+// 청구액은 "배송비 합계" 등 표시 문구 + 선택 상품 수 일치가 함께 확인될 때만 확정한다 → 이 DOM 은 unknown.
+// 긍정 사례는 gmarket-r3.test.js 의 "선택상품 1개 · 배송비 합계 3,000원" 테스트로 옮겼다.
+test('R08: 정책 문구와 별도 요소가 클래스명만 합계(text__delivery-total)이면 청구액으로 쓰지 않는다', () => {
   const headerHtml = '<span class="text__policy">50,000원 이상 구매 시 무료배송</span> <span class="text__delivery-total">배송비 3,000원</span>';
   const result = extract(cart({ sellers: [{ headerHtml, attrs: 'data-seller="A"', items: [one('풀', 1)] }] }));
-  const [shipping] = selectedShipping(result);
-  assert.deepEqual(statusAmount(shipping), ['paid', 3000]);
-  assert.match(shipping.shipping.evidence, /청구/);
+  assert.deepEqual(selectedShipping(result).map(statusAmount), [['unknown', 0]]);
 });
 test('R08: 정책 금액과 같은 일반 표시만 있으면(기본 배송비인지 청구액인지 불명) unknown', () => {
   const headerHtml = '<span class="text__policy">50,000원 이상 구매 시 무료배송</span> <span class="text__delivery">배송비 3,000원</span>';
   const result = extract(cart({ sellers: [{ headerHtml, attrs: 'data-seller="A"', items: [one('풀', 1)] }] }));
   assert.deepEqual(selectedShipping(result).map(statusAmount), [['unknown', 0]]);
 });
-test('R08: 정책은 유료인데 현재 표시가 무료이면(조건 충족) 무료배송으로 확인한다', () => {
+// P1-R3 기대값 수정: 정책 옆의 별도 "배송비 무료" 표시가 현재 선택 상품 기준으로 계산된 값인지 확인할 근거가 없다
+// (일부 선택 해제 후 갱신 전 값일 수 있음) → unknown. 선택 수가 일치하는 "배송비 합계 무료"만 free (gmarket-r3).
+test('R08: 정책은 유료인데 별도 표시가 "배송비 무료"여도 선택 범위 근거가 없으면 unknown', () => {
   const headerHtml = '<span class="text__policy">기본 배송비 3,000원 · 50,000원 이상 구매 시 무료</span> <span class="text__delivery">배송비 무료</span>';
   const result = extract(cart({ sellers: [{ headerHtml, attrs: 'data-seller="A"', items: [one('풀', 1)] }] }));
-  assert.equal(selectedShipping(result).length, 0, '무료배송은 품목으로 만들지 않음');
+  assert.deepEqual(selectedShipping(result).map(statusAmount), [['unknown', 0]]);
 });
 test('R08: 조건부 판매자와 일반 유료배송 판매자가 섞여도 일반 유료배송은 그대로 paid', () => {
   const result = extract(cart({ sellers: [
