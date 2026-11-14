@@ -68,8 +68,8 @@ $('extractBtn').addEventListener('click', async () => {
     draft.items.push(...fresh);
     await DraftStore.save(draft);
     await refresh();
-    const review = reviewSummary(fresh);
-    message(`${fresh.length}개 품목을 저장했습니다${chosen.length !== fresh.length ? ` (중복 ${chosen.length - fresh.length}개 제외)` : ''}.${review ? ` ${review}` : ''}`, Boolean(review));
+    // 확인 필요 건수는 refresh() 가 #review 영역에 표시한다.
+    message(`${fresh.length}개 품목을 저장했습니다${chosen.length !== fresh.length ? ` (중복 ${chosen.length - fresh.length}개 제외)` : ''}.`);
   } catch (error) { message(error.message, true); }
 });
 $('editorBtn').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'OPEN_EDITOR' }));
