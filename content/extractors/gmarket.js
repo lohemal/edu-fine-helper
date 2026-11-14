@@ -129,6 +129,9 @@
       let node = textNode.parentElement;
       for (let depth = 0; node && node !== document.body && depth < 7; depth++, node = node.parentElement) {
         if (!B.visible(node)) break;
+        // 상품 링크를 포함하는 영역(상품 카드·판매자 묶음 전체)은 배송비 행이 아니다.
+        // 금액 없는 "묶음배송" 표시에서 올라가다 상품 가격까지 섞인 영역을 행으로 잡지 않게 한다.
+        if (node.matches?.(PRODUCT_LINKS) || node.querySelector?.(PRODUCT_LINKS)) break;
         const text = node.innerText || node.textContent || '';
         if (/\d[\d,]*\s*원/.test(text) || /무료/.test(text)) { rows.add(node); break; }
       }
@@ -146,8 +149,9 @@
     const coverage = group ? entries.filter(entry => group.contains(entry.root)).map(entry => entry.id) : [];
     let groupDepth = 0;
     for (let node = group; node; node = node.parentElement) groupDepth++;
-    const parsed = B.parseShipping(row.innerText || row.textContent);
-    return { row, inside: insideEntry ? insideEntry.id : null, coverage, key: coverage.join(','), groupDepth, parsed };
+    const text = String(row.innerText || row.textContent || '').replace(/\s+/g, ' ').trim();
+    const parsed = B.parseShipping(text);
+    return { row, text, inside: insideEntry ? insideEntry.id : null, coverage, key: coverage.join(','), groupDepth, parsed };
   }
   const isSubset = (a, b) => a.length < b.length && a.every(value => b.includes(value));
   function betterRow(a, b) {
@@ -155,10 +159,78 @@
     const score = entry => (entry.parsed.status !== 'unknown' ? 1000 : 0) + entry.groupDepth;
     return score(b) > score(a) ? b : a;
   }
+  // 카드 하단 배송비(P1-R04)
+  //  상품 카드마다 배송비가 표시될 때, 그 금액이 상품별인지 판매자(묶음) 단위인지를 판단할 근거를 찾는다.
+  //   - 판매자 근거: 카드 바깥 조상의 판매자/배송그룹 data 속성, 또는 seller/shop/bundle 클래스 묶음 요소
+  //     (장바구니 전체를 감싸는 요소는 판매자 근거로 보지 않는다)
+  //   - 묶음 근거: 카드 행 또는 판매자 묶음의 상품 외 문구에 "묶음배송"
+  //   - 개별 근거: 모든 카드 행에 "개별배송"/"상품별 배송비"
+  //  같은 판매자 + 묶음 근거 + 같은 금액 → 1회 계산. 개별 근거 → 카드별로 각각.
+  //  그 외(판매자 구분 불가, 묶음/개별 불명, 금액 불일치)는 금액이 같아도 합치지 않고 unknown 1건으로 묶는다.
+  const SELLER_ATTR = /^data-(?:seller|shop|store|minishop|bundle|delivery-?group|ship-?group)/i;
+  const SELLER_CLASS = /seller|shop|store|bundle|delivery[-_]?group|ship[-_]?group/i;
+  const BUNDLE_TEXT = /묶음\s*배송|합\s*배송/;
+  const PER_ITEM_TEXT = /개별\s*배송|상품별\s*배송/;
+  const won = value => `${Number(value).toLocaleString('ko-KR')}원`;
+  function sellerAnchor(entry, entries) {
+    for (let node = entry.root.parentElement; node && node !== document.body; node = node.parentElement) {
+      const attr = [...(node.attributes || [])].find(item => SELLER_ATTR.test(item.name) && item.value.trim());
+      if (attr) return { key: `attr:${attr.name}=${attr.value.trim()}`, node };
+      const className = typeof node.className === 'string' ? node.className : '';
+      if (SELLER_CLASS.test(className)) {
+        const wrapsAll = entries.length > 1 && entries.every(other => node.contains(other.root));
+        return wrapsAll ? null : { key: node, node };
+      }
+    }
+    return null;
+  }
+  function ownText(node, entries) {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    let out = '';
+    let textNode;
+    while ((textNode = walker.nextNode())) {
+      if (!entries.some(entry => entry.root.contains(textNode))) out += ` ${textNode.nodeValue}`;
+    }
+    return out;
+  }
+  const fromRow = (row, coverage) => ({ coverage, status: row.parsed.status, amount: row.parsed.amount, evidence: row.parsed.evidence });
+  function cardGroups(cardRows, entries, byId) {
+    const buckets = new Map();
+    for (const row of cardRows) {
+      const anchor = sellerAnchor(byId.get(row.inside), entries);
+      const key = anchor ? anchor.key : 'no-seller';
+      if (!buckets.has(key)) buckets.set(key, { anchor, rows: [] });
+      buckets.get(key).rows.push(row);
+    }
+    const groups = [];
+    for (const { anchor, rows } of buckets.values()) {
+      const ids = rows.map(row => row.inside);
+      if (rows.length === 1) { groups.push(fromRow(rows[0], ids)); continue; }
+      const parsed = rows.map(row => row.parsed);
+      if (parsed.every(item => item.status === 'free')) {
+        groups.push({ coverage: ids, status: 'free', amount: 0, evidence: `카드 ${rows.length}개 모두 무료배송 표시` });
+        continue;
+      }
+      if (rows.every(row => PER_ITEM_TEXT.test(row.text))) {
+        rows.forEach(row => groups.push(fromRow(row, [row.inside])));
+        continue;
+      }
+      const amounts = [...new Set(parsed.map(item => item.amount))];
+      const bundle = Boolean(anchor) && (rows.some(row => BUNDLE_TEXT.test(row.text)) || BUNDLE_TEXT.test(ownText(anchor.node, entries)));
+      if (bundle && parsed.every(item => item.status === 'paid') && amounts.length === 1) {
+        groups.push({ coverage: ids, status: 'paid', amount: amounts[0], evidence: `묶음배송: 카드 ${rows.length}개 ${won(amounts[0])} → 1회` });
+        continue;
+      }
+      const shown = parsed.map(item => item.status === 'paid' ? won(item.amount) : item.status === 'free' ? '무료' : '미확인').join(', ');
+      const reason = !anchor ? '판매자 구분 불가' : bundle ? '묶음배송 금액 불일치' : '묶음·개별 배송 여부 불명';
+      groups.push({ coverage: ids, status: 'unknown', amount: 0, evidence: `${reason} — 카드별 ${shown}`.slice(0, 80) });
+    }
+    return groups;
+  }
   // 3) 판매자 그룹별 배송비 결정
   //   - 같은 coverage 행은 하나로 합침(판매자 영역 행 + 전체 요약 행 중복 제거)
   //   - 다른 행의 coverage 를 완전히 포함하는 행은 전체 결제 요약으로 보고 제외
-  //   - outside 행으로 연결되지 않은 상품만 카드 하단(inside) 행을 사용 → 묶음배송 중복 계산 방지
+  //   - outside 행으로 연결되지 않은 상품만 카드 하단(inside) 행을 사용 → cardGroups 로 판매자 단위 판정
   //   - 어느 행으로도 연결되지 않은 선택 상품은 unknown(확인 필요)으로 보고
   function shippingGroups(entries) {
     const byId = new Map(entries.map(entry => [entry.id, entry]));
@@ -171,20 +243,13 @@
     const outsideRows = [...outside.values()];
     const kept = outsideRows.filter(entry => !outsideRows.some(other => other !== entry && isSubset(other.coverage, entry.coverage)));
     const covered = new Set(kept.flatMap(entry => entry.coverage));
-    const inside = new Map();
+    const cards = new Map();
     for (const entry of described.filter(item => item.inside !== null && !covered.has(item.inside))) {
-      const key = String(entry.inside);
-      inside.set(key, inside.has(key) ? betterRow(inside.get(key), entry) : { ...entry, coverage: [entry.inside], key });
-      covered.add(entry.inside);
+      cards.set(entry.inside, cards.has(entry.inside) ? betterRow(cards.get(entry.inside), entry) : entry);
     }
-    const groups = [...kept, ...inside.values()].map((entry, index) => ({
-      sellerKey: `gm-group-${index + 1}`,
-      coverage: entry.coverage,
-      status: entry.parsed.status,
-      amount: entry.parsed.amount,
-      evidence: entry.parsed.evidence,
-      selected: anySelected(entry.coverage)
-    }));
+    cards.forEach((_row, id) => covered.add(id));
+    const groups = [...kept.map(entry => fromRow(entry, entry.coverage)), ...cardGroups([...cards.values()], entries, byId)]
+      .map((group, index) => ({ ...group, sellerKey: `gm-group-${index + 1}`, selected: anySelected(group.coverage) }));
     const uncovered = entries.filter(entry => !covered.has(entry.id)).map(entry => entry.id);
     if (uncovered.length) {
       groups.push({

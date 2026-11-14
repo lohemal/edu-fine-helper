@@ -141,3 +141,28 @@ test('판매자 영역 배송비가 판매자별로 같은 금액이어도 각�
   ], aside: '6,000원' }));
   assert.deepEqual(selectedShipping(result).map(item => item.totalPrice), [3000, 3000]);
 });
+test('R04: 장바구니 전체를 감싸는 seller 클래스 요소는 판매자 구분 근거로 보지 않는다', () => {
+  const html = cart({ sellers: [{ wrap: false, items: [
+    { code: 1, name: '풀', price: 7000, card: '배송비 3,000원' },
+    { code: 2, name: '가위', price: 9000, card: '배송비 3,000원' }
+  ] }] }).replace('<div class="box__cart">', '<div class="box__cart box__seller-list">');
+  const shipping = selectedShipping(extract(html));
+  assert.deepEqual(shipping.map(item => [item.shipping.status, item.totalPrice]), [['unknown', 0]]);
+  assert.match(shipping[0].shipping.evidence, /판매자 구분 불가/);
+});
+test('R04: 묶음배송 표시가 있어도 카드별 금액이 다르면 합치지 않고 확인 필요로 남긴다', () => {
+  const result = extract(cart({ sellers: [{ label: '묶음배송', attrs: 'data-seller="A"', items: [
+    { code: 1, name: '풀', price: 7000, card: '배송비 3,000원' },
+    { code: 2, name: '가위', price: 9000, card: '배송비 2,500원' }
+  ] }] }));
+  const shipping = selectedShipping(result);
+  assert.deepEqual(shipping.map(item => [item.shipping.status, item.totalPrice]), [['unknown', 0]]);
+  assert.match(shipping[0].shipping.evidence, /3,000원, 2,500원/);
+});
+test('R04: 묶음배송 그룹의 카드 중 일부만 선택 해제되어도 배송비 1건은 선택 상태를 유지한다', () => {
+  const result = extract(cart({ sellers: [{ label: '묶음배송', attrs: 'data-seller="A"', items: [
+    { code: 1, name: '풀', price: 7000, card: '배송비 3,000원', checked: false },
+    { code: 2, name: '가위', price: 9000, card: '배송비 3,000원' }
+  ] }] }));
+  assert.deepEqual(selectedShipping(result).map(item => item.totalPrice), [3000]);
+});
