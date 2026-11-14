@@ -11,6 +11,7 @@
   const QTY = ['input.text__count', 'input[class*="count"]', 'input[name*="quantity"]', 'input[class*="quantity"]', 'input[class*="qty"]', 'select[name*="quantity"]', '[class*="quantity"] input', '[class*="count"] input', '[class*="quantity"]'];
   const TOTAL = ['.box__price-total .text__value', '.box__price-seller .text__value', '.item_price .price', '.item-price', '.price_end', '[class*="total-price"]', '[class*="price"] .text__value', '[class*="price"] strong', '[class*="price"]'];
   const QTY_CONTROLS = 'input.text__count,input[class*="count"],input[name*="quantity"],input[class*="quantity"],input[class*="qty"],select[name*="quantity"],[class*="quantity"] input,[class*="count"] input';
+  const UNVERIFIED_KEY = 'gm-unverified';
 
   function inferredRoot(anchor) {
     let node = anchor;
@@ -78,8 +79,10 @@
   }
   function extract(root, index, row = root, control = null, optionIndex = 0) {
     const name = itemName(root);
+    // 수량은 입력란 값 → 명확한 수량 표시 순으로만 읽는다.
+    // 상품명·가격의 숫자로 추정하지 않으며 확인되지 않으면 unknown 으로 남긴다.
     const qtyRaw = control?.value || control?.getAttribute?.('data-value') || B.text(row, QTY);
-    const quantity = B.quantity(qtyRaw || root.textContent);
+    const quantity = B.quantity(qtyRaw);
     const priceRaw = B.text(row, TOTAL);
     let totalPrice = B.money(priceRaw);
     if (!totalPrice) {
@@ -87,17 +90,20 @@
         .map(match => Number(match[1].replace(/,/g, ''))).filter(value => value > 0);
       totalPrice = prices.at(-1) || 0;
     }
-    return {
+    const item = {
       id: `gm-${Date.now()}-${index}-${optionIndex}`,
       selected: checked(root),
       name,
       option: 'EA',
-      quantity,
+      quantity: quantity || 0,
       totalPrice,
       unitPrice: quantity ? Math.round(totalPrice / quantity) : 0,
       source: 'G마켓',
-      url: root.querySelector(NAME.join(','))?.href || location.href
+      url: root.querySelector(NAME.join(','))?.href || location.href,
+      rootIndex: index
     };
+    if (!quantity) item.quantityStatus = 'unknown';
+    return item;
   }
   function extractRoot(root, index) {
     const controls = quantityControls(root);
@@ -107,63 +113,98 @@
       return extract(root, index, row, control, optionIndex);
     });
   }
-  function shippingItems() {
+
+  // ---- 배송비 ---------------------------------------------------------------
+  // 1) "배송비"/"무료배송"/"묶음배송" 라벨 텍스트 노드에서 출발해 금액 또는 "무료"가
+  //    처음 나타나는 가장 가까운 조상 요소를 배송비 행으로 본다.
+  const SHIPPING_LABEL = /^(?:묶음\s*)?배송비(?:$|\s|[|:：(])|^무료\s*배송|^조건부\s*무료|^묶음\s*배송/i;
+  function shippingRows() {
     const rows = new Set();
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let textNode;
     while ((textNode = walker.nextNode())) {
       const label = String(textNode.nodeValue || '').replace(/\s+/g, ' ').trim();
-      if (!/^배송비(?:$|\s|[|:：])/i.test(label)) continue;
+      if (!SHIPPING_LABEL.test(label)) continue;
       let node = textNode.parentElement;
-      for (let depth = 0; node && depth < 7; depth++, node = node.parentElement) {
+      for (let depth = 0; node && node !== document.body && depth < 7; depth++, node = node.parentElement) {
+        if (!B.visible(node)) break;
         const text = node.innerText || node.textContent || '';
-        if (B.visible(node) && /\d[\d,]*\s*원/.test(text)) {
-          rows.add(node);
-          break;
-        }
+        if (/\d[\d,]*\s*원/.test(text) || /무료/.test(text)) { rows.add(node); break; }
       }
     }
-    const candidates = [...rows].map((row, index) => {
-      const rowText = String(row.innerText || row.textContent);
-      // 배송 조건 금액은 청구 배송비가 아니다.
-      // 예: "50,000원 이상 구매 시 무료 무료배송" -> 0원
-      //     "300,000원 이상 구매 시 무료 3,000원" -> 3,000원
-      const withoutFreeThreshold = rowText.replace(
-        /[\d,]+\s*원\s*이상\s*(?:구매|결제)?\s*시\s*무료(?:배송)?/gi,
-        ' '
-      );
-      const prices = [...withoutFreeThreshold.matchAll(/([\d,]+)\s*원/g)]
-        .map(match => Number(match[1].replace(/,/g, ''))).filter(value => value >= 0);
-      const totalPrice = prices.at(-1) || 0;
-      let selected = true;
-      let group = row.parentElement;
-      for (let depth = 0; group && depth < 8; depth++, group = group.parentElement) {
-        const productLinks = group.querySelectorAll?.(PRODUCT_LINKS).length || 0;
-        const checkboxes = [...group.querySelectorAll?.('input[type="checkbox"]') || []].filter(B.visible);
-        if (productLinks > 0 && checkboxes.length > 0) {
-          selected = checkboxes.some(checkbox => checkbox.checked);
-          break;
-        }
-      }
-      return { detailed: /(이상\s*(?:구매|결제)?\s*시\s*무료|조건부\s*무료|무료배송\s*조건)/.test(rowText), item: {
-        id: `gm-shipping-${Date.now()}-${index}`,
-        selected,
-        name: '배송비',
-        option: '',
-        quantity: 1,
-        totalPrice,
-        unitPrice: totalPrice,
-        source: 'G마켓',
-        url: location.href
-      }};
-    });
-    // 장바구니에는 실제 판매자별 배송비 외에도 상품 카드 하단 요약과
-    // 오른쪽 전체 결제 요약이 반복 표시된다. 상세 배송 조건 행이 있으면
-    // 그 행만 사용하여 요약 금액과 전체 배송비가 중복 품목이 되지 않게 한다.
-    const preferred = candidates.some(candidate => candidate.detailed)
-      ? candidates.filter(candidate => candidate.detailed)
-      : candidates;
-    return preferred.map(candidate => candidate.item).filter(item => item.totalPrice > 0);
+    return [...rows];
+  }
+  // 2) 각 행이 어느 상품(들)을 담당하는지: 행을 포함하는 가장 가까운 "상품 영역을 포함하는" 조상의
+  //    하위 상품 집합(coverage). 상품 카드 안의 행(inside)과 판매자/전체 영역의 행(outside)을 구분한다.
+  function describeRow(row, roots) {
+    const insideIndex = roots.findIndex(entry => entry.root.contains(row));
+    let group = row;
+    let depth = 0;
+    while (group && !roots.some(entry => group.contains(entry.root))) { group = group.parentElement; depth++; }
+    const coverage = group ? roots.filter(entry => group.contains(entry.root)).map(entry => entry.index) : [];
+    let groupDepth = 0;
+    for (let node = group; node; node = node.parentElement) groupDepth++;
+    const parsed = B.parseShipping(row.innerText || row.textContent);
+    return { row, inside: insideIndex >= 0 ? insideIndex : null, coverage, key: coverage.join(','), groupDepth, parsed };
+  }
+  const isSubset = (a, b) => a.length < b.length && a.every(value => b.includes(value));
+  function betterRow(a, b) {
+    // 같은 상품 집합을 담당하는 행이 여러 개면: 판정이 확실한 행 > 더 안쪽(판매자 영역) 행
+    const score = entry => (entry.parsed.status !== 'unknown' ? 1000 : 0) + entry.groupDepth;
+    return score(b) > score(a) ? b : a;
+  }
+  // 3) 판매자 그룹별 배송비 결정
+  //   - 같은 coverage 행은 하나로 합침(판매자 영역 행 + 전체 요약 행 중복 제거)
+  //   - 다른 행의 coverage 를 완전히 포함하는 행은 전체 결제 요약으로 보고 제외
+  //   - outside 행으로 연결되지 않은 상품만 카드 하단(inside) 행을 사용 → 묶음배송 중복 계산 방지
+  //   - 어느 행으로도 연결되지 않은 선택 상품은 unknown(확인 필요)으로 보고
+  function shippingGroups(roots) {
+    const described = shippingRows().map(row => describeRow(row, roots)).filter(entry => entry.coverage.length);
+    const outside = new Map();
+    for (const entry of described.filter(item => item.inside === null)) {
+      outside.set(entry.key, outside.has(entry.key) ? betterRow(outside.get(entry.key), entry) : entry);
+    }
+    const outsideRows = [...outside.values()];
+    const kept = outsideRows.filter(entry => !outsideRows.some(other => other !== entry && isSubset(other.coverage, entry.coverage)));
+    const covered = new Set(kept.flatMap(entry => entry.coverage));
+    const inside = new Map();
+    for (const entry of described.filter(item => item.inside !== null && !covered.has(item.inside))) {
+      const key = String(entry.inside);
+      inside.set(key, inside.has(key) ? betterRow(inside.get(key), entry) : { ...entry, coverage: [entry.inside], key });
+      covered.add(entry.inside);
+    }
+    const groups = [...kept, ...inside.values()].map((entry, index) => ({
+      sellerKey: `gm-group-${index + 1}`,
+      coverage: entry.coverage,
+      status: entry.parsed.status,
+      amount: entry.parsed.amount,
+      evidence: entry.parsed.evidence,
+      selected: entry.coverage.some(rootIndex => roots[rootIndex].selected)
+    }));
+    const uncovered = roots.filter(entry => !covered.has(entry.index)).map(entry => entry.index);
+    if (uncovered.length) {
+      groups.push({
+        sellerKey: UNVERIFIED_KEY, coverage: uncovered, status: 'unknown', amount: 0,
+        evidence: '배송비 표시를 찾지 못함', selected: uncovered.some(rootIndex => roots[rootIndex].selected)
+      });
+    }
+    return groups;
+  }
+  function shippingItem(group, index) {
+    const amount = group.status === 'paid' ? group.amount : 0;
+    return {
+      id: `gm-shipping-${Date.now()}-${index}`,
+      selected: group.selected,
+      name: '배송비',
+      option: '',
+      quantity: 1,
+      totalPrice: amount,
+      unitPrice: amount,
+      source: 'G마켓',
+      url: location.href,
+      sellerKey: group.sellerKey,
+      shipping: { status: group.status, sellerKey: group.sellerKey, evidence: group.evidence }
+    };
   }
   function isRealProduct(item) {
     const compact = String(item.name || '').replace(/\s+/g, '');
@@ -179,14 +220,24 @@
       const roots = uniqueRoots();
       const candidates = roots.flatMap(extractRoot);
       const productItems = candidates.filter(isRealProduct);
-      const deliveryItems = shippingItems();
+      const realRoots = [...new Set(productItems.map(item => item.rootIndex))]
+        .map(index => ({ root: roots[index], index, selected: checked(roots[index]) }));
+      const groups = shippingGroups(realRoots);
+      const sellerKeyByRoot = new Map(groups.flatMap(group => group.coverage.map(rootIndex => [rootIndex, group.sellerKey])));
+      productItems.forEach(item => {
+        item.sellerKey = sellerKeyByRoot.get(item.rootIndex) || UNVERIFIED_KEY;
+        delete item.rootIndex;
+      });
+      // 무료배송은 품목으로 만들지 않고, 유료(paid)·확인 필요(unknown)만 품목으로 만든다.
+      const deliveryItems = groups.filter(group => group.status !== 'free').map(shippingItem);
       const items = [...productItems, ...deliveryItems];
       return {
         mall: 'G마켓', pageUrl: location.href, extractedAt: new Date().toISOString(), items,
         detectedRoots: roots.length, detectedLinks: document.querySelectorAll(PRODUCT_LINKS).length,
         namedItems: candidates.filter(item => item.name).length,
         pricedItems: candidates.filter(item => item.totalPrice > 0).length,
-        shippingItems: deliveryItems.length
+        shippingItems: deliveryItems.length,
+        shippingGroups: groups.map(({ sellerKey, status, amount, selected, coverage }) => ({ sellerKey, status, amount, selected, products: coverage.length }))
       };
     }
   };
