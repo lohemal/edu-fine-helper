@@ -1,0 +1,12 @@
+{
+  "name": "edu-fine-helper",
+  "version": "1.1.1",
+  "private": true,
+  "description": "에듀파인 품의 도우미 — 개발용 테스트 설정 (확장 프로그램 실행에는 사용되지 않음)",
+  "scripts": {
+    "test": "node --test \"tests/unit/**/*.test.js\""
+  },
+  "devDependencies": {
+    "jsdom": "^25.0.1"
+  }
+}

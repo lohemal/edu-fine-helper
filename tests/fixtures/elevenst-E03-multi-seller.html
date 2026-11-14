@@ -1,0 +1,35 @@
+<!doctype html><html lang="ko"><body>
+<!-- CASE-E03: 다중 판매자 — s1 유료 3,000 / s2 무료 / s3 선택 해제(2,500) / 전체 합계 요소 -->
+<div class="seller_box">
+  <ul>
+    <li class="prd_item"><input type="checkbox" checked>
+      <div class="prd_name"><a href="https://www.11st.co.kr/products/7201" name="색종이 100매" data-log-body='{"basket_sequence":"31"}'>색종이 100매</a></div>
+      <input class="input_count_modify" name="qty_31" value="1" data-log-body='{"basket_sequence":"31","order_quantity":"1"}'>
+      <div id="price_box_s1_sale_price"><i class="number">3,000</i>원</div>
+    </li>
+    <li class="prd_item"><input type="checkbox" checked>
+      <div class="prd_name"><a href="https://www.11st.co.kr/products/7202" name="크레파스 24색" data-log-body='{"basket_sequence":"32"}'>크레파스 24색</a></div>
+      <input class="input_count_modify" name="qty_32" value="2" data-log-body='{"basket_sequence":"32","order_quantity":"2"}'>
+      <div id="price_box_s1_sale_price"><i class="number">10,000</i>원</div>
+    </li>
+  </ul>
+  <div class="delivery"><span id="delivery_fee_sum_s1">3,000원</span></div>
+</div>
+<div class="seller_box">
+  <ul><li class="prd_item"><input type="checkbox" checked>
+    <div class="prd_name"><a href="https://www.11st.co.kr/products/7301" name="물티슈 10팩" data-log-body='{"basket_sequence":"41"}'>물티슈 10팩</a></div>
+    <input class="input_count_modify" name="qty_41" value="1" data-log-body='{"basket_sequence":"41","order_quantity":"1"}'>
+    <div id="price_box_s2_sale_price"><i class="number">9,900</i>원</div>
+  </li></ul>
+  <div class="delivery"><span id="delivery_fee_sum_s2">무료</span></div>
+</div>
+<div class="seller_box">
+  <ul><li class="prd_item"><input type="checkbox">
+    <div class="prd_name"><a href="https://www.11st.co.kr/products/7401" name="연필 12자루" data-log-body='{"basket_sequence":"51"}'>연필 12자루</a></div>
+    <input class="input_count_modify" name="qty_51" value="1" data-log-body='{"basket_sequence":"51","order_quantity":"1"}'>
+    <div id="price_box_s3_sale_price"><i class="number">2,000</i>원</div>
+  </li></ul>
+  <div class="delivery"><span id="delivery_fee_sum_s3">2,500원</span></div>
+</div>
+<div class="total_summary"><span id="delivery_fee_sum_total">5,500원</span></div>
+</body></html>
