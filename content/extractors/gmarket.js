@@ -100,7 +100,7 @@
       unitPrice: quantity ? Math.round(totalPrice / quantity) : 0,
       source: 'G마켓',
       url: root.querySelector(NAME.join(','))?.href || location.href,
-      rootIndex: index
+      rootId: index
     };
     if (!quantity) item.quantityStatus = 'unknown';
     return item;
@@ -136,16 +136,17 @@
   }
   // 2) 각 행이 어느 상품(들)을 담당하는지: 행을 포함하는 가장 가까운 "상품 영역을 포함하는" 조상의
   //    하위 상품 집합(coverage). 상품 카드 안의 행(inside)과 판매자/전체 영역의 행(outside)을 구분한다.
-  function describeRow(row, roots) {
-    const insideIndex = roots.findIndex(entry => entry.root.contains(row));
+  //    상품은 배열 위치가 아니라 안정 식별자(entry.id = uniqueRoots() 기준 원본 인덱스)로만 가리킨다.
+  //    가격 0원·프로모션 행이 제외되면 entries 의 배열 위치와 id 가 달라지므로 둘을 섞으면 안 된다.
+  function describeRow(row, entries) {
+    const insideEntry = entries.find(entry => entry.root.contains(row));
     let group = row;
-    let depth = 0;
-    while (group && !roots.some(entry => group.contains(entry.root))) { group = group.parentElement; depth++; }
-    const coverage = group ? roots.filter(entry => group.contains(entry.root)).map(entry => entry.index) : [];
+    while (group && !entries.some(entry => group.contains(entry.root))) group = group.parentElement;
+    const coverage = group ? entries.filter(entry => group.contains(entry.root)).map(entry => entry.id) : [];
     let groupDepth = 0;
     for (let node = group; node; node = node.parentElement) groupDepth++;
     const parsed = B.parseShipping(row.innerText || row.textContent);
-    return { row, inside: insideIndex >= 0 ? insideIndex : null, coverage, key: coverage.join(','), groupDepth, parsed };
+    return { row, inside: insideEntry ? insideEntry.id : null, coverage, key: coverage.join(','), groupDepth, parsed };
   }
   const isSubset = (a, b) => a.length < b.length && a.every(value => b.includes(value));
   function betterRow(a, b) {
@@ -158,8 +159,10 @@
   //   - 다른 행의 coverage 를 완전히 포함하는 행은 전체 결제 요약으로 보고 제외
   //   - outside 행으로 연결되지 않은 상품만 카드 하단(inside) 행을 사용 → 묶음배송 중복 계산 방지
   //   - 어느 행으로도 연결되지 않은 선택 상품은 unknown(확인 필요)으로 보고
-  function shippingGroups(roots) {
-    const described = shippingRows().map(row => describeRow(row, roots)).filter(entry => entry.coverage.length);
+  function shippingGroups(entries) {
+    const byId = new Map(entries.map(entry => [entry.id, entry]));
+    const anySelected = ids => ids.some(id => byId.get(id).selected);
+    const described = shippingRows().map(row => describeRow(row, entries)).filter(entry => entry.coverage.length);
     const outside = new Map();
     for (const entry of described.filter(item => item.inside === null)) {
       outside.set(entry.key, outside.has(entry.key) ? betterRow(outside.get(entry.key), entry) : entry);
@@ -179,13 +182,13 @@
       status: entry.parsed.status,
       amount: entry.parsed.amount,
       evidence: entry.parsed.evidence,
-      selected: entry.coverage.some(rootIndex => roots[rootIndex].selected)
+      selected: anySelected(entry.coverage)
     }));
-    const uncovered = roots.filter(entry => !covered.has(entry.index)).map(entry => entry.index);
+    const uncovered = entries.filter(entry => !covered.has(entry.id)).map(entry => entry.id);
     if (uncovered.length) {
       groups.push({
         sellerKey: UNVERIFIED_KEY, coverage: uncovered, status: 'unknown', amount: 0,
-        evidence: '배송비 표시를 찾지 못함', selected: uncovered.some(rootIndex => roots[rootIndex].selected)
+        evidence: '배송비 표시를 찾지 못함', selected: anySelected(uncovered)
       });
     }
     return groups;
@@ -220,13 +223,14 @@
       const roots = uniqueRoots();
       const candidates = roots.flatMap(extractRoot);
       const productItems = candidates.filter(isRealProduct);
-      const realRoots = [...new Set(productItems.map(item => item.rootIndex))]
-        .map(index => ({ root: roots[index], index, selected: checked(roots[index]) }));
-      const groups = shippingGroups(realRoots);
-      const sellerKeyByRoot = new Map(groups.flatMap(group => group.coverage.map(rootIndex => [rootIndex, group.sellerKey])));
+      // 실제 상품이 남은 장바구니 영역만 배송비 판정에 사용한다. id 는 원본 인덱스(안정 식별자).
+      const entries = [...new Set(productItems.map(item => item.rootId))]
+        .map(id => ({ id, root: roots[id], selected: checked(roots[id]) }));
+      const groups = shippingGroups(entries);
+      const sellerKeyById = new Map(groups.flatMap(group => group.coverage.map(id => [id, group.sellerKey])));
       productItems.forEach(item => {
-        item.sellerKey = sellerKeyByRoot.get(item.rootIndex) || UNVERIFIED_KEY;
-        delete item.rootIndex;
+        item.sellerKey = sellerKeyById.get(item.rootId) || UNVERIFIED_KEY;
+        delete item.rootId;
       });
       // 무료배송은 품목으로 만들지 않고, 유료(paid)·확인 필요(unknown)만 품목으로 만든다.
       const deliveryItems = groups.filter(group => group.status !== 'free').map(shippingItem);
