@@ -47,7 +47,8 @@ function createStorage(initial = {}) {
           changes[key] = { oldValue: clone(storage.data[key]), newValue: clone(newValue) };
           storage.data[key] = clone(newValue);
         }
-        storage.writes.push(clone(value));
+        // 쓰기 기록은 참조로 남긴다(쓰는 쪽은 쓰기 후 그 객체를 고치지 않음). 대량 처리 테스트의 메모리·시간 절약.
+        storage.writes.push(value);
         storage.afterSet?.(value);
         for (const listener of [...storage.listeners]) listener(clone(changes), 'local');
       } finally {
