@@ -51,9 +51,14 @@ function showSyncNotice(message) {
 // 오래된 충돌부터 하나씩 보여 주고, 해결하면 저장소를 다시 조회해 남은 충돌로 넘어간다.
 let conflictList = [];
 let conflictMessage = '';
-const describeItem = item => item
-  ? `${item.name || '(품명 없음)'} · 수량 ${item.quantityStatus === 'unknown' ? '확인 필요' : item.quantity} · 총금액 ${HelperUtils.won(item.totalPrice)}${item.shipping ? ` · 배송비 ${({ paid: '유료', free: '무료배송', unknown: '미확인' })[item.shipping.status] || ''}` : ''}`
-  : '삭제됨';
+// P2-1: 규격·쇼핑몰 옵션도 표시해, 규격만 다른 충돌에서 두 값이 같아 보이지 않게 한다.
+const describeItem = raw => {
+  if (!raw) return '삭제됨';
+  const item = HelperUtils.normalizeItem(raw);
+  const option = item.optionText ? ` (쇼핑몰 옵션: ${item.optionText})` : '';
+  const spec = HelperUtils.isShipping(item) ? '' : ` · 규격 ${item.option || '(비어 있음)'}`;
+  return `${item.name || '(품명 없음)'}${option}${spec} · 수량 ${item.quantityStatus === 'unknown' ? '확인 필요' : item.quantity} · 총금액 ${HelperUtils.won(item.totalPrice)}${item.shipping ? ` · 배송비 ${({ paid: '유료', free: '무료배송', unknown: '미확인' })[item.shipping.status] || ''}` : ''}`;
+};
 const sourceLabel = record => record.source === 'popup' ? '팝업 가져오기' : '편집기';
 function showConflicts(list) {
   const previous = conflictList.length;
@@ -239,8 +244,10 @@ function render() {
     const quantityUnknown = item.quantityStatus === 'unknown';
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${index + 1}</td>
-      <td><input data-field="name" value="${escapeHtml(item.name)}" aria-label="${index + 1}행 품명"><div class="badges"></div></td>
-      <td><input data-field="option" value="${escapeHtml(item.option)}" aria-label="${index + 1}행 옵션"></td>
+      <td><input data-field="name" value="${escapeHtml(item.name)}" aria-label="${index + 1}행 품명">${item.optionText ? `<div class="hint option-hint" title="쇼핑몰 장바구니에 표시된 옵션입니다. Excel 규격 열에 자동으로 넣지 않습니다.">쇼핑몰 옵션: ${escapeHtml(item.optionText)}</div>` : ''}<div class="badges"></div></td>
+      <td>${shipping
+        ? `<input data-field="option" value="" readonly tabindex="-1" placeholder="-" aria-label="${index + 1}행 규격(배송비는 규격 없음)">`
+        : `<input data-field="option" value="${escapeHtml(item.option)}" placeholder="비어 있음" title="입력한 규격이 Excel 규격 열에 그대로 들어갑니다" aria-label="${index + 1}행 규격">`}</td>
       <td><input class="num" data-field="quantity" type="number" min="1" value="${quantityUnknown ? '' : item.quantity}" placeholder="${quantityUnknown ? '확인 필요' : ''}" aria-label="${index + 1}행 수량"></td>
       <td><input class="num" value="${item.unitPrice.toLocaleString()}" readonly tabindex="-1"></td>
       <td><input class="num" data-field="totalPrice" type="number" min="0" value="${shippingUnknown ? '' : item.totalPrice}" placeholder="${shippingUnknown ? '금액 입력' : ''}" aria-label="${index + 1}행 총금액"></td>
@@ -278,7 +285,11 @@ function render() {
   updateSummary();
 }
 function showDetail(item) {
-  const pairs = [['품명', item.name], ['옵션', item.option || '-'], ['수량', item.quantityStatus === 'unknown' ? '확인 필요' : item.quantity], ['단가', HelperUtils.won(item.unitPrice)], ['총금액', HelperUtils.won(item.totalPrice)], ['출처', item.source], ['상품 주소', item.url || '-']];
+  // P2-1: 규격(Excel 규격 열)과 쇼핑몰 옵션 원문을 구분해 표시한다.
+  const pairs = [['품명', item.name],
+    ...(HelperUtils.isShipping(item) ? [] : [['규격', item.option || '(비어 있음)']]),
+    ...(item.optionText ? [['쇼핑몰 옵션', item.optionText]] : []),
+['수량', item.quantityStatus === 'unknown' ? '확인 필요' : item.quantity], ['단가', HelperUtils.won(item.unitPrice)], ['총금액', HelperUtils.won(item.totalPrice)], ['출처', item.source], ['상품 주소', item.url || '-']];
   if (HelperUtils.isShipping(item)) {
     const status = { paid: '유료배송 (금액 확인)', free: '무료배송 (Excel 미포함)', unknown: '확인 필요 (Excel 미포함)' }[item.shipping.status] || item.shipping.status;
     pairs.push(['배송비 상태', `${status}${item.shipping.confirmedByUser ? ' · 사용자 확인' : ''}`]);
