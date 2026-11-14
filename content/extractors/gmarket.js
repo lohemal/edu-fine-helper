@@ -159,42 +159,61 @@
     const score = entry => (entry.parsed.status !== 'unknown' ? 1000 : 0) + entry.groupDepth;
     return score(b) > score(a) ? b : a;
   }
-  // P1-R08: 같은 상품 집합을 담당하는 행들에서 배송 정책 문구와 실제 청구액 표시를 분리해 판정한다.
-  //  - 정책 문구가 없으면 기존처럼 가장 확실한 행을 사용한다(일반 유료·무료배송 유지).
-  //  - 정책 문구만 있으면 unknown(정책 근거 유지).
-  //  - 정책 문구와 별도 표시가 함께 있으면, 별도 표시가 정책과 독립된 청구액이라는 근거가 있을 때만 사용한다.
-  //      · 합계·청구액 요소: 클래스/id 에 sum·total·charge, 또는 "배송비 합계"·"결제 배송비"·"청구 배송비" 문구
-  //      · 정책은 유료인데 현재 표시가 무료(조건 충족 상태로만 설명 가능)
-  //    그 외(정책 금액과 같은 일반 표시 — 기본 배송비 안내인지 청구액인지 불명)는 unknown 이다.
-  const CHARGED_MARK = /sum|total|charge/i;
-  const CHARGED_TEXT = /배송비\s*합계|결제\s*배송비|청구\s*배송비/;
-  function isChargedElement(row) {
-    const marks = [row, ...row.querySelectorAll('*')]
-      .map(element => `${typeof element.className === 'string' ? element.className : ''} ${element.id || ''}`).join(' ');
-    return CHARGED_MARK.test(marks) || CHARGED_TEXT.test(row.textContent || '');
-  }
-  function resolveRows(rows) {
-    const pick = list => list.reduce((a, b) => betterRow(a, b));
-    const policies = rows.filter(row => row.parsed.policy);
-    if (!policies.length) return pick(rows);
-    const known = rows.filter(row => !row.parsed.policy && row.parsed.status !== 'unknown');
-    const policy = pick(policies);
-    if (!known.length) return policy;
-    const charged = pick(known);
-    const policyFee = policies.some(row => (row.parsed.candidates || []).some(value => value > 0));
-    if (isChargedElement(charged.row) || (charged.parsed.status === 'free' && policyFee)) {
-      return { ...charged, parsed: { ...charged.parsed, evidence: `청구 배송비 표시(정책 문구 별도): ${charged.parsed.evidence}`.slice(0, 80) } };
+  // P1-R08 / P1-R3: 같은 상품 집합을 담당하는 행들에서 배송 정책 문구와 실제 청구액 표시를 분리해 판정한다.
+  //  청구액 근거(chargedEvidence)는 다음 두 가지가 함께 확인될 때만 인정한다.
+  //   1) 화면에 보이는 문구가 합계·청구액을 뜻한다: "배송비 합계", "결제(예정) 배송비", "청구 배송비", "최종 배송비"
+  //   2) 같은 영역(상품 링크를 포함하지 않는 범위)에 표시된 선택 상품 수("선택상품 N개", "N개 상품 선택")가
+  //      이 배송비가 담당하는 상품 중 실제로 체크된 수와 같다 → 현재 선택 범위 기준으로 계산된 값
+  //  CSS 클래스명·id(sum/total/charge 등)는 근거로 쓰지 않는다(policy-total 같은 정책 요소 오판 방지).
+  //  선택 수가 다르거나 aria-busy="true"(갱신 중)이면 갱신 전 값일 수 있으므로 unknown.
+  //  - 정책 문구가 없으면 기존처럼 가장 확실한 행(조건 없는 "배송비 3,000원" 등)을 사용한다.
+  //  - 정책 문구가 있으면 청구액 근거가 확인된 행만 사용하고, 없으면 unknown 이다.
+  const CHARGED_LABEL = /배송비\s*합계|합계\s*배송비|결제\s*(?:예정\s*)?배송비|청구\s*배송비|최종\s*배송비/;
+  const SCOPE_COUNT = /선택\s*(?:한\s*)?상품\s*(\d+)\s*개|(\d+)\s*개\s*상품\s*선택|선택\s*(\d+)\s*개/;
+  function chargedEvidence(row, coverage, byId) {
+    if (!CHARGED_LABEL.test(row.textContent || '')) return null;
+    for (let node = row; node && node !== document.body; node = node.parentElement) {
+      if (node.getAttribute?.('aria-busy') === 'true') return { stale: true, reason: '합계 갱신 중 표시' };
     }
-    return { ...charged, parsed: { status: 'unknown', amount: 0, policy: true, evidence: `정책 문구와 일반 표시만 있어 청구액 미확인: ${charged.parsed.evidence}`.slice(0, 80) } };
+    const selected = coverage.filter(id => byId.get(id)?.selected).length;
+    for (let node = row; node && node !== document.body; node = node.parentElement) {
+      if (node.matches?.(PRODUCT_LINKS) || node.querySelector?.(PRODUCT_LINKS)) break;
+      const match = String(node.innerText || node.textContent || '').match(SCOPE_COUNT);
+      if (match) {
+        const scope = Number(match[1] || match[2] || match[3]);
+        return scope === selected
+          ? { scope }
+          : { stale: true, reason: `합계의 선택 상품 수(${scope}개)가 실제 체크 수(${selected}개)와 다름 — 갱신 전 값일 수 있음` };
+      }
+    }
+    return null;
   }
-  function resolveByKey(rows, keyOf) {
+  function resolveRows(rows, coverage, byId) {
+    const pick = list => list.reduce((a, b) => betterRow(a, b));
+    const marked = rows.map(row => {
+      if (row.parsed.policy || row.parsed.status === 'unknown') return row;
+      const evidence = chargedEvidence(row.row, coverage, byId);
+      if (!evidence) return row;
+      if (evidence.stale) return { ...row, parsed: { status: 'unknown', amount: 0, evidence: evidence.reason.slice(0, 80) } };
+      return { ...row, scopeVerified: true, parsed: { ...row.parsed, evidence: `청구 배송비 표시(선택 상품 ${evidence.scope}개 합계): ${row.parsed.evidence}`.slice(0, 80) } };
+    });
+    const verified = marked.filter(row => row.scopeVerified);
+    if (verified.length) return pick(verified);
+    const policies = marked.filter(row => row.parsed.policy);
+    if (!policies.length) return pick(marked);
+    const known = marked.filter(row => !row.parsed.policy && row.parsed.status !== 'unknown');
+    if (!known.length) return pick(policies);
+    const plain = pick(known);
+    return { ...plain, parsed: { status: 'unknown', amount: 0, policy: true, evidence: `정책 문구와 일반 표시만 있어 청구액 미확인: ${plain.parsed.evidence}`.slice(0, 80) } };
+  }
+  function resolveByKey(rows, keyOf, coverageOf, byId) {
     const lists = new Map();
     for (const row of rows) {
       const key = keyOf(row);
       if (!lists.has(key)) lists.set(key, []);
       lists.get(key).push(row);
     }
-    return [...lists.values()].map(list => ({ ...resolveRows(list), texts: list.map(row => row.text).join(' ') }));
+    return [...lists.values()].map(list => ({ ...resolveRows(list, coverageOf(list[0]), byId), texts: list.map(row => row.text).join(' ') }));
   }
   // 카드 하단 배송비(P1-R04)
   //  상품 카드마다 배송비가 표시될 때, 그 금액이 상품별인지 판매자(묶음) 단위인지를 판단할 근거를 찾는다.
@@ -231,7 +250,7 @@
     }
     return out;
   }
-  const fromRow = (row, coverage) => ({ coverage, status: row.parsed.status, amount: row.parsed.amount, evidence: row.parsed.evidence });
+  const fromRow = (row, coverage) => ({ coverage, status: row.parsed.status, amount: row.parsed.amount, evidence: row.parsed.evidence, scopeVerified: Boolean(row.scopeVerified) });
   function cardGroups(cardRows, entries, byId) {
     const buckets = new Map();
     for (const row of cardRows) {
@@ -275,6 +294,8 @@
   function applySelectionScope(group, entries, byId) {
     const selected = group.coverage.filter(id => byId.get(id).selected);
     if (!selected.length || selected.length === group.coverage.length || group.status !== 'paid') return group;
+    // 합계 영역의 선택 상품 수가 실제 체크 수와 일치함을 확인한 금액은 이미 선택 범위 기준 값이다.
+    if (group.scopeVerified) return group;
     const anchors = group.coverage.map(id => sellerAnchor(byId.get(id), entries));
     const keys = new Set(anchors.map(anchor => anchor ? anchor.key : null));
     const singleSeller = keys.size === 1 && !keys.has(null);
@@ -294,10 +315,10 @@
     const byId = new Map(entries.map(entry => [entry.id, entry]));
     const anySelected = ids => ids.some(id => byId.get(id).selected);
     const described = shippingRows().map(row => describeRow(row, entries)).filter(entry => entry.coverage.length);
-    const outsideRows = resolveByKey(described.filter(item => item.inside === null), entry => entry.key);
+    const outsideRows = resolveByKey(described.filter(item => item.inside === null), entry => entry.key, entry => entry.coverage, byId);
     const kept = outsideRows.filter(entry => !outsideRows.some(other => other !== entry && isSubset(other.coverage, entry.coverage)));
     const covered = new Set(kept.flatMap(entry => entry.coverage));
-    const cardRows = resolveByKey(described.filter(item => item.inside !== null && !covered.has(item.inside)), entry => entry.inside);
+    const cardRows = resolveByKey(described.filter(item => item.inside !== null && !covered.has(item.inside)), entry => entry.inside, entry => [entry.inside], byId);
     cardRows.forEach(row => covered.add(row.inside));
     const groups = [...kept.map(entry => ({ ...fromRow(entry, entry.coverage), rowText: entry.texts })), ...cardGroups(cardRows, entries, byId)]
       .map(group => applySelectionScope(group, entries, byId))

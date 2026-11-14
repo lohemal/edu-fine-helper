@@ -62,7 +62,8 @@
   const CONDITION_BEFORE = /(?:무료\s*배송\s*(?:조건|기준)|기준\s*금액|까지)\s*[:：]?\s*$/;
   const SURCHARGE_AFTER = /^\s*추가/;
   const SURCHARGE_BEFORE = /(?:도서\s*산간|산간|제주|추가\s*배송비|반품\s*(?:배송비)?|교환\s*(?:배송비)?)\s*(?:지역)?\s*[:：]?\s*$/;
-  const OTHER_BEFORE = /(?:상품\s*금액|결제\s*(?:예정\s*)?금액|합계|총\s*금액|할인|쿠폰|적립|판매가|상품가|최소\s*(?:구매|주문|결제)?\s*금액|(?:구매|주문)\s*금액)\s*[:：]?\s*$/;
+  // "배송비 합계 3,000원"의 "합계"는 배송비 금액 표시이므로 기타 금액으로 보지 않는다(P1-R3).
+  const OTHER_BEFORE = /(?:상품\s*금액|결제\s*(?:예정\s*)?금액|(?<!배송비\s{0,3})합계|총\s*금액|할인|쿠폰|적립|판매가|상품가|최소\s*(?:구매|주문|결제)?\s*금액|(?:구매|주문)\s*금액)\s*[:：]?\s*$/;
   const clip = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const wonText = value => `${value.toLocaleString('ko-KR')}원`;
 
