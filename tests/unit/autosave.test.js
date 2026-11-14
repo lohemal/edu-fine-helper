@@ -1,0 +1,111 @@
+// P1-R07 — 자동 저장 안정성 (실제 editor.js + shared/store.js, 저장소 지연·실패 주입)
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createStorage, openEditor, seedDraft, P1_ITEMS, sleep } = require('./helpers/editor-page');
+
+const nameInput = (page, index) => page.row(index).querySelector('[data-field="name"]');
+const savedNames = storage => storage.data.draft.items.map(item => item.name);
+
+test('저장: 빠른 연속 입력은 마지막 값으로 저장되고 저장 상태가 구분된다', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const page = await openEditor(storage);
+  const input = nameInput(page, 0);
+  for (const value of ['보', '보드', '보드마', '보드마카 검정']) page.type(input, value);
+  assert.match(page.saveState(), /저장 (중|대기)/);
+  await sleep(400);
+  assert.equal(savedNames(storage)[0], '보드마카 검정');
+  assert.equal(page.saveState(), '자동 저장됨');
+  assert.ok(storage.writes.length <= 2, `디바운스로 저장 횟수 제한 (실제 ${storage.writes.length})`);
+});
+
+test('저장: 앞선 저장이 지연돼도 저장은 한 번에 하나씩 순서대로 처리되어 최신 값이 남는다', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  storage.delays.push(200, 0, 0); // 첫 저장만 느림 → 직렬화가 없으면 두 번째 저장이 먼저 끝나고 첫 저장이 덮어씀
+  const page = await openEditor(storage);
+  const input = nameInput(page, 0);
+  page.type(input, '첫 번째');
+  page.commit(input);            // 즉시 저장 시작 (200ms 지연)
+  await sleep(20);
+  page.type(input, '두 번째');
+  page.commit(input);            // 첫 저장 진행 중 요청
+  await sleep(450);
+  assert.equal(storage.maxActive, 1, '저장소 쓰기가 동시에 진행됨');
+  assert.equal(savedNames(storage)[0], '두 번째', '오래된 저장이 최신 값을 덮어씀');
+  assert.deepEqual(storage.writes.map(write => write.draft.items[0].name), ['첫 번째', '두 번째']);
+  assert.equal(page.saveState(), '자동 저장됨');
+});
+
+test('저장: 저장 실패를 감지해 안내하고, 다시 시도하면 저장된다', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  storage.failures = 1;
+  const page = await openEditor(storage);
+  const input = nameInput(page, 0);
+  page.type(input, '실패 후 재시도');
+  page.commit(input);
+  await sleep(50);
+  assert.match(page.saveState(), /저장 실패/);
+  assert.equal(page.beforeUnload(), true, '저장되지 않은 변경이 있으면 이탈 경고');
+  page.click(page.$('saveState'));
+  await sleep(50);
+  assert.equal(page.saveState(), '자동 저장됨');
+  assert.equal(savedNames(storage)[0], '실패 후 재시도');
+  assert.equal(page.beforeUnload(), false);
+});
+
+test('저장: 디바운스 중 탭이 숨겨지면 즉시 저장을 시작한다 (완료 보장은 브라우저에 달림)', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const page = await openEditor(storage);
+  page.type(nameInput(page, 0), '숨김 직전 입력');
+  page.hide();
+  await sleep(20); // 250ms 디바운스보다 짧게 대기
+  assert.equal(savedNames(storage)[0], '숨김 직전 입력');
+});
+
+test('저장: 저장 완료 전 페이지를 떠나려 하면 beforeunload 경고, 저장 후에는 경고 없음', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  storage.delays.push(150);
+  const page = await openEditor(storage);
+  page.type(nameInput(page, 0), '이탈 테스트');
+  assert.equal(page.beforeUnload(), true);
+  await sleep(500);
+  assert.equal(page.beforeUnload(), false);
+});
+
+test('저장: 새로고침 후 마지막 편집이 복원된다', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const page = await openEditor(storage);
+  const qty = page.row(2).querySelector('[data-field="quantity"]');
+  page.type(qty, 5);
+  page.commit(qty);
+  await sleep(50);
+  page.close();
+  const reloaded = await openEditor(storage);
+  assert.equal(reloaded.draft().items[2].quantity, 5);
+});
+
+test('저장: 편집기가 깨끗한 상태에서 다른 창(팝업)이 저장하면 편집기가 새 내용을 불러온다', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const page = await openEditor(storage);
+  const imported = [...P1_ITEMS(), { id: 'n1', selected: true, name: '새로 가져온 상품', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }];
+  await storage.set({ draft: { items: imported, updatedAt: '2026-11-14T10:00:00.000Z' } });
+  await sleep(30);
+  assert.ok(page.draft().items.some(item => item.id === 'n1'), '팝업에서 가져온 품목이 편집기에 반영되지 않음');
+  // 이후 편집해도 가져온 품목이 사라지지 않는다
+  page.type(nameInput(page, 0), '편집');
+  await sleep(400);
+  assert.ok(storage.data.draft.items.some(item => item.id === 'n1'), '편집기 저장이 팝업 가져오기를 덮어씀');
+});
+
+test('저장: 초기화는 진행 중인 저장보다 나중에 반영되어 지운 데이터가 되살아나지 않는다', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  storage.delays.push(150, 0, 0);
+  const page = await openEditor(storage);
+  const input = nameInput(page, 0);
+  page.type(input, '초기화 전 편집');
+  page.commit(input);
+  await sleep(10);
+  page.click(page.$('clearBtn'));
+  await sleep(400);
+  assert.deepEqual(storage.data.draft?.items ?? [], []);
+  assert.equal(page.draft().items.length, 0);
+});
