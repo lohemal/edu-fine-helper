@@ -206,8 +206,9 @@
   //  그 외(판매자 구분 불가, 묶음/개별 불명, 금액 불일치)는 금액이 같아도 합치지 않고 unknown 1건으로 묶는다.
   const SELLER_ATTR = /^data-(?:seller|shop|store|minishop|bundle|delivery-?group|ship-?group)/i;
   const SELLER_CLASS = /seller|shop|store|bundle|delivery[-_]?group|ship[-_]?group/i;
-  const BUNDLE_TEXT = /묶음\s*배송|합\s*배송/;
-  const PER_ITEM_TEXT = /개별\s*배송|상품별\s*배송/;
+  // "묶음배송 불가/안됨/제외"는 묶음 근거가 아니라 개별배송 근거다.
+  const BUNDLE_TEXT = /묶음\s*배송(?!\s*(?:불가|안\s*됨|제외|미적용))|합\s*배송/;
+  const PER_ITEM_TEXT = /개별\s*배송|상품별\s*배송|묶음\s*배송\s*(?:불가|안\s*됨|제외|미적용)/;
   const won = value => `${Number(value).toLocaleString('ko-KR')}원`;
   function sellerAnchor(entry, entries) {
     for (let node = entry.root.parentElement; node && node !== document.body; node = node.parentElement) {
@@ -240,22 +241,24 @@
       buckets.get(key).rows.push(row);
     }
     const groups = [];
-    for (const { anchor, rows } of buckets.values()) {
+    for (const { anchor, rows: bucketRows } of buckets.values()) {
+      // P1-R09: 개별배송 상품을 먼저 각각의 배송 그룹으로 분리하고, 남은 상품에만 묶음배송 규칙을 적용한다.
+      // 같은 판매자라도 개별배송과 묶음배송을 합치지 않는다.
+      const perItem = bucketRows.filter(row => PER_ITEM_TEXT.test(row.text));
+      perItem.forEach(row => groups.push({ ...fromRow(row, [row.inside]), perItem: true }));
+      const rows = bucketRows.filter(row => !perItem.includes(row));
+      if (!rows.length) continue;
       const ids = rows.map(row => row.inside);
-      if (rows.length === 1) { groups.push(fromRow(rows[0], ids)); continue; }
+      const bundle = Boolean(anchor) && (rows.some(row => BUNDLE_TEXT.test(row.text)) || BUNDLE_TEXT.test(ownText(anchor.node, entries)));
+      if (rows.length === 1) { groups.push({ ...fromRow(rows[0], ids), bundle }); continue; }
       const parsed = rows.map(row => row.parsed);
       if (parsed.every(item => item.status === 'free')) {
         groups.push({ coverage: ids, status: 'free', amount: 0, evidence: `카드 ${rows.length}개 모두 무료배송 표시` });
         continue;
       }
-      if (rows.every(row => PER_ITEM_TEXT.test(row.text))) {
-        rows.forEach(row => groups.push(fromRow(row, [row.inside])));
-        continue;
-      }
       const amounts = [...new Set(parsed.map(item => item.amount))];
-      const bundle = Boolean(anchor) && (rows.some(row => BUNDLE_TEXT.test(row.text)) || BUNDLE_TEXT.test(ownText(anchor.node, entries)));
       if (bundle && parsed.every(item => item.status === 'paid') && amounts.length === 1) {
-        groups.push({ coverage: ids, status: 'paid', amount: amounts[0], evidence: `묶음배송: 카드 ${rows.length}개 ${won(amounts[0])} → 1회` });
+        groups.push({ coverage: ids, status: 'paid', amount: amounts[0], bundle: true, evidence: `묶음배송: 카드 ${rows.length}개 ${won(amounts[0])} → 1회` });
         continue;
       }
       const shown = parsed.map(item => item.status === 'paid' ? won(item.amount) : item.status === 'free' ? '무료' : '미확인').join(', ');
