@@ -20,7 +20,8 @@ function item(i) {
 function seller(s) {
   const list = `<ul>${s.items.map(item).join('')}</ul>`;
   if (s.wrap === false) return list;
-  const info = [s.label ? `<span class="text__label">${s.label}</span>` : '', s.header !== null && s.header !== undefined ? `<span class="text__delivery">${s.header}</span>` : ''].join(' ');
+  // headerHtml: 판매자 영역 배송 표시를 HTML 로 직접 지정 (정책 문구와 청구액 요소를 분리한 구조 등)
+  const info = s.headerHtml ?? [s.label ? `<span class="text__label">${s.label}</span>` : '', s.header !== null && s.header !== undefined ? `<span class="text__delivery">${s.header}</span>` : ''].join(' ');
   return `<div class="box__seller-group"${s.attrs ? ` ${s.attrs}` : ''}><div class="box__seller-info"><span class="text__seller">판매자</span> ${info}</div>${list}</div>`;
 }
 function cart({ sellers, aside = null }) {
