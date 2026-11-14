@@ -63,20 +63,21 @@ test('R08 긍정: 조건 없는 "배송비 무료"는 free (배송비 품목 없
   const result = extract(cart({ sellers: [{ header: '배송비 무료', attrs: 'data-seller="A"', items: [one('풀', 1)] }] }));
   assert.equal(shippingOf(result).length, 0);
 });
-test('R08 긍정: 정책 문구가 있어도 "선택상품 1개 · 배송비 합계 3,000원"(선택 수 일치)이면 청구액 3,000원', () => {
+// P1-R4 기대값 수정: "선택상품 N개 · 배송비 합계" 형태의 문구는 정책 예시에서도 똑같이 나타난다(Codex 반례).
+// 실제 G마켓 DOM 에서 이 형태가 청구액 영역이라는 근거를 확보하지 못했으므로, 정책 문구가 있는 배송 그룹은
+// 어떤 표시가 있어도 청구액을 확정하지 않는다 → unknown (gmarket-r4.test.js).
+test('R08: 정책 문구가 있으면 "선택상품 1개 · 배송비 합계 3,000원"(선택 수 일치)이어도 unknown', () => {
   const headerHtml = `${POLICY} <div class="box__summary"><span>선택상품 1개</span> <span>배송비 합계 3,000원</span></div>`;
-  const [shipping] = selectedShipping(sellerWith(headerHtml));
-  assert.deepEqual(statusAmount(shipping), ['paid', 3000]);
-  assert.match(shipping.shipping.evidence, /청구/);
+  assert.deepEqual(selectedShipping(sellerWith(headerHtml)).map(statusAmount), [['unknown', 0]]);
 });
-test('R08 긍정: 선택 수가 일치하는 "배송비 합계 무료"는 free', () => {
+test('R08: 정책 문구가 있으면 선택 수가 일치하는 "배송비 합계 무료"도 무료로 확정하지 않는다 (P1-R4 기대값 수정)', () => {
   const headerHtml = `<span class="policy-text">기본 배송비 3,000원 · 50,000원 이상 구매 시 무료</span> <div class="box__summary"><span>선택상품 1개</span> <span>배송비 합계 무료</span></div>`;
-  assert.equal(selectedShipping(sellerWith(headerHtml)).length, 0);
+  assert.deepEqual(selectedShipping(sellerWith(headerHtml)).map(statusAmount), [['unknown', 0]]);
 });
-test('R08 긍정: 일부만 체크했어도 표시된 선택 수가 실제 체크 수와 같으면 그 합계를 청구액으로 사용한다', () => {
+test('R08: 일부만 체크하고 표시된 선택 수가 일치해도 정책 문구가 있으면 unknown (P1-R4 기대값 수정)', () => {
   const headerHtml = `${POLICY} <div class="box__summary"><span>선택상품 1개</span> <span>배송비 합계 3,000원</span></div>`;
   const result = sellerWith(headerHtml, [one('풀', 1), one('가위', 2, { checked: false })]);
-  assert.deepEqual(selectedShipping(result).map(statusAmount), [['paid', 3000]]);
+  assert.deepEqual(selectedShipping(result).map(statusAmount), [['unknown', 0]]);
 });
 test('R08 긍정: 여러 판매자의 독립 배송비는 각각 paid', () => {
   const result = extract(cart({ sellers: [
