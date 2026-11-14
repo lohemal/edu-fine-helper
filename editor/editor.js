@@ -1,20 +1,57 @@
 const $ = id => document.getElementById(id);
 let draft;
-let saveTimer;
 
-function scheduleSave() {
-  $('saveState').textContent = '저장 중…';
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(flushSave, 250);
+// P1-R07 자동 저장: 저장 요청은 DraftStore.createAutoSaver 가 순서대로 하나씩 처리한다.
+// 타이핑 중에는 250ms 디바운스, 입력 확정(change)·행 추가/삭제·상태 변경·탭 숨김 시에는 즉시 저장한다.
+// 저장 결과로 draft 를 다시 대입하지 않는다(늦게 끝난 저장이 최신 편집이나 초기화를 되돌리지 않게).
+const SAVE_TEXT = { saving: '저장 중…', pending: '저장 대기 중…', saved: '자동 저장됨', error: '저장 실패 — 눌러서 다시 시도' };
+function showSaveState(state, error) {
+  const el = $('saveState');
+  el.textContent = SAVE_TEXT[state] || state;
+  el.classList.toggle('error', state === 'error');
+  el.disabled = state !== 'error';
+  el.title = state === 'error'
+    ? `최근 편집을 저장하지 못했습니다 (${error?.message || '알 수 없는 오류'}). 이 탭을 닫으면 저장되지 않은 편집이 사라질 수 있습니다.`
+    : '';
 }
-async function flushSave() {
-  clearTimeout(saveTimer);
-  saveTimer = null;
-  draft = await DraftStore.save(draft);
-  $('saveState').textContent = '자동 저장됨';
+const saver = DraftStore.createAutoSaver({ getDraft: () => draft, onState: showSaveState });
+function scheduleSave() { saver.markDirty(); }
+function saveNow() { saver.markDirty(); return saver.flush(); }
+$('saveState').addEventListener('click', () => { if (saver.state() === 'error') saver.flush(); });
+// 탭 전환·최소화·닫기 직전에 즉시 저장을 시작한다(완료 여부는 브라우저가 보장하지 않음).
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saver.flush(); });
+window.addEventListener('pagehide', () => { saver.flush(); });
+// 저장되지 않은 편집이 있으면 브라우저의 이탈 확인 창을 띄운다.
+window.addEventListener('beforeunload', event => {
+  if (!saver.hasUnsaved()) return;
+  saver.flush();
+  event.preventDefault();
+  event.returnValue = '';
+});
+// 다른 창(팝업의 장바구니 가져오기 등)이 저장한 내용 반영.
+// 편집기에 저장되지 않은 편집이 없을 때만 자동으로 다시 불러오고, 있으면 덮어쓰기 위험을 알린다.
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== 'local' || !changes.draft) return;
+  const incoming = changes.draft.newValue;
+  if (incoming && saver.isOwnWrite(incoming.updatedAt)) return;
+  if (saver.hasUnsaved()) {
+    showSyncNotice('다른 창에서 품목이 변경되었습니다. 이 편집기의 저장되지 않은 편집이 저장되면 그 변경을 덮어씁니다. 다른 창의 변경을 보려면 다시 불러오세요.', true);
+    return;
+  }
+  reloadFromStorage('다른 창에서 변경된 품목을 불러왔습니다.');
+});
+async function reloadFromStorage(message) {
+  draft = await DraftStore.load();
+  saver.markClean();
+  render();
+  showSyncNotice(message, false);
 }
-// 입력 직후(디바운스 전) 탭을 닫거나 이동해도 마지막 편집(배송비·수량 확인값 등)이 유실되지 않게 즉시 저장한다.
-window.addEventListener('pagehide', () => { if (saveTimer) flushSave(); });
+function showSyncNotice(message, withReload) {
+  const el = $('syncNotice');
+  el.hidden = false;
+  el.querySelector('.text').textContent = message;
+  el.querySelector('button').hidden = !withReload;
+}
 function escapeHtml(value) { const d = document.createElement('div'); d.textContent = value; return d.innerHTML; }
 function list(className, lines) { return `<ul class="${className}">${lines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`; }
 function groupLabel(item) {
@@ -63,12 +100,12 @@ function confirmFree(index) {
   const item = draft.items[index];
   if (!confirm(`${groupLabel(item)}\n\n이 배송 그룹이 장바구니에서 무료배송으로 확인되었습니까?\n확인을 누르면 '무료배송 확인됨'으로 기록되며, Excel에는 배송비 행이 포함되지 않습니다.`)) return;
   draft.items[index] = HelperUtils.normalizeItem({ ...item, totalPrice: 0, shipping: { ...item.shipping, status: 'free', confirmedByUser: true } });
-  render(); scheduleSave();
+  render(); saveNow();
 }
 function undoFree(index) {
   const item = draft.items[index];
   draft.items[index] = HelperUtils.normalizeItem({ ...item, totalPrice: 0, shipping: { ...item.shipping, status: 'unknown', confirmedByUser: false } });
-  render(); scheduleSave();
+  render(); saveNow();
 }
 // P1-R06: 미확인 배송비는 일반 품목처럼 지워 경고를 없앨 수 없다.
 // 관련 상품이 남아 있으면 삭제하지 않고 상태 기반 처리(금액 입력·무료배송 확인·미확인 유지)를 안내한다.
@@ -82,7 +119,7 @@ function deleteRow(index) {
     }
     if (!confirm(`관련 상품이 남아 있지 않은 미확인 배송비입니다 (${item.source}).\n삭제하면 이 배송비의 누락 여부를 더 이상 확인할 수 없습니다. 삭제할까요?`)) return;
   }
-  draft.items.splice(index, 1); render(); scheduleSave();
+  draft.items.splice(index, 1); render(); saveNow();
 }
 function render() {
   $('rows').innerHTML = '';
@@ -120,6 +157,8 @@ function render() {
       decorateRow(tr, index);
       updateSummary(); scheduleSave();
     }));
+    // 입력 확정(포커스 이동·Enter)은 디바운스를 기다리지 않고 즉시 저장한다.
+    tr.querySelectorAll('[data-field]').forEach(input => input.addEventListener('change', () => saver.flush()));
     tr.querySelector('.delete').addEventListener('click', () => deleteRow(index));
     tr.querySelector('.detail').addEventListener('click', () => showDetail(draft.items[index]));
     tr.querySelector('.free')?.addEventListener('click', () => confirmFree(index));
@@ -187,7 +226,7 @@ function exportExcel() {
   writeExcel(items);
 }
 
-$('addBtn').addEventListener('click', () => { draft.items.push(HelperUtils.normalizeItem({ name:'', quantity:1, totalPrice:0 })); render(); scheduleSave(); setTimeout(() => $('rows').querySelector('tr:last-child input')?.focus()); });
+$('addBtn').addEventListener('click', () => { draft.items.push(HelperUtils.normalizeItem({ name:'', quantity:1, totalPrice:0 })); render(); saveNow(); setTimeout(() => $('rows').querySelector('tr:last-child input')?.focus()); });
 $('exportBtn').addEventListener('click', exportExcel);
 $('dialogClose').addEventListener('click', () => $('detailDialog').close());
 $('exportBack').addEventListener('click', () => $('exportDialog').close('back'));
@@ -199,9 +238,15 @@ $('exportAnyway').addEventListener('click', () => {
   $('exportDialog').close('export');
   writeExcel(draft.items.map(HelperUtils.normalizeItem));
 });
-$('clearBtn').addEventListener('click', async () => { if (!confirm('모든 품목을 삭제할까요?')) return; await DraftStore.clear(); draft = DraftStore.defaultDraft(); render(); scheduleSave(); });
+// 초기화도 저장 순서에 포함시켜, 진행 중이던 이전 저장이 늦게 끝나 지운 품목을 되살리지 않게 한다.
+$('clearBtn').addEventListener('click', () => { if (!confirm('모든 품목을 삭제할까요?')) return; draft = DraftStore.defaultDraft(); render(); saveNow(); });
+$('syncNotice').querySelector('button').addEventListener('click', () => {
+  if (saver.hasUnsaved() && !confirm('이 편집기의 저장되지 않은 편집을 버리고 다른 창에서 저장된 내용을 불러올까요?')) return;
+  reloadFromStorage('저장된 품목을 다시 불러왔습니다.');
+});
 
 (async function init() {
   draft = await DraftStore.load();
   render();
+  showSaveState(saver.state());
 })();
