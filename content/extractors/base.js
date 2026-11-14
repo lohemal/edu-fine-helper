@@ -156,5 +156,42 @@
       evidence: clip(conditional ? `조건부 무료배송만 표시: ${text}` : `금액 없음: ${text}`)
     };
   }
-  window.CartExtractorBase = { money, quantity, text, visible, parseShipping };
+  // P2-1: 쇼핑몰 옵션 원문 읽기 (색상·크기·용량 등).
+  //  - 옵션 표시로 명시된 요소(selectors, scope 자신 포함)의 글자만 읽는다. 가장 안쪽 옵션 요소를 사용한다.
+  //  - 가격·수량·버튼·링크·입력란 글자와 금액 표기는 제외하고, "옵션:"·"선택옵션:" 라벨은 뺀다.
+  //  - 상품 링크(exclude)나 체크박스를 포함하는 요소는 상품 전체 영역으로 보고 쓰지 않는다.
+  //  - 확인할 수 없으면 '' — 상품명 등 다른 정보로 옵션을 추정하지 않는다. 지나치게 긴 글자(100자 초과)도 쓰지 않는다.
+  const OPTION_SKIP = 'button,a,select,input,textarea,script,style,[class*="price"],[class*="count"],[class*="quantity"]';
+  const OPTION_LABEL = /^(?:선택\s*)?옵션\s*[:：]\s*/;
+  const OPTION_MAX = 100;
+  const optionText = (scope, selectors, { exclude = '' } = {}) => {
+    if (!scope?.querySelectorAll || !selectors?.length) return '';
+    const selector = selectors.join(',');
+    const isCandidate = el => visible(el) && !el.matches(OPTION_SKIP) && !el.querySelector('input[type="checkbox"]')
+      && !(exclude && (el.matches(exclude) || el.querySelector(exclude)));
+    const all = [...(scope.matches?.(selector) ? [scope] : []), ...scope.querySelectorAll(selector)].filter(isCandidate);
+    const innermost = all.filter(el => !all.some(other => other !== el && el.contains(other)));
+    const parts = [];
+    for (const el of innermost) {
+      const walker = el.ownerDocument.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+      const pieces = [];
+      let node;
+      while ((node = walker.nextNode())) {
+        let skip = false;
+        for (let parent = node.parentElement; parent && parent !== el; parent = parent.parentElement) {
+          if (parent.matches(OPTION_SKIP) || !visible(parent)) { skip = true; break; }
+        }
+        if (!skip) pieces.push(node.nodeValue);
+      }
+      const value = pieces.join(' ')
+        .replace(/[\d,]+\s*원/g, ' ')
+        .replace(/\s+/g, ' ').trim()
+        .replace(OPTION_LABEL, '')
+        .replace(/^[|/·,\s]+|[|/·,\s]+$/g, '')
+        .trim();
+      if (value && value.length <= OPTION_MAX && !parts.includes(value)) parts.push(value);
+    }
+    return parts.join(' / ');
+  };
+  window.CartExtractorBase = { money, quantity, text, visible, parseShipping, optionText };
 })();

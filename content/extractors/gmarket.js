@@ -77,7 +77,7 @@
     const rawName = B.text(root, NAME) || nameAnchor?.textContent.replace(/\s+/g, ' ').trim() || nameAnchor?.getAttribute('title') || '';
     return rawName.replace(/^\s*상품명\s*[:：]\s*/i, '').trim();
   }
-  function extract(root, index, row = root, control = null, optionIndex = 0) {
+  function extract(root, index, row = root, control = null, optionIndex = 0, optionScope = row) {
     const name = itemName(root);
     // 수량은 입력란 값 → 명확한 수량 표시 순으로만 읽는다.
     // 상품명·가격의 숫자로 추정하지 않으며 확인되지 않으면 unknown 으로 남긴다.
@@ -103,14 +103,18 @@
       rootId: index
     };
     if (!quantity) item.quantityStatus = 'unknown';
+    // P2-1: 옵션 원문은 이 품목의 행(옵션별 행 또는 상품 영역)에 옵션으로 표시된 글자만 읽는다.
+    // 옵션별 행을 찾지 못해 상품 전체 영역을 쓰는 경우(optionScope = null)에는 다른 옵션의 글자가 섞이므로 읽지 않는다.
+    const option = optionScope ? B.optionText(optionScope, OPTION, { exclude: PRODUCT_LINKS }) : '';
+    if (option) item.optionText = option;
     return item;
   }
   function extractRoot(root, index) {
     const controls = quantityControls(root);
-    if (controls.length <= 1) return [extract(root, index, root, controls[0], 0)];
+    if (controls.length <= 1) return [extract(root, index, root, controls[0], 0, root)];
     return controls.map((control, optionIndex) => {
       const row = optionRow(root, control);
-      return extract(root, index, row, control, optionIndex);
+      return extract(root, index, row, control, optionIndex, row === root ? null : row);
     });
   }
 

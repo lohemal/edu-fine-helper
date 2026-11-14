@@ -4,6 +4,7 @@
   const QTY = 'input.input_count_modify,input[name^="qty_"],button.btn_count_modify';
   const PRICE = '[id^="price_box_"][id$="_sale_price"] i.number,[id^="price_box_"][id$="_sale_price"] .number,.total_price i.number';
   const UNVERIFIED_KEY = '11st-unverified';
+  const OPTION = ['.option_txt', '.prd_option', '[class*="option"]'];
 
   function logBody(element) {
     try { return JSON.parse(element?.getAttribute('data-log-body') || '{}'); }
@@ -78,6 +79,9 @@
       sellerKey: sellerKey(root) || UNVERIFIED_KEY
     };
     if (!count) item.quantityStatus = 'unknown';
+    // P2-1: 옵션으로 표시된 글자만 읽는다(실제 11번가 옵션 표시 구조는 미검증 — 확인되지 않으면 비워 둠).
+    const option = B.optionText(root, OPTION, { exclude: PRODUCT_LINKS });
+    if (option) item.optionText = option;
     return item;
   }
   function shippingItem(key, parsed, selectedFlag, index) {
