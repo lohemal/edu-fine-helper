@@ -39,10 +39,13 @@ function updateSummary() {
 function decorateRow(tr, index) {
   const item = draft.items[index];
   const issues = HelperUtils.inspect(draft.items).issues.filter(issue => issue.index === index);
-  const shippingUnknown = HelperUtils.isShipping(item) && item.shipping.status === 'unknown';
+  const shipping = HelperUtils.isShipping(item);
+  const shippingUnknown = shipping && item.shipping.status === 'unknown';
+  const shippingFree = shipping && item.shipping.status === 'free';
   const badges = [];
   if (shippingUnknown) badges.push(`<span class="badge warn">배송비 확인 필요</span><span class="hint">${escapeHtml(groupLabel(item))}</span>`);
-  else if (HelperUtils.isShipping(item) && item.shipping.confirmedByUser) badges.push('<span class="badge ok">배송비 확인됨</span>');
+  else if (shippingFree) badges.push(`<span class="badge ok">${item.shipping.confirmedByUser ? '무료배송 확인됨' : '무료배송'}</span><span class="hint">${escapeHtml(groupLabel(item))} · Excel 미포함</span>`);
+  else if (shipping && item.shipping.confirmedByUser) badges.push('<span class="badge ok">배송비 확인됨</span>');
   if (item.quantityStatus === 'unknown') badges.push('<span class="badge error">수량 확인 필요</span>');
   const rounding = issues.find(issue => issue.type === 'rounding');
   if (rounding) badges.push(`<span class="badge warn" title="${escapeHtml(rounding.message)}">단가 반올림 ${rounding.diff}원 차이</span>`);
@@ -50,6 +53,36 @@ function decorateRow(tr, index) {
   tr.classList.toggle('needs-review', issues.length > 0);
   const freeButton = tr.querySelector('.free');
   if (freeButton) freeButton.style.display = shippingUnknown ? '' : 'none';
+  const undoButton = tr.querySelector('.unconfirm');
+  if (undoButton) undoButton.style.display = shippingFree ? '' : 'none';
+  const deleteButton = tr.querySelector('.delete');
+  deleteButton.title = shippingUnknown ? '미확인 배송비는 삭제 대신 금액 입력 또는 무료배송 확인으로 처리합니다' : '삭제';
+}
+// P1-R05: 무료배송 확인은 행을 지우지 않고 상태로 기록한다 (배송 그룹 sellerKey 연결 유지, Excel 에서는 제외).
+function confirmFree(index) {
+  const item = draft.items[index];
+  if (!confirm(`${groupLabel(item)}\n\n이 배송 그룹이 장바구니에서 무료배송으로 확인되었습니까?\n확인을 누르면 '무료배송 확인됨'으로 기록되며, Excel에는 배송비 행이 포함되지 않습니다.`)) return;
+  draft.items[index] = HelperUtils.normalizeItem({ ...item, totalPrice: 0, shipping: { ...item.shipping, status: 'free', confirmedByUser: true } });
+  render(); scheduleSave();
+}
+function undoFree(index) {
+  const item = draft.items[index];
+  draft.items[index] = HelperUtils.normalizeItem({ ...item, totalPrice: 0, shipping: { ...item.shipping, status: 'unknown', confirmedByUser: false } });
+  render(); scheduleSave();
+}
+// P1-R06: 미확인 배송비는 일반 품목처럼 지워 경고를 없앨 수 없다.
+// 관련 상품이 남아 있으면 삭제하지 않고 상태 기반 처리(금액 입력·무료배송 확인·미확인 유지)를 안내한다.
+// 관련 상품이 모두 삭제된 경우에만 누락 가능성을 확인받은 뒤 삭제한다.
+function deleteRow(index) {
+  const item = draft.items[index];
+  if (HelperUtils.isShipping(item) && item.shipping.status === 'unknown') {
+    if (HelperUtils.groupProducts(draft.items, item).length) {
+      alert(`확인하지 않은 배송비는 삭제할 수 없습니다.\n\n${groupLabel(item)}\n\n삭제하면 이 배송 그룹의 배송비 누락 여부를 알 수 없게 됩니다. 장바구니에서 확인한 뒤 금액을 입력하거나 '무료배송 확인'을 누르세요.\n확인이 어려우면 미확인 상태로 두고 Excel을 만들 수 있습니다(미확인 배송비는 Excel에 포함되지 않습니다).`);
+      return;
+    }
+    if (!confirm(`관련 상품이 남아 있지 않은 미확인 배송비입니다 (${item.source}).\n삭제하면 이 배송비의 누락 여부를 더 이상 확인할 수 없습니다. 삭제할까요?`)) return;
+  }
+  draft.items.splice(index, 1); render(); scheduleSave();
 }
 function render() {
   $('rows').innerHTML = '';
@@ -66,7 +99,7 @@ function render() {
       <td><input class="num" value="${item.unitPrice.toLocaleString()}" readonly tabindex="-1"></td>
       <td><input class="num" data-field="totalPrice" type="number" min="0" value="${shippingUnknown ? '' : item.totalPrice}" placeholder="${shippingUnknown ? '금액 입력' : ''}" aria-label="${index + 1}행 총금액"></td>
       <td><span class="source">${escapeHtml(item.source)}</span></td>
-      <td class="row-actions">${shipping ? '<button class="icon-btn free" title="장바구니에서 무료배송임을 확인한 경우 이 배송비 행을 제거합니다">무료배송</button>' : ''}<button class="icon-btn detail" title="상세보기">상세</button><button class="icon-btn delete" title="삭제">삭제</button></td>`;
+      <td class="row-actions">${shipping ? '<button class="icon-btn free" title="장바구니에서 무료배송임을 확인한 경우 무료배송 확인으로 기록합니다">무료배송 확인</button><button class="icon-btn unconfirm" title="무료배송 확인을 취소하고 미확인 상태로 되돌립니다">확인 취소</button>' : ''}<button class="icon-btn detail" title="상세보기">상세</button><button class="icon-btn delete" title="삭제">삭제</button></td>`;
     tr.querySelectorAll('[data-field]').forEach(input => input.addEventListener('input', e => {
       const key = e.target.dataset.field;
       const value = ['quantity', 'totalPrice'].includes(key) ? Number(e.target.value) : e.target.value;
@@ -74,21 +107,23 @@ function render() {
       current[key] = value;
       // 사용자가 수량을 입력하면 미확인 상태를 해제한다.
       if (key === 'quantity' && value >= 1) delete current.quantityStatus;
-      // 사용자가 배송비 금액을 입력하면 사용자 확인으로 기록한다(정규화에서 덮어쓰지 않음).
-      if (key === 'totalPrice' && HelperUtils.isShipping(current)) current.shipping = { ...current.shipping, confirmedByUser: value > 0 };
+      // 사용자가 배송비 금액을 입력하면 사용자 확인 유료배송으로 기록한다(정규화에서 덮어쓰지 않음).
+      // 금액을 지우거나 0을 입력하면 미확인으로 돌아간다 — 무료배송은 '무료배송 확인' 버튼으로만 기록한다.
+      if (key === 'totalPrice' && HelperUtils.isShipping(current)) {
+        current.shipping = value > 0
+          ? { ...current.shipping, status: 'paid', confirmedByUser: true }
+          : { ...current.shipping, status: 'unknown', confirmedByUser: false };
+      }
       const normalized = HelperUtils.normalizeItem(current);
       draft.items[index] = normalized;
       tr.querySelector('td:nth-child(5) input').value = normalized.unitPrice.toLocaleString();
       decorateRow(tr, index);
       updateSummary(); scheduleSave();
     }));
-    tr.querySelector('.delete').addEventListener('click', () => { draft.items.splice(index, 1); render(); scheduleSave(); });
+    tr.querySelector('.delete').addEventListener('click', () => deleteRow(index));
     tr.querySelector('.detail').addEventListener('click', () => showDetail(draft.items[index]));
-    tr.querySelector('.free')?.addEventListener('click', () => {
-      const label = groupLabel(draft.items[index]);
-      if (!confirm(`${label}\n\n이 배송 그룹이 장바구니에서 무료배송으로 확인되었습니까?\n확인을 누르면 이 배송비 행을 제거합니다.`)) return;
-      draft.items.splice(index, 1); render(); scheduleSave();
-    });
+    tr.querySelector('.free')?.addEventListener('click', () => confirmFree(index));
+    tr.querySelector('.unconfirm')?.addEventListener('click', () => undoFree(index));
     $('rows').appendChild(tr);
     decorateRow(tr, index);
   });
@@ -97,15 +132,22 @@ function render() {
 function showDetail(item) {
   const pairs = [['품명', item.name], ['옵션', item.option || '-'], ['수량', item.quantityStatus === 'unknown' ? '확인 필요' : item.quantity], ['단가', HelperUtils.won(item.unitPrice)], ['총금액', HelperUtils.won(item.totalPrice)], ['출처', item.source], ['상품 주소', item.url || '-']];
   if (HelperUtils.isShipping(item)) {
-    const status = { paid: '유료배송 (금액 확인)', free: '무료배송', unknown: '확인 필요' }[item.shipping.status] || item.shipping.status;
-    pairs.push(['배송비 상태', `${status}${item.shipping.confirmedByUser ? ' · 사용자 입력' : ''}`]);
+    const status = { paid: '유료배송 (금액 확인)', free: '무료배송 (Excel 미포함)', unknown: '확인 필요 (Excel 미포함)' }[item.shipping.status] || item.shipping.status;
+    pairs.push(['배송비 상태', `${status}${item.shipping.confirmedByUser ? ' · 사용자 확인' : ''}`]);
     pairs.push(['배송 그룹', groupLabel(item)]);
     if (item.shipping.evidence) pairs.push(['추출 근거', item.shipping.evidence]);
   }
   $('detail').innerHTML = pairs.map(([k,v]) => `<dt>${k}</dt><dd>${k === '상품 주소' && item.url ? `<a href="${escapeHtml(item.url)}" target="_blank">상품 페이지 열기</a>` : escapeHtml(v)}</dd>`).join('');
   $('detailDialog').showModal();
 }
+// 짧은 시간 안의 반복 클릭으로 같은 파일이 여러 번 만들어지지 않게 잠근다.
+let exportLocked = false;
+let exportPending = false; // 확인 창이 열려 있고 사용자의 명시적 진행을 기다리는 중
 function writeExcel(items) {
+  if (exportLocked) return;
+  exportLocked = true;
+  $('exportBtn').disabled = true;
+  setTimeout(() => { exportLocked = false; $('exportBtn').disabled = false; }, 1500);
   const rows = HelperUtils.exportRows(items);
   const ws = XLSX.utils.aoa_to_sheet(rows);
   ws['!cols'] = [{wch:42},{wch:32},{wch:10},{wch:10},{wch:16}];
@@ -134,6 +176,7 @@ function openExportDialog(report, items) {
   }
   $('exportBody').innerHTML = parts.join('');
   $('exportDialog').returnValue = '';
+  exportPending = true;
   $('exportDialog').showModal();
 }
 function exportExcel() {
@@ -148,7 +191,11 @@ $('addBtn').addEventListener('click', () => { draft.items.push(HelperUtils.norma
 $('exportBtn').addEventListener('click', exportExcel);
 $('dialogClose').addEventListener('click', () => $('detailDialog').close());
 $('exportBack').addEventListener('click', () => $('exportDialog').close('back'));
+// 돌아가기·Esc·창 닫기는 모두 취소이며, 저장된 미확인(unknown) 상태는 어떤 경우에도 바꾸지 않는다.
+$('exportDialog').addEventListener('close', () => { exportPending = false; });
 $('exportAnyway').addEventListener('click', () => {
+  if (!exportPending) return;
+  exportPending = false;
   $('exportDialog').close('export');
   writeExcel(draft.items.map(HelperUtils.normalizeItem));
 });
