@@ -156,19 +156,58 @@
       evidence: clip(conditional ? `조건부 무료배송만 표시: ${text}` : `금액 없음: ${text}`)
     };
   }
-  // P2-1: 쇼핑몰 옵션 원문 읽기 (색상·크기·용량 등).
-  //  - 옵션 표시로 명시된 요소(selectors, scope 자신 포함)의 글자만 읽는다. 가장 안쪽 옵션 요소를 사용한다.
-  //  - 가격·수량·버튼·링크·입력란 글자와 금액 표기는 제외하고, "옵션:"·"선택옵션:" 라벨은 뺀다.
-  //  - 상품 링크(exclude)나 체크박스를 포함하는 요소는 상품 전체 영역으로 보고 쓰지 않는다.
-  //  - 확인할 수 없으면 '' — 상품명 등 다른 정보로 옵션을 추정하지 않는다. 지나치게 긴 글자(100자 초과)도 쓰지 않는다.
+  // P2-1 / P2-1R: 쇼핑몰 옵션 원문 읽기 (색상·크기·용량·구성 등). DOM 구조와 의미로 "선택된 옵션 값" 영역만 고른다.
+  //  1) 범위: 이 품목의 상품 카드(또는 옵션별 행) 안만 본다. 상품 링크(exclude)·체크박스를 포함하는 요소는 상품 전체 영역이다.
+  //  2) 클래스 의미: 요소(부터 범위 직전 조상까지)의 클래스명을 단어로 나눠, 옵션 단어(option·opt)가 있어야 하고
+  //     안내(notice·guide·tip…)·기능(btn·change·select·count…)·배송(delivery·ship·today…)·가격(price…) 단어가 있으면
+  //     옵션 값 영역이 아니다. 클래스에 option 글자가 들어 있다는 것만으로 옵션으로 보지 않는다.
+  //  3) 구조: 수량 입력란·선택 상자를 가진 요소는 수량·옵션 변경 기능 영역이다(옵션별 행 자체를 범위로 받은 경우만 예외).
+  //     그 안의 옵션 값 요소만 쓴다. 가장 안쪽 옵션 요소를 사용하고, 버튼·링크·입력란·가격·숨김 요소의 글자는 뺀다.
+  //  4) 글자 의미: 안내 문장(…니다/…세요, …안내/참고)·"없음" 표기·단독 기능 라벨(수량·변경…)은 옵션 값이 아니다.
+  //  5) 정리: 추가금 표기(괄호·부호 포함)는 옵션 식별을 흐리므로 빼고(금액은 품목 총금액에 이미 반영),
+  //     "옵션:"·"선택옵션:" 라벨과 앞뒤 구분 기호·공백만 정리한다. 그 밖의 글자는 가공하지 않는다.
+  //  확인할 수 없으면 '' — 상품명·가격으로 옵션을 추정하지 않는다. 100자를 넘는 글자도 쓰지 않는다.
   const OPTION_SKIP = 'button,a,select,input,textarea,script,style,[class*="price"],[class*="count"],[class*="quantity"]';
+  const EDIT_CONTROL = 'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),select,textarea';
   const OPTION_LABEL = /^(?:선택\s*)?옵션\s*[:：]\s*/;
   const OPTION_MAX = 100;
+  const OPTION_TOKEN = /^(?:opt|opts|optn)$|^option/;
+  const NON_VALUE_TOKENS = new Set([
+    // 안내
+    'notice', 'noti', 'guide', 'help', 'tip', 'tooltip', 'desc', 'description', 'caution', 'warning', 'warn', 'msg', 'message', 'alert', 'announce', 'banner',
+    // 기능(수량·변경·선택 등)
+    'btn', 'button', 'change', 'modify', 'edit', 'select', 'selectbox', 'layer', 'popup', 'pop', 'toggle', 'count', 'qty', 'quantity', 'plus', 'minus', 'delete', 'del', 'remove',
+    // 배송
+    'delivery', 'deli', 'dlv', 'ship', 'shipping', 'arrival', 'today', 'dispatch',
+    // 가격
+    'price', 'cost', 'discount', 'coupon'
+  ]);
+  const OPTION_PRICE = /\(\s*[+\-−]?\s*[\d,]+\s*원\s*\)|[+\-−]?\s*[\d,]+\s*원/g;
+  const OPTION_NONE = /^(?:(?:선택\s*)?옵션\s*)?(?:없음|해당\s*없음|미선택|선택\s*안\s*함)$|^(?:-|—|none|n\/a)$/i;
+  const OPTION_GUIDE = /(?:니다|세요|십시오|바랍니다)[.!]?$|(?:안내|참고|유의\s*사항|주의\s*사항)$/;
+  const OPTION_UI_LABEL = /^(?:수량|수량\s*변경|옵션\s*변경|옵션\s*선택|변경|수정|삭제|선택|닫기|열기)$/;
+  const classTokens = el => String(el.getAttribute?.('class') || '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const nonValueClass = el => classTokens(el).some(token => NON_VALUE_TOKENS.has(token));
+  // el 부터 범위 직전 조상까지(el 이 범위 자신이면 범위만) 클래스 의미를 본다.
+  const optionContext = (el, scope) => {
+    let hasOption = false;
+    for (let node = el; node; node = node.parentElement) {
+      if (node === scope && el !== scope) break;
+      if (nonValueClass(node)) return false;
+      if (classTokens(node).some(token => OPTION_TOKEN.test(token))) hasOption = true;
+      if (node === scope) break;
+    }
+    return hasOption;
+  };
+  const meaningfulPiece = text => text && !OPTION_UI_LABEL.test(text) && !OPTION_GUIDE.test(text);
   const optionText = (scope, selectors, { exclude = '' } = {}) => {
     if (!scope?.querySelectorAll || !selectors?.length) return '';
     const selector = selectors.join(',');
     const isCandidate = el => visible(el) && !el.matches(OPTION_SKIP) && !el.querySelector('input[type="checkbox"]')
-      && !(exclude && (el.matches(exclude) || el.querySelector(exclude)));
+      && !(exclude && (el.matches(exclude) || el.querySelector(exclude)))
+      && (el === scope || !el.querySelector(EDIT_CONTROL))
+      && optionContext(el, scope);
     const all = [...(scope.matches?.(selector) ? [scope] : []), ...scope.querySelectorAll(selector)].filter(isCandidate);
     const innermost = all.filter(el => !all.some(other => other !== el && el.contains(other)));
     const parts = [];
@@ -179,17 +218,20 @@
       while ((node = walker.nextNode())) {
         let skip = false;
         for (let parent = node.parentElement; parent && parent !== el; parent = parent.parentElement) {
-          if (parent.matches(OPTION_SKIP) || !visible(parent)) { skip = true; break; }
+          if (parent.matches(OPTION_SKIP) || !visible(parent) || nonValueClass(parent)) { skip = true; break; }
         }
-        if (!skip) pieces.push(node.nodeValue);
+        const piece = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (!skip && meaningfulPiece(piece)) pieces.push(piece);
       }
       const value = pieces.join(' ')
-        .replace(/[\d,]+\s*원/g, ' ')
+        .replace(OPTION_PRICE, ' ')
+        .replace(/\(\s*\)|\[\s*\]/g, ' ')
         .replace(/\s+/g, ' ').trim()
         .replace(OPTION_LABEL, '')
         .replace(/^[|/·,\s]+|[|/·,\s]+$/g, '')
         .trim();
-      if (value && value.length <= OPTION_MAX && !parts.includes(value)) parts.push(value);
+      if (!value || value.length > OPTION_MAX || OPTION_NONE.test(value) || !meaningfulPiece(value)) continue;
+      if (!parts.includes(value)) parts.push(value);
     }
     return parts.join(' / ');
   };
