@@ -120,6 +120,15 @@ test('P2-2c/1 임의 식별자 금지: origin 값은 상품명·가격·순번�
     const text = JSON.stringify(item.origin);
     assert.ok(!text.includes('같은 이름') && !text.includes('3000') && !text.includes('3,000'), `origin 에 이름·가격: ${text}`);
   }
+  // P2-2c-R WEAK #7 보강: goodscode 없이 같은 링크 주소만 있는 두 카드 — product 는 같은 링크 주소 그대로이고,
+  // 순번(occ)으로 서로 다른 product 를 만들어 내지 않는다(구분은 occ 1·2 뿐, 다른 식별 구성요소는 동일).
+  const urlOnly = productsOf(g(page(`<ul>${gCard({ href: 'https://item.gmarket.co.kr/Item?no=5', name: '[테스트] 1호' })}${gCard({ href: 'https://item.gmarket.co.kr/Item?no=5', name: '[테스트] 2호' })}</ul>`)));
+  assert.equal(urlOnly.length, 2);
+  assert.deepEqual(urlOnly.map(item => item.origin.product), ['url:https://item.gmarket.co.kr/Item?no=5', 'url:https://item.gmarket.co.kr/Item?no=5']);
+  assert.deepEqual(urlOnly.map(item => item.origin.occ), [1, 2]);
+  const { occ: _a, ...first } = urlOnly[0].origin;
+  const { occ: _b, ...second } = urlOnly[1].origin;
+  assert.deepEqual(first, second, 'occ 외 식별 구성요소가 임의로 달라짐');
 });
 
 // ---- 2. 카드 구분(NEW-H1)·11번가 줄 구분·coverage (§13-5) ---------------------------------------------------
@@ -166,7 +175,13 @@ test('P2-2c/2 G마켓 coverage: 카드 경계가 없는 같은 goodscode 링크 
     <a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=9131">[테스트] 경계 없음 1</a> <span>3,000원</span>
     <a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=9131">[테스트] 경계 없음 2</a> <span>3,000원</span>
   </div></div>`);
-  assert.equal(g(html).coverage.complete, false);
+  const result = g(html);
+  assert.equal(result.coverage.complete, false);
+  // P2-2c-R WEAK #13 보강: 경계를 찾지 못한 사유가 링크마다 남고, 카드를 만들어 내지 않으며(mergedCards 0),
+  // 품목은 읽은 영역 수를 넘지 않는다(추측으로 두 품목을 만들지 않음).
+  assert.equal(result.coverage.unread.filter(entry => entry.reason === '상품 카드 경계를 찾지 못함').length, 2);
+  assert.equal(result.coverage.mergedCards, 0);
+  assert.ok(result.coverage.items <= result.coverage.roots, JSON.stringify(result.coverage));
 });
 
 test('P2-2c/2 11번가: 같은 상품 번호·줄 번호 없음·판매자 s1/s2 두 줄은 두 품목, coverage complete', () => {
@@ -218,6 +233,11 @@ test('P2-2c/3 OPT-R2 오탐 방지: "selected" 단독 클래스·선택 상태 �
 test('P2-2c/3 OPT-R2 11번가: variant·choice 의미 클래스의 선택값을 읽는다', () => {
   const [item] = productsOf(e(eCart([eSeller([eItem({ seq: 701, product: 7201, name: '[테스트] 상품', inner: '<div class="variant_text">크기: L</div>' })])])));
   assert.equal(item.optionText, '크기: L');
+  // P2-2c-R WEAK #20 보강: choice 값 역할 클래스도 읽고, 값 역할 근거 없는 variant·choice 단독 문구는 읽지 않는다.
+  const choice = productsOf(e(eCart([eSeller([eItem({ seq: 702, product: 7202, name: '[테스트] 상품', inner: '<span class="choice_value">색상: 파랑</span>' })])])))[0];
+  assert.equal(choice.optionText, '색상: 파랑');
+  const recommend = productsOf(e(eCart([eSeller([eItem({ seq: 703, product: 7203, name: '[테스트] 상품', inner: '<div class="variant">추천 상품</div><div class="choice">배송 변경 수량 세트</div>' })])])))[0];
+  assert.equal(recommend.optionText, undefined);
 });
 
 // ---- 4. 정규화 보존 (§13-10, M7) -----------------------------------------------------------------------------
