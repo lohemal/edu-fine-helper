@@ -244,3 +244,143 @@ test('P2C-C5 대조: members 에 순번(occ)·임의 값을 넣지 않는다', (
   const [ship] = shippingOf(result);
   assert.ok(ship.shipping.group.members.every(member => member === 'goodscode:9311|색상: 빨강|-'), JSON.stringify(ship.shipping.group.members));
 });
+
+// ---- P2C-C4 필수 반례(사용자 승인 조건 3, 1~6) ---------------------------------------------------------------
+// 근거: 사용자 편집 필드와 추출 식별 메타데이터(origin·extracted·shipping.group)를 구분하고, 메타데이터는 3자 비교로
+// 병합(한쪽만 변경 → 보존, 양쪽이 다르게 변경 → 충돌 보존, 삭제와 식별 변경 동시 → 조용히 폐기하지 않음).
+const ship = (extra = {}) => ({ id: 's', name: '배송비', option: '', quantity: 1, totalPrice: 3000, source: 'G마켓', url: '', sellerKey: 'gm-group-1', shipping: { status: 'paid', sellerKey: 'gm-group-1', evidence: '배송비 3,000원', group: { v: 1, mall: 'G마켓', seller: null, sellerEvidence: 'none', members: ['goodscode:1|-|-'], memberEvidence: 'seller-row' } }, ...extra });
+const withGroup = (item, members) => ({ ...item, shipping: { ...item.shipping, group: { ...item.shipping.group, members } } });
+const metaB = meta('attr:data-seller=B');
+const metaA = meta('attr:data-seller=A');
+
+test('P2C-C4 반례1 mergeItems: 사용자 규격 수정 + 다른 창 extracted 변경 → 충돌 없음, 규격·새 extracted 모두 보존', () => {
+  const U = loadUtils();
+  const extracted = { name: '풀', quantity: 2, quantityStatus: '', totalPrice: 2000 };
+  const merge = U.mergeItems([base()], [base({ option: 'BOX' })], [base({ extracted })]);
+  assert.deepEqual(merge.conflicts, []);
+  assert.equal(merge.entries[0].item.option, 'BOX');
+  assert.deepEqual(merge.entries[0].item.extracted, extracted);
+});
+
+test('P2C-C4 반례1 mergeItems: 배송비 금액 수정 + 다른 창 배송 그룹 근거(shipping.group) 변경 → 충돌 없음, 금액·새 그룹 모두 보존', () => {
+  const U = loadUtils();
+  const merge = U.mergeItems([ship()], [ship({ totalPrice: 2500 })], [withGroup(ship(), ['goodscode:1|-|-', 'goodscode:2|-|-'])]);
+  assert.deepEqual(merge.conflicts, []);
+  assert.equal(merge.entries[0].item.totalPrice, 2500);
+  assert.deepEqual(merge.entries[0].item.shipping.group.members, ['goodscode:1|-|-', 'goodscode:2|-|-']);
+});
+
+test('P2C-C4 반례2 mergeItems: 두 창이 식별 메타데이터를 서로 다르게 바꾸면 충돌로 보존하고 두 값이 모두 남는다', () => {
+  const U = loadUtils();
+  const merge = U.mergeItems([base()], [base({ option: 'BOX', origin: metaA })], [base({ origin: metaB })]);
+  assert.equal(merge.conflicts.length, 1, '어느 한쪽을 자동 선택함');
+  assert.deepEqual(merge.conflicts[0].local.origin, metaA);
+  assert.deepEqual(merge.conflicts[0].remote.origin, metaB);
+  assert.equal(merge.conflicts[0].local.option, 'BOX', '로컬 사용자 편집값도 충돌 기록에 남음');
+});
+
+test('P2C-C4 반례3 mergeItems: 한쪽 삭제 + 다른 쪽 식별 메타데이터 변경 → 조용히 폐기하지 않고 충돌로 보존(양방향)', () => {
+  const U = loadUtils();
+  const localDeleted = U.mergeItems([base()], [], [base({ origin: metaB })]);
+  assert.equal(localDeleted.conflicts.length, 1);
+  assert.equal(localDeleted.conflicts[0].kind, 'local-deleted');
+  assert.deepEqual(localDeleted.conflicts[0].remote.origin, metaB);
+  const remoteDeleted = U.mergeItems([base()], [base({ origin: metaA })], []);
+  assert.equal(remoteDeleted.conflicts.length, 1);
+  assert.equal(remoteDeleted.conflicts[0].kind, 'remote-deleted');
+});
+
+async function settleOps(storage) { await waitFor(() => storage.keys('draftOp:').length === 0); }
+const itemA = storage => storage.data.draft.items.find(entry => entry.id === 'a');
+const conflictCount = storage => storage.keys('draftConflict:').length;
+
+test('P2C-C4 반례4 조정자: 같은 사용자 편집값으로 수렴하는 오래된 저장은 충돌이 아니고, 최신 식별 메타데이터(origin·extracted)가 유지된다', async () => {
+  const storage = createStorage(seedDraft([base({ option: 'BOX' })]));
+  const DS = await storeClient(storage);
+  const extracted = { name: '풀', quantity: 1, quantityStatus: '', totalPrice: 1200 };
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: base({ option: 'BOX', origin: metaB, extracted }), baseRev: 0 }] });
+  await settleOps(storage);
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: base({ option: 'BOX' }), baseRev: 0 }] });
+  await settleOps(storage);
+  assert.equal(conflictCount(storage), 0);
+  assert.deepEqual(itemA(storage).origin, metaB);
+  assert.deepEqual(itemA(storage).extracted, extracted);
+});
+
+test('P2C-C4 반례5 조정자: 낡은 baseRev 의 다른 사용자 편집은 기존처럼 충돌(both-modified)이고, 최신 메타데이터는 오래된 값으로 되돌아가지 않는다', async () => {
+  const storage = createStorage(seedDraft([base()]));
+  const DS = await storeClient(storage);
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: base({ origin: metaB }), baseRev: 0 }] });
+  await settleOps(storage);
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: base({ option: 'SET' }), baseRev: 0 }] });
+  await settleOps(storage);
+  assert.equal(conflictCount(storage), 1, '낡은 baseRev 의 다른 값은 충돌로 보존');
+  const [record] = storage.keys('draftConflict:').map(key => storage.data[key]);
+  assert.equal(record.items[0].kind, 'both-modified');
+  assert.equal(itemA(storage).option, 'EA');
+  assert.deepEqual(itemA(storage).origin, metaB, '최신 origin 이 낡은 요청으로 되돌아감');
+});
+
+test('P2C-C4 반례5 조정자: 충돌 기록 뒤 식별 메타데이터가 바뀌면 낡은 resolve 는 stale 로 적용되지 않고 최신 메타데이터 유지', async () => {
+  const storage = createStorage(seedDraft([base()]));
+  const DS = await storeClient(storage);
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: base({ option: 'BOX' }), baseRev: 0 }] });
+  await settleOps(storage);
+  const conflict = await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: base({ option: 'SET' }), baseRev: 0 }] });
+  await settleOps(storage);
+  assert.equal(conflictCount(storage), 1, '전제: 충돌 기록');
+  const rev = storage.data.draft.revs.a;
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: base({ option: 'BOX', origin: metaB }), baseRev: rev }] });
+  await settleOps(storage);
+  const resolved = await DS.submit({ type: 'resolve', source: 'editor', conflictId: conflict.requestId, choices: { a: 'incoming' } });
+  await settleOps(storage);
+  assert.equal(resolved.status, 'stale', `낡은 resolve 가 적용됨: ${resolved.status}`);
+  assert.equal(itemA(storage).option, 'BOX');
+  assert.deepEqual(itemA(storage).origin, metaB);
+  assert.equal(conflictCount(storage), 1, '충돌 기록은 남음(최신으로 갱신)');
+});
+
+test('P2C-C4 현 단계 범위: 편집 중 다른 창이 식별 메타데이터만 바꾸면(조정자 rev 변경) 편집 저장은 기존처럼 충돌로 보존된다 — 두 값 모두 남음(P2-2d 필드 rebase 대상)', async () => {
+  const storage = createStorage(seedDraft([base()]));
+  const DS = await storeClient(storage);
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: base({ origin: metaB }), baseRev: 0 }] });
+  await settleOps(storage);
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: base({ option: 'BOX' }), baseRev: 0 }] });
+  await settleOps(storage);
+  const [record] = storage.keys('draftConflict:').map(key => storage.data[key]);
+  assert.equal(record?.items[0].incoming.option, 'BOX', '사용자 규격이 충돌 기록에 남음');
+  assert.deepEqual(itemA(storage).origin, metaB, '새 메타데이터가 목록에 남음');
+});
+
+for (const [label, make] of [['메타데이터 없는 P1 품목', extra => ({ id: 'a', name: '풀', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '', ...extra })], ['메타데이터 있는 품목', extra => base(extra)]]) {
+  test(`P2C-C4 반례6 mergeItems P1 동작 유지(${label}): 사용자 필드 양쪽 변경 충돌, 삭제 대 수정 충돌, 양쪽 추가 충돌`, () => {
+    const U = loadUtils();
+    assert.equal(U.mergeItems([make()], [make({ option: 'BOX' })], [make({ option: 'SET' })]).conflicts[0]?.kind, 'both-modified');
+    assert.equal(U.mergeItems([make()], [make({ option: 'BOX' })], []).conflicts[0]?.kind, 'remote-deleted');
+    assert.equal(U.mergeItems([make()], [], [make({ option: 'SET' })]).conflicts[0]?.kind, 'local-deleted');
+    assert.equal(U.mergeItems([], [make({ option: 'BOX' })], [make({ option: 'SET' })]).conflicts[0]?.kind, 'both-added');
+    assert.deepEqual(U.mergeItems([make()], [make()], []).conflicts, [], '변경 없는 로컬 + 원격 삭제 → 삭제');
+    assert.deepEqual(U.mergeItems([make()], [make({ option: 'BOX' })], [make()]).entries[0].item.option, 'BOX', '로컬만 변경 → 로컬');
+  });
+
+  test(`P2C-C4 반례6 조정자 P1 동작 유지(${label}): both-modified·deleted-elsewhere·deleted-here·both-added`, async () => {
+    const storage = createStorage(seedDraft([make()]));
+    const DS = await storeClient(storage);
+    const kinds = [];
+    const run = async change => {
+      const result = await DS.submit({ type: 'patch', source: 'editor', changes: [change] });
+      await settleOps(storage);
+      return result;
+    };
+    await run({ id: 'a', item: make({ option: 'BOX' }), baseRev: 0 });
+    await run({ id: 'a', item: make({ option: 'SET' }), baseRev: 0 });       // both-modified
+    await run({ id: 'a', item: null, baseRev: 0 });                          // deleted-here (낡은 기준으로 삭제)
+    const rev = storage.data.draft.revs.a;
+    await run({ id: 'a', item: null, baseRev: rev });                        // 삭제 적용
+    await run({ id: 'a', item: make({ option: 'SET' }), baseRev: rev });     // deleted-elsewhere
+    await run({ id: 'a', item: make({ option: 'NEW' }), baseRev: null });    // 새로 추가(현재 없음) → 적용
+    await run({ id: 'a', item: make({ option: 'OTHER' }), baseRev: null });  // both-added
+    for (const key of storage.keys('draftConflict:')) kinds.push(...storage.data[key].items.map(entry => entry.kind));
+    assert.deepEqual(kinds.sort(), ['both-added', 'both-modified', 'deleted-elsewhere', 'deleted-here']);
+  });
+}
