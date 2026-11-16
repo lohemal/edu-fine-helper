@@ -629,3 +629,33 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 | legacy 미대응 S1(결정 ①) | **차단**(legacy 품목이 활성일 때) |
 | 위 차단 사유가 여러 개 | 차단(하나라도 있으면). 사유를 모두 나열 |
 | 열린 표식만 있고 상세 없음(missing) | **차단**(무결성 오류) |
+
+### 13-21. P2-2c 구현 기록 (추출기·정규화)
+
+> 설계 규칙은 바꾸지 않았다. 아래는 P2-2c 에서 실제로 구현한 내용과 설계 표기와의 세부 차이다. S1/S2/S3·reconcile·dedupKey·Excel 정책·요청 hash 는 손대지 않았다(P2-2d/e).
+
+**구현 파일:** `content/extractors/base.js`, `content/extractors/gmarket.js`, `content/extractors/elevenst.js`, `shared/utils.js`(`normalizeItem`·`normalizeShipping` 보존만), `popup/popup.js`(coverage 전달만). 테스트 `tests/unit/p2-2c-extract.test.js`.
+
+| 항목 | 구현 | 설계와의 차이·보충 |
+|---|---|---|
+| `origin` | `{ v:1, mall, seller, sellerEvidence, product, productEvidence, variant, line, lineEvidence, occ, confidence }` | §13-4 스키마에 **`productEvidence`·`lineEvidence` 를 추가**했다(근거 종류 기록). 근거가 없으면 값은 `null`, evidence 는 `'none'`. |
+| G마켓 product | `goodscode:<코드>`(evidence `goodscode`, high). goodscode 가 없으면 `url:<해시 없는 링크>`(evidence `url`, medium). 링크가 없으면 `null`(low) | — |
+| G마켓 seller | `sellerAnchor()` 의 속성 근거 `attr:<속성>=<값>`(evidence `attr`). 속성 없이 클래스로만 묶인 경우 `null`·evidence `class`, 묶음 없음 `null`·`none` | `gm-group-N`(배송 그룹 순번)은 호환용 `sellerKey` 에만 남는다. |
+| G마켓 line | 항상 `null`·`none` | 근거 미확보(§13-4 와 같음) |
+| 11번가 product / line / seller | `products:<번호>`(evidence `products-path`) / `basket:<번호>`(`basket_sequence`) / `price_box:<키>`(`price_box`) | seller 값에 근거 접두사(`price_box:`)를 붙였다. `11st-unverified` 는 식별자로 쓰지 않음(`null`). |
+| variant | `optionText`(없으면 `''`) | — |
+| occ | 같은 mall·seller·product·variant·line 의 DOM 순서 번호(1부터) | §13-4 와 같음. 순번은 **묶음 안 구분용**이며, 다중 행 승계 여부는 §13-15(M12) 가 정한다(P2-2d). |
+| `extracted` | `{ name, quantity, quantityStatus('' 또는 'unknown'), totalPrice }` | — |
+| NEW-H1 | G마켓 `inferredRoot()` 는 상품 카드(상품 링크를 가진 가장 안쪽 `ITEM_SELECTORS`·`li`·`tr`) 두 개 이상을 감싸는 영역으로 올라가지 않는다. `uniqueRoots()` 는 같은 goodscode 라도 서로 겹치지 않는 영역을 따로 둔다 | 카드 경계가 없는 링크는 추측해 나누지 않고 coverage `unread` 로 남겨 `complete=false` |
+| 11번가 줄 구분 | `uniqueRoots()` 는 `basket_sequence` → (없으면) 링크가 속한 영역 요소로 고유화 | 이전에는 링크 주소로 고유화해 판매자가 다른 같은 상품 줄이 합쳐졌음(NEW-L1) |
+| coverage | `{ links, cards, roots, items, excluded:[{reason}], unread:[{reason}], mergedCards, complete, products:[{ key, selected }] }` | `products` 는 §13-5 의 `seen` 에 해당하는 근거(선택 여부 포함, 체크 해제 vs 장바구니에 없음 구분용, Q4). 판단은 하지 않는다. 팝업은 `coverage` 만 요청에 그대로 담고 `seen`·`complete` 별도 필드와 hash 반영은 P2-2d. |
+| G마켓 coverage 판정 | `unread`: 카드 경계 없음·품목 영역으로 읽지 못한 카드·가격/품명을 읽지 못함. `excluded`: 가격·혜택 문구 영역(기존 `isRealProduct` 규칙) | 0원 표시 상품도 `unread`(가격 미확인)로 본다 |
+| 11번가 coverage 판정 | `cards = roots`(줄 영역 수), `mergedCards` = 한 영역에 줄 번호가 둘 이상 섞인 수 | — |
+| OPT-R1 | 수량 입력란·선택 상자를 가진 옵션 요소도 후보. 그 안의 입력란·선택 상자·버튼 글자와 수량 라벨·단위(`수량`, `개`, 숫자) 조각은 뺀다 | §13-7 과 같음 |
+| OPT-R2 | 같은 요소 클래스에 `selected`/`sel` + `value`/`val`/`txt`/`text` 가 함께 있거나 `variant`/`choice` 가 있으면 옵션 영역. 선택자에 `[class*="selected"]`·`[class*="variant"]`·`[class*="choice"]` 추가 | `selected` 단독·`item_selected` 는 옵션이 아님(테스트) |
+| `shipping.group` | `{ v:1, mall, seller, sellerEvidence, members:[product|variant|line …](정렬), memberEvidence }` | G마켓: seller 는 담당 상품 모두의 판매자 속성이 같을 때만, memberEvidence `seller-row`/`card-row`/`unverified`. 11번가: seller `price_box:<키>`, evidence `delivery_fee_sum`(요소 있음)/`price_box`(없음), memberEvidence `delivery_fee_sum`/`no-fee-element`/`unverified` |
+| 정규화 | `normalizeItem` 이 `origin`·`extracted` 를, `normalizeShipping` 이 `shipping.group` 을 값 그대로 보존(없으면 만들지 않음) | `shipping.userInput` 은 P2-2d/e(이번에 보존 대상 아님) |
+
+**테스트 결과(P2-2c 시점):** 신규 26건 통과. 기존 재현 테스트 중 OPT-R1 4·OPT-R2 2(P2-2b), MISS-5 2·MISS-6 2(P2-2b-R) 가 통과로 바뀌었다. 나머지 재현 테스트는 reconcile·상태 관리(P2-2d/e) 대상이다.
+
+**미검증(G0):** 운영 G마켓·11번가 DOM 의 goodscode·`/products/`·`basket_sequence`·`price_box`·`delivery_fee_sum`·`data-seller…` 존재와 안정성, 같은 goodscode 카드 표시 여부, 옵션 영역 안 수량 입력란 구조, `selected_value` 류 클래스 사용 여부. 모두 합성 DOM 으로만 확인했다.
