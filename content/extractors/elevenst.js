@@ -6,6 +6,9 @@
   const UNVERIFIED_KEY = '11st-unverified';
   // P2C-C1: 장바구니 행을 상품 링크와 독립적으로 세는 근거(행마다 하나인 수량 입력란). 버튼만 있는 행은 셀 수 없다.
   const ROW_CONTROLS = 'input.input_count_modify,input[name^="qty_"]';
+  // P2CR-C1: 장바구니 행 컨테이너. 상품 링크·수량 입력란이 없는 판독 실패 행도 세기 위해 행 자체를 독립 근거로 센다.
+  // (합성 fixture 기준 '.prd_item' — 운영 DOM 은 G0 미검증)
+  const ROW_CONTAINER = '.prd_item';
   const OPTION = ['.option_txt', '.prd_option', '[class*="option"]', '[class*="selected"]', '[class*="variant"]', '[class*="choice"]'];
 
   function logBody(element) {
@@ -161,6 +164,8 @@
   //   - 어느 품목 영역에도 속하지 않는 수량 입력란 = 추출기가 인식하지 못한 장바구니 행 → unread
   //   - 수량 입력란이 없거나 수량 입력란 없는 품목 영역이 있으면 행 수 근거 부족(rowEvidence 'insufficient') → complete=false
   //  mergedCards = 한 영역에 줄 번호 또는 수량 입력란이 둘 이상 섞인 경우의 수
+  //  P2CR-C1: cards 는 행 컨테이너(ROW_CONTAINER) 수. 품목 영역이 없는 행 컨테이너 → unread(인식하지 못한 행).
+  //   행 컨테이너가 없거나 행 컨테이너 밖에서 읽힌 품목 영역이 있으면 컨테이너 경계를 신뢰할 수 없어 rowEvidence 'insufficient'.
   function coverageOf(roots, candidates, products) {
     const links = [...document.querySelectorAll(PRODUCT_LINKS)].filter(B.visible);
     const unread = candidates.filter(item => !(item.name && item.totalPrice > 0))
@@ -169,8 +174,18 @@
     for (const item of products) if (!item.origin.product) unread.push({ reason: '상품 식별값(상품 링크)을 읽지 못함' });
     const rowControls = [...document.querySelectorAll(ROW_CONTROLS)].filter(B.visible);
     for (const control of rowControls) if (!roots.some(entry => entry.root.contains(control))) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
-    const rowEvidence = rowControls.length > 0 && roots.every(entry => entry.root.querySelector(ROW_CONTROLS)) ? 'quantity-controls' : 'insufficient';
-    const mergedCards = roots.reduce((sum, entry) => {
+    const allContainers = [...document.querySelectorAll(ROW_CONTAINER)].filter(B.visible);
+    const containers = allContainers.filter(container => !allContainers.some(other => other !== container && container.contains(other)));
+    const overlaps = (container, entry) => container.contains(entry.root) || entry.root.contains(container);
+    let containerMerged = 0;
+    for (const container of containers) {
+      const inside = roots.filter(entry => overlaps(container, entry)).length;
+      if (!inside) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
+      containerMerged += Math.max(0, inside - 1);
+    }
+    const containerEvidence = containers.length > 0 && roots.every(entry => containers.some(container => overlaps(container, entry)));
+    const rowEvidence = containerEvidence && rowControls.length > 0 && roots.every(entry => entry.root.querySelector(ROW_CONTROLS)) ? 'quantity-controls' : 'insufficient';
+    const mergedCards = containerMerged + roots.reduce((sum, entry) => {
       const sequences = new Set([...entry.root.querySelectorAll(PRODUCT_LINKS)].map(link => basketSequence(link, entry.root)).filter(Boolean));
       const controls = entry.root.querySelectorAll(ROW_CONTROLS).length;
       return sum + Math.max(0, sequences.size - 1, controls - 1);
@@ -178,8 +193,8 @@
     const complete = links.length > 0 && unread.length === 0 && mergedCards === 0 && products.length > 0
       && rowEvidence === 'quantity-controls' && products.every(item => item.origin.confidence !== 'low');
     return {
-      links: links.length, cards: rowControls.length, roots: roots.length, items: products.length,
-      excluded: [], unread, mergedCards, rowEvidence, rowControls: rowControls.length, complete,
+      links: links.length, cards: containers.length, roots: roots.length, items: products.length,
+      excluded: [], unread, mergedCards, rowEvidence, rowControls: rowControls.length, rowContainers: containers.length, complete,
       products: products.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
     };
   }
