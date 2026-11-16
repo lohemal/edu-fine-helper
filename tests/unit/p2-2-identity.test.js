@@ -1,0 +1,296 @@
+// P2-2b — 상품 식별·규격 보존·옵션 누락 재현 테스트 (Codex P2-1R 최종 검증 지적: SPEC-R1·DEDUP·OPT-R1·OPT-R2)
+// 기대값은 docs/storage-design.md §13 의 불변식(N1~N10)을 근거로 한다. 수정 전(P2-2a 시점)에는 실패하는 것이 정상이다.
+//  - 저장 경로는 실제 추출기(합성 DOM) → 실제 팝업 → background 조정자 → 편집기로 구동한다.
+//    식별 정보의 필드 이름에 기대지 않도록 추출 결과를 그대로 팝업에 넘긴다(품목 id 만 시나리오에 맞게 지정).
+//  - 모든 DOM 은 합성 DOM 이다. 실제 G마켓·11번가 운영 DOM 은 확인하지 못했다.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { extract, ELEVENST } = require('./helpers/dom');
+const { createStorage, openEditor, openPopup, conflictRecords, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
+
+const page = body => `<!doctype html><html lang="ko"><body>${body}</body></html>`;
+const ELEVENST_URL = ELEVENST.url;
+
+// ---- 합성 장바구니 ------------------------------------------------------------------------
+// G마켓 상품 카드. inner 는 카드 안 옵션 영역. inner 에 %QTY% 가 있으면 수량 입력란을 그 자리에 넣는다.
+function gCard({ code, name, price = '3,000원', qty = 1, checked = true, inner = '' }) {
+  const qtyHtml = `<input class="text__count" value="${qty}">`;
+  const body = inner.includes('%QTY%') ? inner.replace('%QTY%', qtyHtml) : `${inner}${qtyHtml}`;
+  return `<li class="cart--basket_item"><input type="checkbox"${checked ? ' checked' : ''}>
+    <a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=${code}">${name}</a>
+    ${body}
+    <div class="box__price-seller"><span class="text__value">${price}</span></div></li>`;
+}
+function gSeller(cards, seller = 'A') {
+  return `<div class="box__seller-group" data-seller="${seller}"><div class="box__seller-info"><span class="text__seller">판매자${seller}</span> <span class="text__delivery">배송비 2,500원</span></div><ul>${cards.join('')}</ul></div>`;
+}
+const gCart = sellers => page(`<div class="box__cart">${sellers.join('')}</div>`);
+const gOpt = text => `<div class="box__option"><span class="text__option">${text}</span></div>`;
+
+// 11번가 상품 줄. seller 가 없으면 price_box 영역 없이 금액만 표시(판매자 키 없음).
+function eItem({ seq, product, name, price = '3,000', seller = 's1', checked = true, inner = '' }) {
+  const qtyHtml = `<input class="input_count_modify" name="qty_${seq}" value="1" data-log-body='{"basket_sequence":"${seq}","order_quantity":"1"}'>`;
+  const body = inner.includes('%QTY%') ? inner.replace('%QTY%', qtyHtml) : `${inner}${qtyHtml}`;
+  const priceHtml = seller ? `<div id="price_box_${seller}_sale_price"><i class="number">${price}</i>원</div>` : `<div class="total_price"><i class="number">${price}</i>원</div>`;
+  return `<li class="prd_item"><input type="checkbox"${checked ? ' checked' : ''}>
+    <div class="prd_name"><a href="https://www.11st.co.kr/products/${product}" name="${name}" data-log-body='{"basket_sequence":"${seq}","content_name":"${name}"}'>${name}</a></div>
+    ${body}
+    ${priceHtml}</li>`;
+}
+function eSeller(items, seller = 's1') {
+  return `<div class="seller_box"><ul>${items.join('')}</ul><div class="delivery"><span>배송비</span> <span id="delivery_fee_sum_${seller}">2,500원</span></div></div>`;
+}
+const eCart = sellers => page(sellers.join(''));
+const eOpt = text => `<div class="prd_option"><span class="option_txt">${text}</span></div>`;
+
+// ---- 저장 경로 ------------------------------------------------------------------------------
+const isShippingRow = item => item.name === '배송비';
+const productsOf = result => result.items.filter(item => !isShippingRow(item));
+// 추출 결과를 content script 응답 형식으로 만든다. ids 를 주면 상품 품목의 추출 id 를 순서대로 바꾼다.
+function cartOf(html, mall, ids) {
+  const result = extract(html, mall === '11번가' ? ELEVENST : undefined);
+  if (ids) result.items.filter(item => !isShippingRow(item)).forEach((item, index) => { if (ids[index]) item.id = ids[index]; });
+  return { ok: true, ...result };
+}
+const popupOf = (storage, html, { mall = 'G마켓', ids } = {}) =>
+  openPopup(storage, cartOf(html, mall, ids), mall === '11번가' ? { url: ELEVENST_URL } : undefined);
+async function importCart(storage, html, options) {
+  const popup = await popupOf(storage, html, options);
+  const message = await popup.importCart();
+  popup.close();
+  await waitFor(() => storage.keys('draftOp:').length === 0);
+  return message;
+}
+const productsIn = (storage, source) => (storage.data.draft?.items || []).filter(item => !item.shipping && (!source || item.source === source));
+const pick = item => item && { id: item.id, option: item.option, optionText: item.optionText };
+const field = (editor, id, name) => editor.rows()[editor.draft().items.findIndex(item => item.id === id)].querySelector(`[data-field="${name}"]`);
+const backups = storage => storage.keys('draftBackup:');
+async function setSpec(storage, id, spec) {
+  const editor = await openEditor(storage);
+  const input = field(editor, id, 'option');
+  editor.type(input, spec);
+  editor.commit(input);
+  const saved = await waitFor(() => storage.data.draft.items.find(item => item.id === id)?.option === spec && editor.saveState() === '자동 저장됨', 3000);
+  assert.ok(saved, `편집기 규격 "${spec}" 저장 확인`);
+  editor.close();
+}
+
+// ---- SPEC-R1: 다시 가져오기에서 사용자 규격·품목 id 소실 (N5·N6) -------------------------------------
+test('SPEC-R1 G마켓: 규격 BOX 저장 후 같은 상품을 다시 가져와도 규격 BOX·기존 id(old-id)·옵션 RED 가 유지된다', async () => {
+  const storage = createStorage();
+  const html = gCart([gSeller([gCard({ code: 9101, name: '[테스트] 학급 티셔츠', inner: gOpt('RED') })])]);
+  await importCart(storage, html, { ids: ['old-id'] });
+  assert.deepEqual(pick(productsIn(storage, 'G마켓')[0]), { id: 'old-id', option: 'EA', optionText: 'RED' }, '첫 가져오기');
+  await setSpec(storage, 'old-id', 'BOX');
+  await importCart(storage, html, { ids: ['new-id'] });
+  const products = productsIn(storage, 'G마켓');
+  assert.deepEqual(products.map(pick), [{ id: 'old-id', option: 'BOX', optionText: 'RED' }], '같은 원본 상품은 기존 id·사용자 규격 유지');
+  assert.deepEqual(conflictRecords(storage), [], '정상 순서(편집 저장 완료 후 가져오기)에서는 충돌 없음');
+});
+
+test('SPEC-R1 G마켓: 사용자가 규격을 비운 경우(빈 규격)도 다시 가져오기 후 빈 규격·기존 id 가 유지된다 (EA 로 되살리지 않음)', async () => {
+  const storage = createStorage();
+  const html = gCart([gSeller([gCard({ code: 9102, name: '[테스트] 물풀', inner: gOpt('용량 500ml') })])]);
+  await importCart(storage, html, { ids: ['old-id'] });
+  await setSpec(storage, 'old-id', '');
+  await importCart(storage, html, { ids: ['new-id'] });
+  assert.deepEqual(productsIn(storage, 'G마켓').map(pick), [{ id: 'old-id', option: '', optionText: '용량 500ml' }]);
+});
+
+test('SPEC-R1 11번가: 규격 BOX 저장 후 같은 장바구니 줄을 다시 가져와도 규격 BOX·기존 id 가 유지된다', async () => {
+  const storage = createStorage();
+  const html = eCart([eSeller([eItem({ seq: 501, product: 7501, name: '[테스트] 색연필', inner: eOpt('24색 세트') })])]);
+  await importCart(storage, html, { mall: '11번가', ids: ['old-id'] });
+  await setSpec(storage, 'old-id', 'BOX');
+  await importCart(storage, html, { mall: '11번가', ids: ['new-id'] });
+  assert.deepEqual(productsIn(storage, '11번가').map(pick), [{ id: 'old-id', option: 'BOX', optionText: '24색 세트' }]);
+});
+
+test('SPEC-R1/DEDUP G마켓: 팝업이 읽은 뒤 편집기가 규격만 바꾼 같은 원본 상품을 다시 가져와도 두 줄로 늘지 않고 규격 BOX·기존 id 유지 (N4·N5·N6)', async () => {
+  const storage = createStorage();
+  const html = gCart([gSeller([gCard({ code: 9103, name: '[테스트] 보드마카', inner: gOpt('검정') })])]);
+  await importCart(storage, html, { ids: ['old-id'] });
+  const editor = await openEditor(storage);
+  const popup = await popupOf(storage, html, { ids: ['new-id'] });
+  storage.delays.push(150); // 팝업 요청 기록 쓰기 지연 → 그사이 편집기 규격 수정이 먼저 적용
+  popup.startImport();
+  await sleep(20);
+  const input = field(editor, 'old-id', 'option');
+  editor.type(input, 'BOX');
+  editor.commit(input);
+  await popup.settle();
+  await waitFor(() => storage.keys('draftOp:').length === 0);
+  const products = productsIn(storage, 'G마켓');
+  assert.equal(products.length, 1, `같은 원본 상품이 ${products.length}줄: ${JSON.stringify(products.map(pick))}`);
+  assert.deepEqual(pick(products[0]), { id: 'old-id', option: 'BOX', optionText: '검정' });
+});
+
+// ---- DEDUP: 출처·판매자·상품 번호 없이 품명|규격|금액으로 합침 (N1·N2·N7) ------------------------------
+for (const order of [['G마켓', '11번가'], ['11번가', 'G마켓']]) {
+  test(`DEDUP: ${order.join(' → ')} 순서로 같은 이름·가격·규격 상품을 가져오면 두 쇼핑몰 품목이 모두 남는다 (N1)`, async () => {
+    const storage = createStorage();
+    const carts = {
+      'G마켓': gCart([gSeller([gCard({ code: 9201, name: '[테스트] 물풀' })])]),
+      '11번가': eCart([eSeller([eItem({ seq: 601, product: 7601, name: '[테스트] 물풀' })])])
+    };
+    for (const mall of order) await importCart(storage, carts[mall], { mall });
+    assert.deepEqual(productsIn(storage).map(item => item.source).sort(), ['11번가', 'G마켓'].sort());
+  });
+}
+
+test('DEDUP G마켓: 같은 쇼핑몰의 다른 판매자(A·B)가 파는 같은 이름·가격 상품은 둘 다 가져온다 (N2)', async () => {
+  const storage = createStorage();
+  const html = gCart([
+    gSeller([gCard({ code: 9301, name: '[테스트] A4 복사용지' })], 'A'),
+    gSeller([gCard({ code: 9302, name: '[테스트] A4 복사용지' })], 'B')
+  ]);
+  assert.equal(productsOf(cartOf(html, 'G마켓')).length, 2, '추출 단계에서는 2개');
+  await importCart(storage, html);
+  assert.equal(productsIn(storage, 'G마켓').length, 2, '판매자 B 품목이 중복으로 제외됨');
+});
+
+test('DEDUP 11번가: 같은 쇼핑몰의 다른 판매자(s1·s2)가 파는 같은 이름·가격 상품은 둘 다 가져온다 (N2)', async () => {
+  const storage = createStorage();
+  const html = eCart([
+    eSeller([eItem({ seq: 701, product: 7701, name: '[테스트] A4 복사용지', seller: 's1' })], 's1'),
+    eSeller([eItem({ seq: 702, product: 7702, name: '[테스트] A4 복사용지', seller: 's2' })], 's2')
+  ]);
+  assert.equal(productsOf(cartOf(html, '11번가')).length, 2, '추출 단계에서는 2개');
+  await importCart(storage, html, { mall: '11번가' });
+  assert.equal(productsIn(storage, '11번가').length, 2, '판매자 s2 품목이 중복으로 제외됨');
+});
+
+test('DEDUP 회귀 G마켓: 같은 판매자·같은 상품의 다른 옵션(같은 가격)은 둘 다 남는다 (N3)', async () => {
+  const storage = createStorage();
+  const html = gCart([gSeller([`<li class="cart--basket_item"><input type="checkbox" checked>
+    <a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=9401">[테스트] 티셔츠</a>
+    <div class="box__option-item"><span class="text__option">색상: 빨강</span><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">3,000원</span></div></div>
+    <div class="box__option-item"><span class="text__option">색상: 파랑</span><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">3,000원</span></div></div>
+  </li>`])]);
+  await importCart(storage, html);
+  assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.optionText), ['색상: 빨강', '색상: 파랑']);
+});
+
+test('DEDUP 회귀 11번가: 같은 판매자·같은 상품의 다른 옵션(장바구니 줄 2개)은 둘 다 남는다 (N3)', async () => {
+  const storage = createStorage();
+  const html = eCart([eSeller([
+    eItem({ seq: 801, product: 7801, name: '[테스트] 티셔츠', inner: eOpt('색상: 빨강') }),
+    eItem({ seq: 802, product: 7801, name: '[테스트] 티셔츠', inner: eOpt('색상: 파랑') })
+  ])]);
+  await importCart(storage, html, { mall: '11번가' });
+  assert.deepEqual(productsIn(storage, '11번가').map(item => item.optionText), ['색상: 빨강', '색상: 파랑']);
+});
+
+test('DEDUP G마켓: 판매자 키가 없는 품목끼리는 이름·가격·규격이 같아도 합치지 않는다 (N2·N7)', async () => {
+  const storage = createStorage();
+  // 판매자 묶음·배송비 표시가 없어 두 상품 모두 판매자 미확인(gm-unverified)
+  const html = page(`<ul>${gCard({ code: 9501, name: '[테스트] 지우개' })}${gCard({ code: 9502, name: '[테스트] 지우개' })}</ul>`);
+  const extracted = productsOf(cartOf(html, 'G마켓'));
+  assert.deepEqual(extracted.map(item => item.sellerKey), ['gm-unverified', 'gm-unverified'], '전제: 판매자 키 없음');
+  await importCart(storage, html);
+  assert.equal(productsIn(storage, 'G마켓').length, 2, '서로 다른 상품 번호가 이름·가격으로 합쳐짐');
+});
+
+test('DEDUP 11번가: 판매자 키가 없는 품목끼리는 이름·가격·규격이 같아도 합치지 않는다 (N2·N7)', async () => {
+  const storage = createStorage();
+  const html = eCart([`<div class="seller_box"><ul>${eItem({ seq: 901, product: 7901, name: '[테스트] 지우개', seller: '' })}${eItem({ seq: 902, product: 7902, name: '[테스트] 지우개', seller: '' })}</ul></div>`]);
+  const extracted = productsOf(cartOf(html, '11번가'));
+  assert.deepEqual(extracted.map(item => item.sellerKey), ['11st-unverified', '11st-unverified'], '전제: 판매자 키 없음');
+  await importCart(storage, html, { mall: '11번가' });
+  assert.equal(productsIn(storage, '11번가').length, 2, '서로 다른 장바구니 줄이 이름·가격으로 합쳐짐');
+});
+
+// ---- OPT-R1: 수량 입력란을 포함한 옵션 영역의 옵션 값 누락 ---------------------------------------------
+const gOption = html => productsOf(cartOf(html, 'G마켓'))[0];
+const eOption = html => productsOf(cartOf(html, '11번가'))[0];
+
+test('OPT-R1 G마켓: 옵션 영역 안에 수량 입력란이 있어도 옵션 값 "색상: 빨강"을 읽는다', () => {
+  const item = gOption(gCart([gSeller([gCard({ code: 9601, name: '[테스트] 상품', inner: '<div class="box__option"><span>색상: 빨강</span>%QTY%</div>' })])]));
+  assert.equal(item.optionText, '색상: 빨강');
+  assert.equal(item.quantity, 1, '수량은 그대로');
+});
+
+test('OPT-R1 G마켓: 옵션 글자와 수량 입력란이 같은 옵션 요소에 직접 있어도 입력란을 뺀 옵션 값을 읽는다', () => {
+  const item = gOption(gCart([gSeller([gCard({ code: 9602, name: '[테스트] 상품', qty: 2, inner: '<div class="box__option">색상: 빨강 <button>-</button>%QTY%<button>+</button></div>' })])]));
+  assert.equal(item.optionText, '색상: 빨강');
+  assert.equal(item.quantity, 2);
+});
+
+test('OPT-R1 G마켓: 옵션별 행의 옵션 영역에 수량 입력란이 있으면 옵션이 비어 같은 이름·가격 품목이 하나로 합쳐진다 → 둘 다 남아야 함', async () => {
+  const row = color => `<div class="box__row"><div class="box__option"><span>색상: ${color}</span><input class="text__count" value="1"></div><div class="box__price-seller"><span class="text__value">3,000원</span></div></div>`;
+  const html = gCart([gSeller([`<li class="cart--basket_item"><input type="checkbox" checked>
+    <a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=9603">[테스트] 티셔츠</a>${row('빨강')}${row('파랑')}</li>`])]);
+  const storage = createStorage();
+  await importCart(storage, html);
+  assert.equal(productsIn(storage, 'G마켓').length, 2, '옵션별 품목이 하나로 합쳐짐');
+  assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.optionText), ['색상: 빨강', '색상: 파랑'], '저장된 옵션');
+});
+
+test('OPT-R1 11번가: 옵션 영역 안에 수량 입력란이 있어도 옵션 값 "색상: 빨강"을 읽는다', () => {
+  const item = eOption(eCart([eSeller([eItem({ seq: 1001, product: 8001, name: '[테스트] 상품', inner: '<div class="prd_option"><span>색상: 빨강</span>%QTY%</div>' })])]));
+  assert.equal(item.optionText, '색상: 빨강');
+  assert.equal(item.quantity, 1);
+});
+
+// ---- OPT-R2: option 단어가 없는 의미상 옵션 값 ----------------------------------------------------------
+test('OPT-R2 G마켓: option 클래스가 없는 선택값 영역 <div class="selected_value">색상: 빨강</div> 을 옵션으로 읽는다', () => {
+  const item = gOption(gCart([gSeller([gCard({ code: 9701, name: '[테스트] 상품', inner: '<div class="selected_value">색상: 빨강</div>' })])]));
+  assert.equal(item.optionText, '색상: 빨강');
+});
+
+test('OPT-R2 11번가: option 클래스가 없는 선택값 영역 <div class="selected_value">색상: 빨강</div> 을 옵션으로 읽는다', () => {
+  const item = eOption(eCart([eSeller([eItem({ seq: 1101, product: 8101, name: '[테스트] 상품', inner: '<div class="selected_value">색상: 빨강</div>' })])]));
+  assert.equal(item.optionText, '색상: 빨강');
+});
+
+// ---- 회귀 방지 ---------------------------------------------------------------------------------------
+test('P2-2 회귀(README 정책): 다시 가져오면 체크 해제한 G마켓 상품은 사라지고, 직접 추가 품목과 11번가 품목은 유지된다', async () => {
+  const storage = createStorage(seedDraft([
+    { id: 'manual', selected: true, name: '직접 추가 연필', option: 'EA', quantity: 1, totalPrice: 500, source: '직접 추가', url: '' },
+    { id: 'e1', selected: true, name: '[테스트] 11번가 풀', option: 'EA', quantity: 1, totalPrice: 1000, source: '11번가', sellerKey: 's1', url: '' }
+  ]));
+  const cart = checkedB => gCart([gSeller([
+    gCard({ code: 9801, name: '[테스트] 상품 A' }),
+    gCard({ code: 9802, name: '[테스트] 상품 B', checked: checkedB })
+  ])]);
+  await importCart(storage, cart(true));
+  assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.name), ['[테스트] 상품 A', '[테스트] 상품 B']);
+  await importCart(storage, cart(false));
+  assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.name), ['[테스트] 상품 A'], '체크 해제한 상품 B 는 사라짐');
+  assert.ok(productsIn(storage).some(item => item.id === 'manual'), '직접 추가 품목 유지');
+  assert.ok(productsIn(storage).some(item => item.id === 'e1'), '다른 쇼핑몰 품목 유지');
+  assert.deepEqual(conflictRecords(storage), []);
+  assert.deepEqual(backups(storage), []);
+});
+
+test('P2-2 회귀: 같은 장바구니를 그대로 다시 가져와도 품목이 늘지 않는다 (G마켓·11번가)', async () => {
+  const storage = createStorage();
+  const g = gCart([gSeller([gCard({ code: 9901, name: '[테스트] 가위' }), gCard({ code: 9902, name: '[테스트] 자' })])]);
+  const e = eCart([eSeller([eItem({ seq: 1201, product: 8201, name: '[테스트] 칼' })])]);
+  for (let round = 0; round < 2; round++) {
+    await importCart(storage, g);
+    await importCart(storage, e, { mall: '11번가' });
+  }
+  assert.equal(productsIn(storage, 'G마켓').length, 2);
+  assert.equal(productsIn(storage, '11번가').length, 1);
+  assert.equal(storage.data.draft.items.filter(item => item.shipping).length, 2, '배송비 행도 쇼핑몰마다 1개');
+});
+
+// 기존 P2-1R 오탐 방지 사례 (OPT-R1/R2 보완 후에도 유지되어야 함)
+const FALSE_POSITIVES = [
+  // [이름, G마켓 카드 안 마크업, 11번가 줄 안 마크업]
+  ['수량 변경 영역만 (option 클래스 + 수량 입력란)', '<div class="box__option-area"><span>수량</span><button>-</button>%QTY%<button>+</button></div>', '<div class="btn_option_wrap"><span>수량변경</span>%QTY%</div>'],
+  ['옵션 영역 안 안내 문장만', '<div class="box__option">옵션 변경 시 가격이 달라질 수 있습니다</div>', '<div class="prd_option">옵션 변경 시 가격이 달라질 수 있습니다</div>'],
+  ['옵션: 없음', '<div class="box__option">옵션: 없음</div>', '<div class="prd_option">옵션 : 없음</div>'],
+  ['배송 옵션 영역만', '<div class="box__delivery-option">오늘출발</div>', '<div class="delivery_option">오늘출발 마감 14시</div>'],
+  ['선택값 영역의 안내 문장', '<div class="selected_value">옵션을 선택해 주세요</div>', '<div class="selected_value">옵션을 선택해 주세요</div>'],
+  ['선택 금액 표시', '<div class="selected_price">3,000원</div>', '<div class="selected_price">3,000원</div>']
+];
+for (const [name, gHtml, eHtml] of FALSE_POSITIVES) {
+  test(`P2-2 회귀 G마켓 오탐 방지: ${name} → 옵션 없음`, () => {
+    assert.equal(gOption(gCart([gSeller([gCard({ code: 9950, name: '[테스트] 상품', inner: gHtml })])])).optionText, undefined);
+  });
+  test(`P2-2 회귀 11번가 오탐 방지: ${name} → 옵션 없음`, () => {
+    assert.equal(eOption(eCart([eSeller([eItem({ seq: 1301, product: 8301, name: '[테스트] 상품', inner: eHtml })])])).optionText, undefined);
+  });
+}
