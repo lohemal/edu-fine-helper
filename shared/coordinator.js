@@ -151,6 +151,36 @@
     return { conflicts, applied };
   }
 
+  // P2CR-C4B(사용자 승인 A′안): incoming 선택으로 현재 품목을 바꿀 때 식별 메타데이터(origin·extracted·shipping.group)는
+  // 필드별로 정한다. 한쪽에만 있음 → 그 값 보존(부재는 삭제가 아님), 양쪽 같음 → 그 값, 양쪽이 서로 다름 → 자동 해결하지 않음.
+  // 사용자 편집 필드는 incoming 값을 쓴다.
+  const RESOLVE_META_FIELDS = [['origin', item => item?.origin], ['extracted', item => item?.extracted], ['group', item => item?.shipping?.group]];
+  const metaJson = (item, get) => {
+    const value = get(item);
+    return value && typeof value === 'object' ? JSON.stringify(value) : undefined;
+  };
+  const RESOLVE_META_CONFLICT = '식별 메타데이터 충돌로 자동 해결할 수 없습니다(현재 값과 저장하려던 값의 식별 정보가 서로 다릅니다). 충돌은 그대로 열려 있습니다.';
+  // 반환: 병합한 품목, 또는 양쪽 메타데이터가 서로 다르면 null
+  function resolveIncomingMeta(current, incoming) {
+    const merged = {};
+    for (const [field, get] of RESOLVE_META_FIELDS) {
+      const c = metaJson(current, get);
+      const i = metaJson(incoming, get);
+      if (c !== undefined && i !== undefined && c !== i) return null;
+      merged[field] = c ?? i;
+    }
+    const out = clone(incoming);
+    for (const field of ['origin', 'extracted']) {
+      if (merged[field] === undefined) delete out[field];
+      else out[field] = JSON.parse(merged[field]);
+    }
+    if (out.shipping && typeof out.shipping === 'object') {
+      if (merged.group === undefined) delete out.shipping.group;
+      else out.shipping.group = JSON.parse(merged.group);
+    }
+    return out;
+  }
+
   // 충돌 해결: 기록 이후 현재 값이 또 바뀌었으면(stale) 적용하지 않고 기록을 최신으로 갱신한다.
   function applyResolve(draft, op, record, seq) {
     if (!Array.isArray(record.items)) return applyLegacyResolve(draft, op, record, seq);
@@ -174,13 +204,23 @@
       const choice = op.choices?.[entry.itemId];
       if (choice !== 'incoming' && choice !== 'current') return { invalid: '모든 충돌 품목의 선택이 필요합니다.' };
     }
+    // P2CR-C4B: 변경 전에 모든 incoming 선택 품목의 메타데이터를 확인한다 — 하나라도 서로 다르면 아무것도 바꾸지 않고 거부.
+    const resolvedItems = new Map();
+    for (const entry of record.items) {
+      if (op.choices[entry.itemId] !== 'incoming' || !entry.incoming) continue;
+      const current = draft.items.find(item => item.id === entry.itemId);
+      if (!current) continue;
+      const merged = resolveIncomingMeta(current, entry.incoming);
+      if (!merged) return { invalid: RESOLVE_META_CONFLICT };
+      resolvedItems.set(entry.itemId, merged);
+    }
     for (const entry of record.items) {
       if (op.choices[entry.itemId] !== 'incoming') continue;
       const index = draft.items.findIndex(item => item.id === entry.itemId);
       if (!entry.incoming) {
         if (index >= 0) { draft.items.splice(index, 1); forget(draft, entry.itemId); }
       } else if (index >= 0) {
-        draft.items[index] = clone(entry.incoming); touch(draft, entry.itemId, seq);
+        draft.items[index] = resolvedItems.get(entry.itemId) ?? clone(entry.incoming); touch(draft, entry.itemId, seq);
       } else {
         draft.items.push(clone(entry.incoming)); touch(draft, entry.itemId, seq, true);
       }
