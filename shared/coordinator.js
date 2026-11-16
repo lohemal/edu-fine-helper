@@ -28,6 +28,19 @@
     return JSON.stringify(normalized);
   };
   const same = (a, b) => comparable(a) === comparable(b);
+  // P2C-C4: 사용자 편집 필드만 비교(추출 식별 메타데이터 origin·extracted·shipping.group 제외).
+  // applyPatch 의 '같은 값으로 수렴' 판정에만 쓴다 — 수렴하면 요청을 버리고 현재 값(최신 메타데이터 포함)을 유지한다.
+  // both-added·resolve stale 판정은 전체 비교(same)를 그대로 쓴다.
+  const userComparable = item => {
+    if (!item) return 'null';
+    const normalized = U().normalizeItem({ ...item, id: item.id || 'noid' });
+    delete normalized.unitPrice;
+    delete normalized.origin;
+    delete normalized.extracted;
+    if (normalized.shipping) delete normalized.shipping.group;
+    return JSON.stringify(normalized);
+  };
+  const sameUser = (a, b) => userComparable(a) === userComparable(b);
 
   // v1.1.1 / P1 데이터 호환: 없는 필드만 채운다(기존 품목·값은 그대로).
   function migrate(raw) {
@@ -128,7 +141,7 @@
         continue;
       }
       if (!current && !incoming) continue;                  // 양쪽 모두 삭제
-      if (current && incoming && same(current, incoming)) continue; // 같은 값으로 수렴
+      if (current && incoming && sameUser(current, incoming)) continue; // 같은 값으로 수렴(현재 값·최신 메타데이터 유지)
       conflicts.push({
         itemId: id,
         kind: !current ? 'deleted-elsewhere' : !incoming ? 'deleted-here' : 'both-modified',

@@ -153,20 +153,57 @@
     delete normalized.unitPrice;
     return JSON.stringify(normalized);
   };
+  // P2C-C4: 사용자 편집 필드와 추출 식별 메타데이터(origin·extracted·shipping.group)를 나눠 비교한다.
+  //  사용자 필드 판정은 P1 규칙 그대로, 메타데이터는 기준/로컬/원격 3자 비교(한쪽만 변경 → 그 변경 보존,
+  //  양쪽이 다르게 변경 → 충돌로 보존). 삭제 판정은 메타데이터까지 포함한 전체 비교(comparable)를 유지해
+  //  식별 정보 변경이 삭제로 조용히 사라지지 않게 한다.
+  const userComparable = item => {
+    const normalized = normalizeItem({ ...item, id: item.id || 'noid' });
+    delete normalized.unitPrice;
+    delete normalized.origin;
+    delete normalized.extracted;
+    if (normalized.shipping) delete normalized.shipping.group;
+    return JSON.stringify(normalized);
+  };
+  const metaComparable = item => {
+    const normalized = normalizeItem({ ...item, id: item.id || 'noid' });
+    return JSON.stringify([normalized.origin ?? null, normalized.extracted ?? null, normalized.shipping?.group ?? null]);
+  };
+  // picked 의 사용자 필드에 source 의 메타데이터를 얹는다(source 가 picked 이면 그대로).
+  const withMeta = (picked, source) => {
+    if (picked === source) return picked;
+    const out = { ...picked };
+    for (const field of ['origin', 'extracted']) {
+      if (source[field] === undefined) delete out[field];
+      else out[field] = metaCopy(source[field]);
+    }
+    if (out.shipping && typeof out.shipping === 'object') {
+      out.shipping = { ...out.shipping };
+      const group = metaCopy(source.shipping?.group);
+      if (group) out.shipping.group = group;
+      else delete out.shipping.group;
+    }
+    return out;
+  };
   function mergeItems(baseItems = [], localItems = [], remoteItems = []) {
     const index = list => new Map((list || []).map(item => [mergeKey(item), item]));
     const B = index(baseItems);
     const L = index(localItems);
     const R = index(remoteItems);
     const same = (a, b) => comparable(a) === comparable(b);
+    const sameUser = (a, b) => userComparable(a) === userComparable(b);
+    const sameMeta = (a, b) => metaComparable(a) === metaComparable(b);
     const decide = key => {
       const b = B.get(key);
       const l = L.get(key);
       const r = R.get(key);
       if (l && r) {
-        if (same(l, r) || (b && same(l, b))) return { item: r };
-        if (b && same(r, b)) return { item: l };
-        return { conflict: { key, kind: b ? 'both-modified' : 'both-added', local: l, remote: r } };
+        const conflict = { conflict: { key, kind: b ? 'both-modified' : 'both-added', local: l, remote: r } };
+        const picked = sameUser(l, r) || (b && sameUser(l, b)) ? r : b && sameUser(r, b) ? l : null;
+        if (!picked) return conflict;
+        const metaSource = sameMeta(l, r) || (b && sameMeta(l, b)) ? r : b && sameMeta(r, b) ? l : null;
+        if (!metaSource) return conflict;
+        return { item: withMeta(picked, metaSource) };
       }
       if (l) {
         if (!b) return { item: l };
