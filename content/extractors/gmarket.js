@@ -7,17 +7,27 @@
   ];
   const PRODUCT_LINKS = 'a[href*="goodscode" i],a[href*="item.gmarket" i],a[href*="/Item?" i]';
   const NAME = ['.link__item', '.box__item-title a', '.item_name a', '.item-name a', '[class*="item-name"] a', '[class*="item_name"] a', PRODUCT_LINKS];
-  const OPTION = ['.box__option', '.item_option', '.item-option', '[class*="option"] .text', '[class*="option"]'];
+  const OPTION = ['.box__option', '.item_option', '.item-option', '[class*="option"] .text', '[class*="option"]', '[class*="selected"]', '[class*="variant"]', '[class*="choice"]'];
   const QTY = ['input.text__count', 'input[class*="count"]', 'input[name*="quantity"]', 'input[class*="quantity"]', 'input[class*="qty"]', 'select[name*="quantity"]', '[class*="quantity"] input', '[class*="count"] input', '[class*="quantity"]'];
   const TOTAL = ['.box__price-total .text__value', '.box__price-seller .text__value', '.item_price .price', '.item-price', '.price_end', '[class*="total-price"]', '[class*="price"] .text__value', '[class*="price"] strong', '[class*="price"]'];
   const QTY_CONTROLS = 'input.text__count,input[class*="count"],input[name*="quantity"],input[class*="quantity"],input[class*="qty"],select[name*="quantity"],[class*="quantity"] input,[class*="count"] input';
   const UNVERIFIED_KEY = 'gm-unverified';
+  // P2-2c: 상품 카드 경계. 상품 링크를 가진 가장 안쪽 카드형 요소(ITEM_SELECTORS·LI·TR)를 카드 하나로 본다.
+  const CARD = [...ITEM_SELECTORS, 'li', 'tr'].join(',');
+  function innermostCards(node) {
+    const all = [...(node.matches?.(CARD) ? [node] : []), ...(node.querySelectorAll?.(CARD) || [])]
+      .filter(card => card.querySelector?.(PRODUCT_LINKS) || card.matches?.(PRODUCT_LINKS));
+    return all.filter(card => !all.some(other => other !== card && card.contains(other)));
+  }
+  const cardOf = (link, cards) => cards.find(card => card.contains(link)) || null;
 
   function inferredRoot(anchor) {
     let node = anchor;
     let fallback = null;
     let singleOptionRoot = null;
     for (let depth = 0; node && depth < 12; depth++, node = node.parentElement) {
+      // P2-2c(NEW-H1): 상품 카드 두 개 이상을 감싸는 영역으로는 올라가지 않는다(같은 goodscode 카드가 합쳐져 품명이 섞임).
+      if (node !== anchor && innermostCards(node).length > 1) break;
       if (!fallback && /^(LI|TR)$/i.test(node.tagName)) fallback = node;
       const text = node.innerText || node.textContent || '';
       const productUrls = new Set([...node.querySelectorAll?.(PRODUCT_LINKS) || []]
@@ -50,14 +60,20 @@
     const anchors = [...document.querySelectorAll(PRODUCT_LINKS)].filter(a => /gmarket|goodscode|\/Item\?/i.test(a.href || ''));
     const inferred = anchors.map(inferredRoot).filter(Boolean);
     const candidates = [...inferred, ...selected].filter(B.visible);
+    // P2-2c(NEW-H1): 같은 상품 키라도 서로 겹치지 않는 영역(다른 카드)은 따로 둔다. 같은 카드를 가리키는 겹치는 후보만 합친다.
     const byProduct = new Map();
+    const kept = [];
     for (const root of candidates) {
       const anchor = root.matches?.(PRODUCT_LINKS) ? root : root.querySelector?.(PRODUCT_LINKS);
       const key = productKey(anchor?.href) || anchor?.textContent?.trim();
       if (!key) continue;
-      if (!byProduct.has(key)) byProduct.set(key, root);
+      const same = byProduct.get(key) || [];
+      if (same.some(other => other === root || other.contains(root) || root.contains(other))) continue;
+      same.push(root);
+      byProduct.set(key, same);
+      kept.push(root);
     }
-    return [...byProduct.values()];
+    return kept;
   }
   function checked(root) {
     const checkbox = root.querySelector('input[type="checkbox"]');
@@ -102,6 +118,7 @@
       url: root.querySelector(NAME.join(','))?.href || location.href,
       rootId: index
     };
+    item.productHref = root.querySelector(PRODUCT_LINKS)?.href || '';
     if (!quantity) item.quantityStatus = 'unknown';
     // P2-1: 옵션 원문은 이 품목의 행(옵션별 행 또는 상품 영역)에 옵션으로 표시된 글자만 읽는다.
     // 옵션별 행을 찾지 못해 상품 전체 영역을 쓰는 경우(optionScope = null)에는 다른 옵션의 글자가 섞이므로 읽지 않는다.
@@ -300,14 +317,14 @@
     const covered = new Set(kept.flatMap(entry => entry.coverage));
     const cardRows = resolveByKey(described.filter(item => item.inside !== null && !covered.has(item.inside)), entry => entry.inside, entry => [entry.inside], byId);
     cardRows.forEach(row => covered.add(row.inside));
-    const groups = [...kept.map(entry => ({ ...fromRow(entry, entry.coverage), rowText: entry.texts })), ...cardGroups(cardRows, entries, byId)]
+    const groups = [...kept.map(entry => ({ ...fromRow(entry, entry.coverage), rowText: entry.texts, memberEvidence: 'seller-row' })), ...cardGroups(cardRows, entries, byId).map(group => ({ ...group, memberEvidence: 'card-row' }))]
       .map(group => applySelectionScope(group, entries, byId))
       .map((group, index) => ({ ...group, sellerKey: `gm-group-${index + 1}`, selected: anySelected(group.coverage) }));
     const uncovered = entries.filter(entry => !covered.has(entry.id)).map(entry => entry.id);
     if (uncovered.length) {
       groups.push({
         sellerKey: UNVERIFIED_KEY, coverage: uncovered, status: 'unknown', amount: 0,
-        evidence: '배송비 표시를 찾지 못함', selected: anySelected(uncovered)
+        evidence: '배송비 표시를 찾지 못함', selected: anySelected(uncovered), memberEvidence: 'unverified'
       });
     }
     return groups;
@@ -325,7 +342,7 @@
       source: 'G마켓',
       url: location.href,
       sellerKey: group.sellerKey,
-      shipping: { status: group.status, sellerKey: group.sellerKey, evidence: group.evidence }
+      shipping: { status: group.status, sellerKey: group.sellerKey, evidence: group.evidence, group: group.identity }
     };
   }
   function isRealProduct(item) {
@@ -334,6 +351,32 @@
     const promotionOnly = /^(최저가|쿠폰적용가|할인적용가|할인가|쿠폰할인가|혜택가)/.test(compact);
     const priceLabelOnly = /^(판매가|상품금액|구매금액|총상품금액)/.test(compact);
     return !promotionOnly && !priceLabelOnly && item.totalPrice > 0;
+  }
+  // P2-2c 추출 완전성 근거(§13-5). 정책 판단(적용·차단)은 하지 않고 근거만 낸다.
+  //  links: 보이는 상품 링크 수 / cards: 상품 링크를 가진 가장 안쪽 카드 수 / roots: 품목을 만든 영역 수 / items: 상품 품목 수
+  //  excluded: 명시 규칙으로 뺀 영역(가격·혜택 문구) / unread: 품명·가격·카드 경계를 읽지 못한 것
+  //  mergedCards: 한 영역에 들어간 카드 수 - 1 의 합 / products: 선택 여부와 무관한 모든 상품의 originKey·선택 여부
+  function gmarketCoverage(roots, candidates, productItems) {
+    const links = [...document.querySelectorAll(PRODUCT_LINKS)].filter(a => /gmarket|goodscode|\/Item\?/i.test(a.href || '') && B.visible(a));
+    const cards = innermostCards(document.body).filter(B.visible);
+    const excluded = [];
+    const unread = [];
+    for (const link of links) if (!cardOf(link, cards)) unread.push({ reason: '상품 카드 경계를 찾지 못함' });
+    for (const card of cards) if (!roots.some(root => root.contains(card) || card.contains(root))) unread.push({ reason: '품목 영역으로 읽지 못한 카드' });
+    const mergedCards = roots.reduce((sum, root) => sum + Math.max(0, cards.filter(card => root.contains(card)).length - 1), 0);
+    for (const item of candidates) {
+      if (isRealProduct(item)) continue;
+      const compact = String(item.name || '').replace(/\s+/g, '');
+      if (compact && /^(최저가|쿠폰적용가|할인적용가|할인가|쿠폰할인가|혜택가|판매가|상품금액|구매금액|총상품금액)/.test(compact)) excluded.push({ reason: '가격·혜택 문구 영역' });
+      else unread.push({ reason: compact ? '가격을 읽지 못함' : '품명을 읽지 못함' });
+    }
+    const complete = links.length > 0 && unread.length === 0 && mergedCards === 0 && productItems.length > 0
+      && productItems.every(item => item.origin.confidence !== 'low');
+    return {
+      links: links.length, cards: cards.length, roots: roots.length, items: productItems.length,
+      excluded, unread, mergedCards, complete,
+      products: productItems.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
+    };
   }
   window.ShopExtractors = window.ShopExtractors || {};
   window.ShopExtractors.gmarket = {
@@ -347,10 +390,40 @@
         .map(id => ({ id, root: roots[id], selected: checked(roots[id]) }));
       const groups = shippingGroups(entries);
       const sellerKeyById = new Map(groups.flatMap(group => group.coverage.map(id => [id, group.sellerKey])));
+      // P2-2c 식별 정보(§13-4): 판매자 근거는 sellerAnchor() 의 속성값만. 배송 그룹 순번(gm-group-N)은 쓰지 않는다.
+      const allEntries = roots.map(root => ({ root }));
+      const sellerOf = id => {
+        const anchor = sellerAnchor({ root: roots[id] }, allEntries);
+        if (anchor && typeof anchor.key === 'string') return { seller: anchor.key, sellerEvidence: 'attr' };
+        return { seller: null, sellerEvidence: anchor ? 'class' : 'none' };
+      };
       productItems.forEach(item => {
         item.sellerKey = sellerKeyById.get(item.rootId) || UNVERIFIED_KEY;
-        delete item.rootId;
+        const key = item.productHref ? productKey(item.productHref) : '';
+        const product = !key ? { product: null, productEvidence: 'none' }
+          : key.startsWith('goodscode:') ? { product: key, productEvidence: 'goodscode' } : { product: `url:${key}`, productEvidence: 'url' };
+        item.origin = {
+          v: 1, mall: 'G마켓', ...sellerOf(item.rootId), ...product,
+          variant: item.optionText || '', line: null, lineEvidence: 'none', occ: 0,
+          confidence: product.productEvidence === 'goodscode' ? 'high' : product.productEvidence === 'url' ? 'medium' : 'low'
+        };
+        item.extracted = B.extractedOf(item);
       });
+      candidates.forEach(item => { delete item.productHref; });
+      B.assignOcc(productItems);
+      // 배송 그룹 식별 근거(§13-18): 판매자 속성이 담당 상품 모두에서 같을 때만 seller, 구성 상품 origin 키, 근거 종류.
+      groups.forEach(group => {
+        const members = productItems.filter(item => group.coverage.includes(item.rootId));
+        const sellers = [...new Set(group.coverage.map(id => sellerOf(id).seller))];
+        const seller = group.memberEvidence !== 'unverified' && sellers.length === 1 && sellers[0] ? sellers[0] : null;
+        group.identity = {
+          v: 1, mall: 'G마켓', seller, sellerEvidence: seller ? 'attr' : 'none',
+          members: [...new Set(members.map(item => B.memberKey(item.origin)))].sort(),
+          memberEvidence: group.memberEvidence
+        };
+      });
+      const coverage = gmarketCoverage(roots, candidates, productItems);
+      candidates.forEach(item => { delete item.rootId; });
       // 무료배송은 품목으로 만들지 않고, 유료(paid)·확인 필요(unknown)만 품목으로 만든다.
       const deliveryItems = groups.filter(group => group.status !== 'free').map(shippingItem);
       const items = [...productItems, ...deliveryItems];
@@ -360,7 +433,8 @@
         namedItems: candidates.filter(item => item.name).length,
         pricedItems: candidates.filter(item => item.totalPrice > 0).length,
         shippingItems: deliveryItems.length,
-        shippingGroups: groups.map(({ sellerKey, status, amount, selected, coverage }) => ({ sellerKey, status, amount, selected, products: coverage.length }))
+        shippingGroups: groups.map(({ sellerKey, status, amount, selected, coverage }) => ({ sellerKey, status, amount, selected, products: coverage.length })),
+        coverage
       };
     }
   };

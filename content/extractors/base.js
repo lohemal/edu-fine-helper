@@ -159,10 +159,12 @@
   // P2-1 / P2-1R: 쇼핑몰 옵션 원문 읽기 (색상·크기·용량·구성 등). DOM 구조와 의미로 "선택된 옵션 값" 영역만 고른다.
   //  1) 범위: 이 품목의 상품 카드(또는 옵션별 행) 안만 본다. 상품 링크(exclude)·체크박스를 포함하는 요소는 상품 전체 영역이다.
   //  2) 클래스 의미: 요소(부터 범위 직전 조상까지)의 클래스명을 단어로 나눠, 옵션 단어(option·opt)가 있어야 하고
+  //     (P2-2c OPT-R2: 같은 요소에 selected·sel 과 값 단어(value·val·txt·text)가 함께 있거나 variant·choice 단어가 있어도 옵션)
   //     안내(notice·guide·tip…)·기능(btn·change·select·count…)·배송(delivery·ship·today…)·가격(price…) 단어가 있으면
   //     옵션 값 영역이 아니다. 클래스에 option 글자가 들어 있다는 것만으로 옵션으로 보지 않는다.
-  //  3) 구조: 수량 입력란·선택 상자를 가진 요소는 수량·옵션 변경 기능 영역이다(옵션별 행 자체를 범위로 받은 경우만 예외).
-  //     그 안의 옵션 값 요소만 쓴다. 가장 안쪽 옵션 요소를 사용하고, 버튼·링크·입력란·가격·숨김 요소의 글자는 뺀다.
+  //  3) 구조: 가장 안쪽 옵션 요소를 사용하고, 버튼·링크·입력란·선택 상자·가격·숨김 요소의 글자는 뺀다.
+  //     P2-2c(OPT-R1): 수량 입력란·선택 상자를 가진 옵션 요소도 후보로 두되, 그 안의 수량 라벨·단위 글자("수량", "개")는
+  //     옵션 값이 아니다(입력란만 있는 수량 변경 영역은 남는 글자가 없어 빈 값).
   //  4) 글자 의미: 안내 문장(…니다/…세요, …안내/참고)·"없음" 표기·단독 기능 라벨(수량·변경…)은 옵션 값이 아니다.
   //  5) 정리: 추가금 표기(괄호·부호 포함)는 옵션 식별을 흐리므로 빼고(금액은 품목 총금액에 이미 반영),
   //     "옵션:"·"선택옵션:" 라벨과 앞뒤 구분 기호·공백만 정리한다. 그 밖의 글자는 가공하지 않는다.
@@ -172,6 +174,11 @@
   const OPTION_LABEL = /^(?:선택\s*)?옵션\s*[:：]\s*/;
   const OPTION_MAX = 100;
   const OPTION_TOKEN = /^(?:opt|opts|optn)$|^option/;
+  const SELECTED_TOKENS = new Set(['selected', 'sel']);
+  const VALUE_TOKENS = new Set(['value', 'val', 'txt', 'text']);
+  const VARIANT_TOKENS = new Set(['variant', 'variants', 'choice', 'choices']);
+  // 수량 입력란을 가진 옵션 요소 안의 수량 라벨·단위 글자
+  const QTY_PIECE = /^(?:수량(?:s*변경)?|개|ea|d{1,5}s*개?)$/i;
   const NON_VALUE_TOKENS = new Set([
     // 안내
     'notice', 'noti', 'guide', 'help', 'tip', 'tooltip', 'desc', 'description', 'caution', 'warning', 'warn', 'msg', 'message', 'alert', 'announce', 'banner',
@@ -195,7 +202,9 @@
     for (let node = el; node; node = node.parentElement) {
       if (node === scope && el !== scope) break;
       if (nonValueClass(node)) return false;
-      if (classTokens(node).some(token => OPTION_TOKEN.test(token))) hasOption = true;
+      const tokens = classTokens(node);
+      if (tokens.some(token => OPTION_TOKEN.test(token) || VARIANT_TOKENS.has(token))
+        || (tokens.some(token => SELECTED_TOKENS.has(token)) && tokens.some(token => VALUE_TOKENS.has(token)))) hasOption = true;
       if (node === scope) break;
     }
     return hasOption;
@@ -206,12 +215,12 @@
     const selector = selectors.join(',');
     const isCandidate = el => visible(el) && !el.matches(OPTION_SKIP) && !el.querySelector('input[type="checkbox"]')
       && !(exclude && (el.matches(exclude) || el.querySelector(exclude)))
-      && (el === scope || !el.querySelector(EDIT_CONTROL))
       && optionContext(el, scope);
     const all = [...(scope.matches?.(selector) ? [scope] : []), ...scope.querySelectorAll(selector)].filter(isCandidate);
     const innermost = all.filter(el => !all.some(other => other !== el && el.contains(other)));
     const parts = [];
     for (const el of innermost) {
+      const hasControl = el !== scope && Boolean(el.querySelector(EDIT_CONTROL));
       const walker = el.ownerDocument.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
       const pieces = [];
       let node;
@@ -221,7 +230,7 @@
           if (parent.matches(OPTION_SKIP) || !visible(parent) || nonValueClass(parent)) { skip = true; break; }
         }
         const piece = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
-        if (!skip && meaningfulPiece(piece)) pieces.push(piece);
+        if (!skip && meaningfulPiece(piece) && !(hasControl && QTY_PIECE.test(piece))) pieces.push(piece);
       }
       const value = pieces.join(' ')
         .replace(OPTION_PRICE, ' ')
@@ -235,5 +244,21 @@
     }
     return parts.join(' / ');
   };
-  window.CartExtractorBase = { money, quantity, text, visible, parseShipping, optionText };
+  // P2-2c 식별 정보(설계 §13-4·§13-18). DOM 에서 읽은 근거만 쓰고, 근거가 없으면 null + evidence 'none'.
+  //  originKey : 한 추출 안에서 품목을 가리키는 키(occ 포함) — coverage.products 의 근거(체크 해제 여부 구분용)
+  //  memberKey : 배송 그룹 구성 상품 키(product·variant·line)
+  //  assignOcc : 같은 mall·seller·product·variant·line 품목의 DOM 순서 번호(1부터)
+  const groupKeyOf = origin => [origin.mall, origin.seller ?? '-', origin.product ?? '-', origin.variant || '-', origin.line ?? '-'].join('|');
+  const originKey = origin => `${groupKeyOf(origin)}|${origin.occ}`;
+  const memberKey = origin => [origin.product ?? '-', origin.variant || '-', origin.line ?? '-'].join('|');
+  function assignOcc(items) {
+    const counts = new Map();
+    for (const item of items) {
+      const key = groupKeyOf(item.origin);
+      counts.set(key, (counts.get(key) || 0) + 1);
+      item.origin.occ = counts.get(key);
+    }
+  }
+  const extractedOf = item => ({ name: item.name, quantity: item.quantity, quantityStatus: item.quantityStatus || '', totalPrice: item.totalPrice });
+  window.CartExtractorBase = { money, quantity, text, visible, parseShipping, optionText, originKey, memberKey, assignOcc, extractedOf };
 })();

@@ -4,19 +4,18 @@
   const QTY = 'input.input_count_modify,input[name^="qty_"],button.btn_count_modify';
   const PRICE = '[id^="price_box_"][id$="_sale_price"] i.number,[id^="price_box_"][id$="_sale_price"] .number,.total_price i.number';
   const UNVERIFIED_KEY = '11st-unverified';
-  const OPTION = ['.option_txt', '.prd_option', '[class*="option"]'];
+  const OPTION = ['.option_txt', '.prd_option', '[class*="option"]', '[class*="selected"]', '[class*="variant"]', '[class*="choice"]'];
 
   function logBody(element) {
     try { return JSON.parse(element?.getAttribute('data-log-body') || '{}'); }
     catch { return {}; }
   }
-  function basketKey(link) {
+  // 장바구니 줄 번호(basket_sequence). 상품 링크 → 같은 영역의 수량 요소 순으로 읽고, 없으면 null(추측하지 않음).
+  function basketSequence(link, root = inferredRoot(link)) {
     const data = logBody(link);
-    if (data.basket_sequence) return `basket:${data.basket_sequence}`;
-    const root = inferredRoot(link);
-    const quantity = root?.querySelector(QTY);
-    const qtyData = logBody(quantity);
-    return qtyData.basket_sequence ? `basket:${qtyData.basket_sequence}` : (link.href || link.textContent.trim());
+    if (data.basket_sequence) return String(data.basket_sequence);
+    const qtyData = logBody(root?.querySelector(QTY));
+    return qtyData.basket_sequence ? String(qtyData.basket_sequence) : null;
   }
   function inferredRoot(link) {
     let node = link;
@@ -30,13 +29,20 @@
     }
     return fallback;
   }
+  // 장바구니 줄 단위로 고유화한다. 줄 번호가 있으면 줄 번호로, 없으면 링크가 속한 영역 요소로 구분한다
+  // (P2-2c: 같은 상품 링크 주소라도 다른 줄·다른 판매자 영역이면 합치지 않음).
   function uniqueRoots() {
-    const byBasket = new Map();
+    const byLine = new Map();
     for (const link of document.querySelectorAll(PRODUCT_LINKS)) {
-      const key = basketKey(link);
-      if (!byBasket.has(key)) byBasket.set(key, { root: inferredRoot(link), link });
+      const root = inferredRoot(link);
+      const sequence = basketSequence(link, root);
+      const key = sequence ? `basket:${sequence}` : root;
+      if (!byLine.has(key)) byLine.set(key, { root, link, sequence });
     }
-    return [...byBasket.values()].filter(entry => B.visible(entry.root));
+    const entries = [...byLine.values()];
+    // 같은 영역을 줄 번호 있는 링크와 없는 링크가 함께 가리키면 한 줄로 본다.
+    return entries.filter((entry, index) => B.visible(entry.root)
+      && !entries.some((other, j) => j < index && other.root === entry.root));
   }
   // 수량은 data-log-body.order_quantity → 입력란 값 순으로 사용하고, 확인되지 않으면 null.
   function quantity(root) {
@@ -60,6 +66,17 @@
     const priceBox = root.querySelector('[id^="price_box_"]');
     return sellerKeyFromId(priceBox?.id);
   }
+  // P2-2c 식별 정보(§13-4). DOM 에서 읽은 값만 쓰고, 없으면 null + evidence 'none'.
+  function originOf(item, link, sequence) {
+    const href = String(link.href || '');
+    const number = href.match(/11st\.co\.kr\/products\/(\d+)/)?.[1];
+    const product = number ? { product: `products:${number}`, productEvidence: 'products-path' }
+      : href ? { product: `url:${href.split('#')[0]}`, productEvidence: 'url' } : { product: null, productEvidence: 'none' };
+    const seller = item.sellerKey && item.sellerKey !== UNVERIFIED_KEY ? { seller: `price_box:${item.sellerKey}`, sellerEvidence: 'price_box' } : { seller: null, sellerEvidence: 'none' };
+    const line = sequence ? { line: `basket:${sequence}`, lineEvidence: 'basket_sequence' } : { line: null, lineEvidence: 'none' };
+    const confidence = !product.product ? 'low' : line.line ? 'high' : 'medium';
+    return { v: 1, mall: '11번가', ...seller, ...product, variant: item.optionText || '', ...line, occ: 0, confidence };
+  }
   function productItem(entry, index) {
     const { root, link } = entry;
     const name = (link.getAttribute('name') || logBody(link).content_name || link.textContent || '')
@@ -82,9 +99,11 @@
     // P2-1: 옵션으로 표시된 글자만 읽는다(실제 11번가 옵션 표시 구조는 미검증 — 확인되지 않으면 비워 둠).
     const option = B.optionText(root, OPTION, { exclude: PRODUCT_LINKS });
     if (option) item.optionText = option;
+    item.origin = originOf(item, link, entry.sequence);
+    item.extracted = B.extractedOf(item);
     return item;
   }
-  function shippingItem(key, parsed, selectedFlag, index) {
+  function shippingItem(key, parsed, selectedFlag, index, group) {
     return {
       id: `11st-shipping-${Date.now()}-${index}`,
       selected: selectedFlag,
@@ -96,7 +115,7 @@
       source: '11번가',
       url: location.href,
       sellerKey: key,
-      shipping: { status: parsed.status, sellerKey: key, evidence: parsed.evidence }
+      shipping: { status: parsed.status, sellerKey: key, evidence: parsed.evidence, group }
     };
   }
   // 판매자별로 delivery_fee_sum_<판매자키> 요소를 찾아 상태를 판정한다.
@@ -109,6 +128,15 @@
     const feeElements = [...document.querySelectorAll('[id^="delivery_fee_sum_"]')].filter(B.visible);
     keys.forEach((key, index) => {
       const sellerSelected = products.some(item => item.sellerKey === key && item.selected);
+      // P2-2c 배송 그룹 식별 근거(§13-18): 판매자 키 + 그 판매자 상품 origin 키 + 근거 종류.
+      const hasFeeElement = key !== UNVERIFIED_KEY && feeElements.some(element => element.id === `delivery_fee_sum_${key}`);
+      const group = {
+        v: 1, mall: '11번가',
+        seller: key === UNVERIFIED_KEY ? null : `price_box:${key}`,
+        sellerEvidence: key === UNVERIFIED_KEY ? 'none' : hasFeeElement ? 'delivery_fee_sum' : 'price_box',
+        members: [...new Set(products.filter(item => item.sellerKey === key).map(item => B.memberKey(item.origin)))].sort(),
+        memberEvidence: key === UNVERIFIED_KEY ? 'unverified' : hasFeeElement ? 'delivery_fee_sum' : 'no-fee-element'
+      };
       let parsed;
       if (key === UNVERIFIED_KEY) {
         parsed = { status: 'unknown', amount: 0, evidence: '판매자 영역을 찾지 못함' };
@@ -121,17 +149,38 @@
       }
       groups.push({ sellerKey: key, status: parsed.status, amount: parsed.amount, selected: sellerSelected });
       if (parsed.status === 'free') return;
-      groups[groups.length - 1].item = shippingItem(key, parsed, sellerSelected, index);
+      groups[groups.length - 1].item = shippingItem(key, parsed, sellerSelected, index, group);
     });
     return groups;
   }
 
+  // P2-2c 추출 완전성 근거(§13-5). 정책 판단은 하지 않는다.
+  //  cards = 장바구니 줄 영역 수, mergedCards = 한 영역에 줄 번호가 둘 이상 섞인 경우의 수
+  function coverageOf(roots, candidates, products) {
+    const links = [...document.querySelectorAll(PRODUCT_LINKS)].filter(B.visible);
+    const unread = candidates.filter(item => !(item.name && item.totalPrice > 0))
+      .map(item => ({ reason: item.name ? '가격을 읽지 못함' : '품명을 읽지 못함' }));
+    for (const link of links) if (!roots.some(entry => entry.root.contains(link))) unread.push({ reason: '품목 영역으로 읽지 못한 링크' });
+    const mergedCards = roots.reduce((sum, entry) => {
+      const sequences = new Set([...entry.root.querySelectorAll(PRODUCT_LINKS)].map(link => basketSequence(link, entry.root)).filter(Boolean));
+      return sum + Math.max(0, sequences.size - 1);
+    }, 0);
+    const complete = links.length > 0 && unread.length === 0 && mergedCards === 0 && products.length > 0
+      && products.every(item => item.origin.confidence !== 'low');
+    return {
+      links: links.length, cards: roots.length, roots: roots.length, items: products.length,
+      excluded: [], unread, mergedCards, complete,
+      products: products.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
+    };
+  }
   window.ShopExtractors = window.ShopExtractors || {};
   window.ShopExtractors.elevenst = {
     matches: host => /(^|\.)11st\.co\.kr$/i.test(host),
     extract() {
       const roots = uniqueRoots();
-      const products = roots.map(productItem).filter(item => item.name && item.totalPrice > 0);
+      const candidates = roots.map(productItem);
+      const products = candidates.filter(item => item.name && item.totalPrice > 0);
+      B.assignOcc(products);
       const groups = shippingItems(products);
       const delivery = groups.map(group => group.item).filter(Boolean);
       return {
@@ -141,7 +190,8 @@
         namedItems: products.filter(item => item.name).length,
         pricedItems: products.filter(item => item.totalPrice > 0).length,
         shippingItems: delivery.length,
-        shippingGroups: groups.map(({ sellerKey, status, amount, selected }) => ({ sellerKey, status, amount, selected }))
+        shippingGroups: groups.map(({ sellerKey, status, amount, selected }) => ({ sellerKey, status, amount, selected })),
+        coverage: coverageOf(roots, candidates, products)
       };
     }
   };
