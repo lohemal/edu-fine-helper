@@ -659,3 +659,35 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 **테스트 결과(P2-2c 시점):** 신규 26건 통과. 기존 재현 테스트 중 OPT-R1 4·OPT-R2 2(P2-2b), MISS-5 2·MISS-6 2(P2-2b-R) 가 통과로 바뀌었다. 나머지 재현 테스트는 reconcile·상태 관리(P2-2d/e) 대상이다.
 
 **미검증(G0):** 운영 G마켓·11번가 DOM 의 goodscode·`/products/`·`basket_sequence`·`price_box`·`delivery_fee_sum`·`data-seller…` 존재와 안정성, 같은 goodscode 카드 표시 여부, 옵션 영역 안 수량 입력란 구조, `selected_value` 류 클래스 사용 여부. 모두 합성 DOM 으로만 확인했다.
+
+#### 13-21-1. P2-2c-R 결함 수정 기록 (Codex P2-2c 검증 P2C-C1~C5)
+
+> 설계 규칙은 바꾸지 않았다. C4 의 비교·병합 정책 코드 변경은 사용자 승인(B안: `shared/utils.js` comparable·mergeItems, `shared/coordinator.js` applyPatch 수렴 판정 1곳)에 따른 것이다. 테스트: `tests/unit/p2-2c-r.test.js`.
+
+| ID | 수정 | 남은 한계 |
+|---|---|---|
+| P2C-C1 | coverage 의 `cards` 를 품목 영역(roots)과 독립적으로 센다. 11번가는 화면의 수량 입력란(`input.input_count_modify`·`input[name^="qty_"]`) 수, G마켓은 수량 입력란을 가진 카드까지 포함한 카드 수. 어느 품목 영역에도 속하지 않는 수량 입력란(추출기가 인식하지 못한 장바구니 행)과 상품 링크를 읽지 못한 품목은 `unread`. 새 필드 `rowEvidence`(`quantity-controls`/`insufficient`)·`rowControls`. 수량 입력란이 없거나 수량 입력란 없는 품목 영역이 있으면 `insufficient` → `complete=false`. G마켓 카드 경계에 수량 입력란 카드를 포함해, 인식하지 못한 카드가 이웃 카드 품명으로 섞이던 문제도 해소 | 수량 입력란이 없는 장바구니(예: 기존 `gmarket-Q01-no-quantity.html`, 11번가 버튼형 수량)는 항상 `complete=false`(근거 부족). 운영 DOM 의 행·수량 입력란 구조는 G0 미검증 |
+| P2C-C2 | `QTY_PIECE` 정규식 오타(`\s`·`\d` 누락) 수정. 수량 입력란이 있는 옵션 영역에서 조각 전체가 수량 표현("수량", "2개", "2 개", "2")일 때만 뺀다. "용량 500ml", "2개입 세트", "구성: 3개" 는 옵션 값으로 남는다. 수량 입력란이 없는 영역은 지우지 않는다 | 같은 글자 조각 안의 "색상: 빨강 2개" 처럼 섞여 있으면 지우지 않는다(근거 부족) |
+| P2C-C3 | `variant`·`choice` 단독 클래스는 옵션 근거가 아니다. `selected`·`sel`·`variant`·`choice` 와 값 단어(`value`·`val`·`txt`·`text`)가 같은 요소에 있을 때만 값 역할로 보며, 그 경우에도 링크·이미지·선택지 목록(`li` 2개 이상)을 담은 요소는 제외(추천·선택 안내 영역) | 운영 DOM 클래스 사용은 G0 미검증 |
+| P2C-C4 | `mergeItems`: 사용자 편집 필드와 식별 메타데이터(origin·extracted·shipping.group)를 따로 3자 비교. 메타데이터는 한쪽만 변경 → 보존, 양쪽이 다르게 변경 → 기존 충돌 형식으로 보존. 삭제 판정은 전체 비교 유지. 조정자 `applyPatch` 의 '같은 값으로 수렴' 판정만 사용자 필드 비교로 바꿔 현재 값(최신 메타데이터)을 유지 | 아래 후속 설계 항목 |
+| P2C-C5 | 배송 그룹 `members` 를 정렬된 다중집합(같은 `product|variant|line` 복수 행이면 그 수만큼 반복)으로 보존. 순번·임의 값은 넣지 않는다 | — |
+
+**C4 비교 호출부 전수(수정 전 확인) 와 영향**
+
+| 위치 | 비교 | P2-2c-R 이후 |
+|---|---|---|
+| `shared/utils.js` `mergeItems` 양쪽 존재 분기(2곳) | 사용자 필드 + 메타데이터 3자 | 변경(승인) |
+| `shared/utils.js` `mergeItems` 삭제 분기(remote-deleted·local-deleted, 2곳) | 전체 비교(`comparable`) | 변경 없음 — 메타데이터 변경이 삭제로 조용히 사라지지 않음 |
+| `shared/coordinator.js` `applyPatch` 수렴(131행 부근) | 사용자 필드(`sameUser`) | 변경(승인) — 수렴 시 요청을 버리고 현재 값 유지 |
+| `shared/coordinator.js` `applyPatch` both-added(121행) | 전체 비교 | 변경 없음(승인 조건) |
+| `shared/coordinator.js` `applyResolve` stale(147행) | 전체 비교 | 변경 없음 — 메타데이터가 바뀌어도 stale 로 판정(보수적) |
+| `shared/store.js` `createEditorSync` `cmp`(6곳: 변경 감지·보낸 값·adopt) | 전체 비교 | 변경 없음(수정 금지 파일). 편집기는 메타데이터를 만들지 않으므로 메타데이터 차이는 다른 창 변경으로만 생기고, adopt 는 고치지 않은 품목을 새 값으로 바꿈 |
+| `editor/`·`popup/`·`background.js` | 비교 호출 없음(정규화만) | — |
+| `mergeItems` 사용처 | 제품 코드에서 호출 없음(테스트·`HelperUtils` 공개 함수) | — |
+
+**후속 설계 항목(P2-2d/e 전, 이번에 구현하지 않음)**
+1. 편집 중 다른 창(가져오기)이 식별 메타데이터만 바꿔 rev 가 오르면, 편집기의 낡은 baseRev 저장은 여전히 품목 단위 충돌(`both-modified`)로 보존된다(두 값 모두 남음, 테스트로 확인). §13-7 의 `baseItem` 필드 단위 rebase 로 해결한다.
+2. `applyResolve` 에서 incoming 을 고르면 품목을 incoming 으로 통째로 바꾸므로, incoming 의 옛 메타데이터가 현재 메타데이터를 덮을 수 있다(M8). 해결 시 메타데이터를 현재 값과 3자 병합하는 규칙이 필요하다.
+3. 조정자 both-added·resolve stale 은 전체 비교라 메타데이터 차이만으로도 충돌·stale 이 된다(보수적). 필요 시 사용자/메타데이터 분리 여부를 결정한다.
+4. 메타데이터 충돌(양쪽이 서로 다른 식별 정보)의 전용 충돌 종류·화면은 없다(기존 충돌 형식으로 보존). S1(식별 불확실)과의 관계를 정해야 한다.
+5. 팝업 signature·store `contentKey`·조정자 `hashOp` 에 coverage(및 seen·complete)를 함께 넣는 작업(P2-2d, Codex P2-2c 검증 §2·§7).
