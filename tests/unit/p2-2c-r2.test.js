@@ -180,3 +180,115 @@ test('P2CR-C4B 조정자: 현재 값(BOX + origin·extracted) vs 오래된 무�
   assert.deepEqual(item.origin, meta(null), 'incoming 해결로 origin 이 지워짐');
   assert.deepEqual(item.extracted, EXT, 'incoming 해결로 extracted 가 지워짐');
 });
+
+// ---- P2CR-C4B 필수 테스트(사용자 승인 A′안: 한쪽에만 있으면 보존, 양쪽이 서로 다르면 자동 해결 거부) ----------------
+// 충돌을 만든다: 기준 seed → 창1 이 firstItem 으로 저장(rev1) → 창2 가 낡은 baseRev 0 으로 secondItem 저장 → 충돌.
+async function conflictOf({ seed = withM(), firstItem, secondItem, deleteFirst = false }) {
+  const storage = createStorage(seedDraft([seed]));
+  const DS = await storeClient(storage);
+  if (deleteFirst) await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: seed.id, item: null, baseRev: 0 }] });
+  else await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: seed.id, item: firstItem, baseRev: 0 }] });
+  await settle(storage);
+  const conflict = await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: seed.id, item: secondItem, baseRev: 0 }] });
+  await settle(storage);
+  assert.equal(storage.keys('draftConflict:').length, 1, '전제: 충돌 기록');
+  const resolve = async choice => {
+    const result = await DS.submit({ type: 'resolve', source: 'editor', conflictId: conflict.requestId, choices: { [seed.id]: choice } });
+    await settle(storage);
+    return result;
+  };
+  return { storage, DS, conflictId: conflict.requestId, resolve };
+}
+const itemIn = (storage, id = 'a') => storage.data.draft.items.find(entry => entry.id === id) || null;
+// 거부 전후 비교용 스냅샷: draft(품목·revs·openConflicts·완료 기록 등 전체), 충돌 상세, 백업
+const snapshot = storage => JSON.stringify({
+  draft: storage.data.draft,
+  conflicts: storage.keys('draftConflict:').sort().map(key => [key, storage.data[key]]),
+  backups: storage.keys('draftBackup:').sort().map(key => [key, storage.data[key]])
+});
+
+test('P2CR-C4B 필수2: incoming 에만 메타데이터가 있으면 incoming 선택 시 그 메타데이터 보존', async () => {
+  const { storage, resolve } = await conflictOf({ seed: plain(), firstItem: plain({ option: 'BOX' }), secondItem: withM({ option: 'SET' }) });
+  const result = await resolve('incoming');
+  assert.equal(result.status, 'applied');
+  assert.equal(itemIn(storage).option, 'SET');
+  assert.deepEqual(itemIn(storage).origin, meta(null));
+  assert.deepEqual(itemIn(storage).extracted, EXT);
+});
+
+test('P2CR-C4B 필수3: 양쪽 메타데이터가 같으면 incoming 선택 시 그 값 보존', async () => {
+  const { storage, resolve } = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: withM({ option: 'SET' }) });
+  assert.equal((await resolve('incoming')).status, 'applied');
+  assert.equal(itemIn(storage).option, 'SET');
+  assert.deepEqual(itemIn(storage).origin, meta(null));
+});
+
+test('P2CR-C4B 필수4: 양쪽에 서로 다른 메타데이터(origin)가 있으면 자동 해결 거부 — 품목·열린 충돌·충돌 상세·백업·완료 기록 무변경, 요청은 정체되지 않음', async () => {
+  const { storage, resolve, conflictId } = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: withM({ option: 'SET', origin: meta('attr:data-seller=B') }) });
+  const before = snapshot(storage);
+  const result = await resolve('incoming');
+  assert.equal(result.status, 'invalid', `자동 해결됨: ${result.status}`);
+  assert.match(result.error || '', /식별 메타데이터/, '거부 사유 구분 불가');
+  assert.equal(snapshot(storage), before, '거부했는데 저장 내용이 부분 변경됨');
+  assert.ok(storage.data.draft.openConflicts?.[conflictId], '충돌이 열린 상태가 아님');
+  assert.deepEqual(storage.keys('draftOp:'), [], '해결 요청이 대기열에 정체');
+});
+
+test('P2CR-C4B 필수5: 일부 필드만 다르면(origin 같고 extracted 다름) 자동 해결 거부·무변경', async () => {
+  const { storage, resolve } = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: withM({ option: 'SET', extracted: EXT2 }) });
+  const before = snapshot(storage);
+  const result = await resolve('incoming');
+  assert.equal(result.status, 'invalid');
+  assert.equal(snapshot(storage), before);
+});
+
+test('P2CR-C4B 필수5: 배송비 행의 shipping.group 만 다르면 자동 해결 거부·무변경', async () => {
+  const group2 = { ...GROUP, members: ['goodscode:1|-|-', 'goodscode:2|-|-'] };
+  const { storage, resolve } = await conflictOf({ seed: ship(), firstItem: ship({ totalPrice: 2500 }), secondItem: ship({ totalPrice: 2000 }, group2) });
+  const before = snapshot(storage);
+  const result = await resolve('incoming');
+  assert.equal(result.status, 'invalid');
+  assert.equal(snapshot(storage), before);
+});
+
+test('P2CR-C4B 필수5 대조: 배송비 행에서 incoming 에 group 이 없으면(부재) 현재 group 보존하고 해결', async () => {
+  const { storage, resolve } = await conflictOf({ seed: ship(), firstItem: ship({ totalPrice: 2500 }), secondItem: ship({ totalPrice: 2000 }, null) });
+  assert.equal((await resolve('incoming')).status, 'applied');
+  assert.equal(itemIn(storage, 's').totalPrice, 2000);
+  assert.deepEqual(itemIn(storage, 's').shipping.group, GROUP);
+});
+
+test('P2CR-C4B 필수6: 충돌 뒤 현재 메타데이터가 바뀐 낡은 해결 요청은 기존처럼 stale(적용 안 함, 최신 메타데이터 유지)', async () => {
+  const { storage, DS, resolve } = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: plain({ option: 'SET' }) });
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: withM({ option: 'BOX', origin: meta('attr:data-seller=A') }), baseRev: storage.data.draft.revs.a }] });
+  await settle(storage);
+  const result = await resolve('incoming');
+  assert.equal(result.status, 'stale');
+  assert.equal(itemIn(storage).option, 'BOX');
+  assert.equal(itemIn(storage).origin.seller, 'attr:data-seller=A');
+});
+
+test('P2CR-C4B 필수7: deleted-here(incoming=삭제) 해결 — incoming 선택은 삭제, current 선택은 유지(기존 동작)', async () => {
+  const del = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: null });
+  assert.equal((await del.resolve('incoming')).status, 'applied');
+  assert.equal(itemIn(del.storage), null);
+  const keep = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: null });
+  assert.equal((await keep.resolve('current')).status, 'applied');
+  assert.equal(itemIn(keep.storage).option, 'BOX');
+  assert.deepEqual(itemIn(keep.storage).origin, meta(null));
+});
+
+test('P2CR-C4B 필수7: deleted-elsewhere(current 없음) 해결 — incoming 선택은 incoming 그대로 다시 추가(기존 동작)', async () => {
+  const { storage, resolve } = await conflictOf({ deleteFirst: true, secondItem: withM({ option: 'SET' }) });
+  assert.equal((await resolve('incoming')).status, 'applied');
+  assert.deepEqual(itemIn(storage), withM({ option: 'SET' }));
+});
+
+test('P2CR-C4B 필수8: 메타데이터 없는 P1 품목의 incoming/current 해결 결과는 기존과 완전히 같다', async () => {
+  const incoming = await conflictOf({ seed: plain(), firstItem: plain({ option: 'BOX' }), secondItem: plain({ option: 'SET' }) });
+  assert.equal((await incoming.resolve('incoming')).status, 'applied');
+  assert.deepEqual(itemIn(incoming.storage), plain({ option: 'SET' }), 'incoming 값과 다름');
+  const current = await conflictOf({ seed: plain(), firstItem: plain({ option: 'BOX' }), secondItem: plain({ option: 'SET' }) });
+  assert.equal((await current.resolve('current')).status, 'applied');
+  assert.deepEqual(itemIn(current.storage), plain({ option: 'BOX' }));
+});
