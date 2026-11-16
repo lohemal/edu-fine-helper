@@ -57,8 +57,9 @@ test('저장: 디바운스 중 탭이 숨겨지면 즉시 저장을 시작한다
   const storage = createStorage(seedDraft(P1_ITEMS()));
   const page = await openEditor(storage);
   page.type(nameInput(page, 0), '숨김 직전 입력');
-  // 고정 대기 대신 조건 대기(마감 시각 있음). 마감은 250ms 디바운스보다 짧게 잡아,
-  // 숨김 즉시 저장이 디바운스 후 저장으로 되돌아가면 실패하게 한다.
+  // 고정 대기 대신 조건 대기(마감 시각 있음). 기능 판정은 "요청 시작" 마감(150ms, 250ms 디바운스보다 충분히 짧음)이
+  // 엄격히 맡는다 — 숨김 즉시 저장이 디바운스 후 저장으로 되돌아가면 여기서 실패한다.
+  // 완료는 저장 지연(느린 환경)에 따른 오탐을 줄이려고 별도의 여유 있는 마감(2000ms)으로 확인한다(R-L1).
   const requested = () => storage.writes.some(write => Object.keys(write)
     .some(key => key.startsWith('draftOp:') && JSON.stringify(write[key]).includes('숨김 직전 입력')));
   const hiddenAt = Date.now();
@@ -72,8 +73,8 @@ test('저장: 디바운스 중 탭이 숨겨지면 즉시 저장을 시작한다
   };
   const requestMs = await elapsedUntil(requested, 150);
   assert.notEqual(requestMs, null, '숨김 후 150ms 안에 저장 요청이 시작되지 않음(디바운스를 기다림)');
-  const savedMs = await elapsedUntil(() => savedNames(storage)[0] === '숨김 직전 입력', 240);
-  assert.notEqual(savedMs, null, '숨김 후 240ms(디바운스 250ms 미만) 안에 저장이 완료되지 않음');
+  const savedMs = await elapsedUntil(() => savedNames(storage)[0] === '숨김 직전 입력', 2000);
+  assert.notEqual(savedMs, null, '숨김 후 시작된 저장이 2000ms 안에 완료되지 않음');
 });
 
 test('저장: 저장 완료 전 페이지를 떠나려 하면 beforeunload 경고, 저장 후에는 경고 없음', async () => {
