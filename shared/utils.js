@@ -165,23 +165,46 @@
     if (normalized.shipping) delete normalized.shipping.group;
     return JSON.stringify(normalized);
   };
-  const metaComparable = item => {
-    const normalized = normalizeItem({ ...item, id: item.id || 'noid' });
-    return JSON.stringify([normalized.origin ?? null, normalized.extracted ?? null, normalized.shipping?.group ?? null]);
+  // P2CR-C4A: 메타데이터는 필드(origin·extracted·shipping.group)마다 따로 3자 병합한다. 식별 메타데이터는 사용자가
+  // 편집하지 않으므로 "없음"(오래된 창·v1.1.1 데이터)은 삭제 의사가 아니라 의견 없음으로 본다.
+  //  양쪽에 있음: 같으면 그 값, 한쪽이 기준과 같으면 다른 쪽(변경 보존), 둘 다 기준과 다르면 충돌(임의 선택 금지)
+  //  한쪽에만 있음: 그 값 / 양쪽에 없음: 기준 값(기준에도 없으면 없음)
+  const META_FIELDS = [['origin', item => item?.origin], ['extracted', item => item?.extracted], ['group', item => item?.shipping?.group]];
+  const metaValue = (item, get) => {
+    const value = get(item);
+    return value && typeof value === 'object' ? JSON.stringify(value) : undefined;
   };
-  // picked 의 사용자 필드에 source 의 메타데이터를 얹는다(source 가 picked 이면 그대로).
-  const withMeta = (picked, source) => {
-    if (picked === source) return picked;
+  const mergeMetaField = (vb, vl, vr) => {
+    if (vl !== undefined && vr !== undefined) {
+      if (vl === vr || (vb !== undefined && vl === vb)) return { value: vr };
+      if (vb !== undefined && vr === vb) return { value: vl };
+      return { conflict: true };
+    }
+    if (vl !== undefined) return { value: vl };
+    if (vr !== undefined) return { value: vr };
+    return { value: vb };
+  };
+  // picked(사용자 필드 판정 결과)에 필드별 병합 메타데이터를 얹는다. 바뀌는 것이 없으면 picked 그대로(메타데이터 없는
+  // P1 품목은 결과가 완전히 같음). 충돌 필드가 하나라도 있으면 null.
+  const withMergedMeta = (picked, b, l, r) => {
+    const merged = {};
+    for (const [field, get] of META_FIELDS) {
+      const result = mergeMetaField(b ? metaValue(b, get) : undefined, metaValue(l, get), metaValue(r, get));
+      if (result.conflict) return null;
+      merged[field] = result.value;
+    }
+    const unchanged = META_FIELDS.every(([field, get]) => merged[field] === metaValue(picked, get))
+      && (merged.group === undefined || (picked.shipping && typeof picked.shipping === 'object'));
+    if (unchanged) return picked;
     const out = { ...picked };
     for (const field of ['origin', 'extracted']) {
-      if (source[field] === undefined) delete out[field];
-      else out[field] = metaCopy(source[field]);
+      if (merged[field] === undefined) delete out[field];
+      else out[field] = JSON.parse(merged[field]);
     }
     if (out.shipping && typeof out.shipping === 'object') {
       out.shipping = { ...out.shipping };
-      const group = metaCopy(source.shipping?.group);
-      if (group) out.shipping.group = group;
-      else delete out.shipping.group;
+      if (merged.group === undefined) delete out.shipping.group;
+      else out.shipping.group = JSON.parse(merged.group);
     }
     return out;
   };
@@ -192,7 +215,6 @@
     const R = index(remoteItems);
     const same = (a, b) => comparable(a) === comparable(b);
     const sameUser = (a, b) => userComparable(a) === userComparable(b);
-    const sameMeta = (a, b) => metaComparable(a) === metaComparable(b);
     const decide = key => {
       const b = B.get(key);
       const l = L.get(key);
@@ -201,9 +223,8 @@
         const conflict = { conflict: { key, kind: b ? 'both-modified' : 'both-added', local: l, remote: r } };
         const picked = sameUser(l, r) || (b && sameUser(l, b)) ? r : b && sameUser(r, b) ? l : null;
         if (!picked) return conflict;
-        const metaSource = sameMeta(l, r) || (b && sameMeta(l, b)) ? r : b && sameMeta(r, b) ? l : null;
-        if (!metaSource) return conflict;
-        return { item: withMeta(picked, metaSource) };
+        const item = withMergedMeta(picked, b, l, r);
+        return item ? { item } : conflict;
       }
       if (l) {
         if (!b) return { item: l };
