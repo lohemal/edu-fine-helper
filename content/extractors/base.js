@@ -177,8 +177,12 @@
   const SELECTED_TOKENS = new Set(['selected', 'sel']);
   const VALUE_TOKENS = new Set(['value', 'val', 'txt', 'text']);
   const VARIANT_TOKENS = new Set(['variant', 'variants', 'choice', 'choices']);
-  // 수량 입력란을 가진 옵션 요소 안의 수량 라벨·단위 글자
-  const QTY_PIECE = /^(?:수량(?:s*변경)?|개|ea|d{1,5}s*개?)$/i;
+  // 값 역할이 확인되지 않은(option 단어 없이 selected/variant/choice 로만 인정한) 후보에 대한 구조 조건:
+  // 다른 상품 링크·이미지(추천 영역)나 여러 선택지 목록(li 2개 이상)을 담은 요소는 선택된 값이 아니다(P2C-C3).
+  const VALUE_ROLE_BLOCK = 'a[href],img';
+  // 수량 입력란을 가진 옵션 요소 안의 수량 라벨·단위 글자(조각 전체가 수량 표현일 때만: "수량", "2개", "2 개", "2").
+  // "용량 500ml", "2개입 세트", "구성: 3개" 처럼 다른 글자와 함께 있는 조각은 옵션 값으로 둔다(P2C-C2).
+  const QTY_PIECE = /^(?:수량(?:\s*변경)?|개|ea|\d{1,5}\s*개?)$/i;
   const NON_VALUE_TOKENS = new Set([
     // 안내
     'notice', 'noti', 'guide', 'help', 'tip', 'tooltip', 'desc', 'description', 'caution', 'warning', 'warn', 'msg', 'message', 'alert', 'announce', 'banner',
@@ -197,25 +201,30 @@
     .replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   const nonValueClass = el => classTokens(el).some(token => NON_VALUE_TOKENS.has(token));
   // el 부터 범위 직전 조상까지(el 이 범위 자신이면 범위만) 클래스 의미를 본다.
+  //  'option' : option·opt 단어(기존 근거)
+  //  'value'  : 같은 요소에 selected·sel·variant·choice 와 값 단어(value·val·txt·text)가 함께 있음(P2C-C3: variant·choice
+  //             단독은 근거가 아님 — 추천 상품·선택 안내 영역 오탐 방지). selected·sel 단독도 근거가 아님.
   const optionContext = (el, scope) => {
-    let hasOption = false;
+    let kind = false;
     for (let node = el; node; node = node.parentElement) {
       if (node === scope && el !== scope) break;
       if (nonValueClass(node)) return false;
       const tokens = classTokens(node);
-      if (tokens.some(token => OPTION_TOKEN.test(token) || VARIANT_TOKENS.has(token))
-        || (tokens.some(token => SELECTED_TOKENS.has(token)) && tokens.some(token => VALUE_TOKENS.has(token)))) hasOption = true;
+      if (tokens.some(token => OPTION_TOKEN.test(token))) kind = 'option';
+      else if (!kind && tokens.some(token => SELECTED_TOKENS.has(token) || VARIANT_TOKENS.has(token))
+        && tokens.some(token => VALUE_TOKENS.has(token))) kind = 'value';
       if (node === scope) break;
     }
-    return hasOption;
+    return kind;
   };
+  const valueRoleShape = el => !el.querySelector(VALUE_ROLE_BLOCK) && el.querySelectorAll('li').length < 2;
   const meaningfulPiece = text => text && !OPTION_UI_LABEL.test(text) && !OPTION_GUIDE.test(text);
   const optionText = (scope, selectors, { exclude = '' } = {}) => {
     if (!scope?.querySelectorAll || !selectors?.length) return '';
     const selector = selectors.join(',');
     const isCandidate = el => visible(el) && !el.matches(OPTION_SKIP) && !el.querySelector('input[type="checkbox"]')
       && !(exclude && (el.matches(exclude) || el.querySelector(exclude)))
-      && optionContext(el, scope);
+      && (kind => kind === 'option' || (kind === 'value' && valueRoleShape(el)))(optionContext(el, scope));
     const all = [...(scope.matches?.(selector) ? [scope] : []), ...scope.querySelectorAll(selector)].filter(isCandidate);
     const innermost = all.filter(el => !all.some(other => other !== el && el.contains(other)));
     const parts = [];

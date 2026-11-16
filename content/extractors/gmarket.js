@@ -12,11 +12,12 @@
   const TOTAL = ['.box__price-total .text__value', '.box__price-seller .text__value', '.item_price .price', '.item-price', '.price_end', '[class*="total-price"]', '[class*="price"] .text__value', '[class*="price"] strong', '[class*="price"]'];
   const QTY_CONTROLS = 'input.text__count,input[class*="count"],input[name*="quantity"],input[class*="quantity"],input[class*="qty"],select[name*="quantity"],[class*="quantity"] input,[class*="count"] input';
   const UNVERIFIED_KEY = 'gm-unverified';
-  // P2-2c: 상품 카드 경계. 상품 링크를 가진 가장 안쪽 카드형 요소(ITEM_SELECTORS·LI·TR)를 카드 하나로 본다.
+  // P2-2c: 상품 카드 경계. 상품 링크 또는 수량 입력란을 가진 가장 안쪽 카드형 요소(ITEM_SELECTORS·LI·TR)를 카드 하나로 본다.
+  // P2C-C1: 상품 링크 형식을 인식하지 못한 카드도 수량 입력란으로 행을 세어, 다른 카드와 합치거나 놓치지 않는다.
   const CARD = [...ITEM_SELECTORS, 'li', 'tr'].join(',');
   function innermostCards(node) {
     const all = [...(node.matches?.(CARD) ? [node] : []), ...(node.querySelectorAll?.(CARD) || [])]
-      .filter(card => card.querySelector?.(PRODUCT_LINKS) || card.matches?.(PRODUCT_LINKS));
+      .filter(card => card.querySelector?.(PRODUCT_LINKS) || card.matches?.(PRODUCT_LINKS) || card.querySelector?.(QTY_CONTROLS));
     return all.filter(card => !all.some(other => other !== card && card.contains(other)));
   }
   const cardOf = (link, cards) => cards.find(card => card.contains(link)) || null;
@@ -356,6 +357,9 @@
   //  links: 보이는 상품 링크 수 / cards: 상품 링크를 가진 가장 안쪽 카드 수 / roots: 품목을 만든 영역 수 / items: 상품 품목 수
   //  excluded: 명시 규칙으로 뺀 영역(가격·혜택 문구) / unread: 품명·가격·카드 경계를 읽지 못한 것
   //  mergedCards: 한 영역에 들어간 카드 수 - 1 의 합 / products: 선택 여부와 무관한 모든 상품의 originKey·선택 여부
+  //  rowEvidence(P2C-C1): 행 수를 상품 링크와 독립적으로 셀 근거. 화면의 수량 입력란이 있고 모든 품목 영역에 수량 입력란이
+  //    있으면 'quantity-controls', 아니면 'insufficient'(완전 판독으로 보지 않음). 어느 품목 영역에도 속하지 않는
+  //    수량 입력란은 추출기가 인식하지 못한 장바구니 행이다(unread).
   function gmarketCoverage(roots, candidates, productItems) {
     const links = [...document.querySelectorAll(PRODUCT_LINKS)].filter(a => /gmarket|goodscode|\/Item\?/i.test(a.href || '') && B.visible(a));
     const cards = innermostCards(document.body).filter(B.visible);
@@ -363,6 +367,11 @@
     const unread = [];
     for (const link of links) if (!cardOf(link, cards)) unread.push({ reason: '상품 카드 경계를 찾지 못함' });
     for (const card of cards) if (!roots.some(root => root.contains(card) || card.contains(root))) unread.push({ reason: '품목 영역으로 읽지 못한 카드' });
+    // 상품 식별값(상품 링크)을 읽지 못한 품목도 '식별값을 읽지 못한 영역'(§13-5)이다.
+    for (const item of productItems) if (!item.origin.product) unread.push({ reason: '상품 식별값(상품 링크)을 읽지 못함' });
+    const rowControls = quantityControls(document.body);
+    for (const control of rowControls) if (!roots.some(root => root.contains(control))) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
+    const rowEvidence = rowControls.length > 0 && roots.every(root => quantityControls(root).length > 0) ? 'quantity-controls' : 'insufficient';
     const mergedCards = roots.reduce((sum, root) => sum + Math.max(0, cards.filter(card => root.contains(card)).length - 1), 0);
     for (const item of candidates) {
       if (isRealProduct(item)) continue;
@@ -371,10 +380,10 @@
       else unread.push({ reason: compact ? '가격을 읽지 못함' : '품명을 읽지 못함' });
     }
     const complete = links.length > 0 && unread.length === 0 && mergedCards === 0 && productItems.length > 0
-      && productItems.every(item => item.origin.confidence !== 'low');
+      && rowEvidence === 'quantity-controls' && productItems.every(item => item.origin.confidence !== 'low');
     return {
       links: links.length, cards: cards.length, roots: roots.length, items: productItems.length,
-      excluded, unread, mergedCards, complete,
+      excluded, unread, mergedCards, rowEvidence, rowControls: rowControls.length, complete,
       products: productItems.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
     };
   }
@@ -418,7 +427,7 @@
         const seller = group.memberEvidence !== 'unverified' && sellers.length === 1 && sellers[0] ? sellers[0] : null;
         group.identity = {
           v: 1, mall: 'G마켓', seller, sellerEvidence: seller ? 'attr' : 'none',
-          members: [...new Set(members.map(item => B.memberKey(item.origin)))].sort(),
+          members: members.map(item => B.memberKey(item.origin)).sort(),
           memberEvidence: group.memberEvidence
         };
       });
