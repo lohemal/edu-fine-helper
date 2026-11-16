@@ -691,3 +691,51 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 3. 조정자 both-added·resolve stale 은 전체 비교라 메타데이터 차이만으로도 충돌·stale 이 된다(보수적). 필요 시 사용자/메타데이터 분리 여부를 결정한다.
 4. 메타데이터 충돌(양쪽이 서로 다른 식별 정보)의 전용 충돌 종류·화면은 없다(기존 충돌 형식으로 보존). S1(식별 불확실)과의 관계를 정해야 한다.
 5. 팝업 signature·store `contentKey`·조정자 `hashOp` 에 coverage(및 seen·complete)를 함께 넣는 작업(P2-2d, Codex P2-2c 검증 §2·§7).
+
+#### 13-21-2. P2-2c-R2 결함 수정 기록 (Codex P2-2c-R 검증 P2CR-C1·C4A·C4B·C1-UX)
+
+> 설계 규칙은 바꾸지 않았다. C4A 는 기존 승인 범위(`mergeItems` 메타데이터 병합 보조), C4B 는 사용자 승인 A′안(`applyResolve` incoming 분기 1곳)에 따른 것이다. 테스트: `tests/unit/p2-2c-r2.test.js`.
+
+**P2CR-C1 (11번가 미인식 행):** coverage `cards` 를 행 컨테이너(`.prd_item`, 합성 fixture 기준 — G0 미검증) 수로 독립 계수한다. 품목 영역이 없는 행 컨테이너(상품 링크·수량 입력란이 없는 판독 실패 행 포함)는 `unread`(추출기가 인식하지 못한 장바구니 행). 행 컨테이너가 없거나 컨테이너 밖에서 읽힌 품목 영역이 있으면 컨테이너 경계를 신뢰할 수 없어 `rowEvidence: 'insufficient'`(complete=false). 새 필드 `rowContainers`. G마켓은 알려진 카드(ITEM_SELECTORS) 안의 판독 실패 카드를 이미 `complete=false` 로 처리하므로 코드 변경 없음 — 알려진 카드 selector 밖에 있고 상품 링크·수량 입력란도 없는 운영 행은 추출기가 알 수 없으므로 G0 에서 확인한다.
+
+**P2CR-C4A (`mergeItems` 메타데이터 부재):** 필드(origin·extracted·shipping.group)마다 따로 3자 병합한다. 식별 메타데이터는 사용자가 편집하지 않으므로 부재는 삭제 의사가 아니다.
+
+| 기준 | 로컬 | 원격 | 결과 |
+|---|---|---|---|
+| 무관 | X | X | X |
+| X | X | Y | Y (원격 변경 보존) |
+| X | Y | X | Y (로컬 변경 보존) |
+| X | Y | Z | 충돌(기존 both-modified 형식, 임의 선택 없음) |
+| 없음 | Y | Z | 충돌(both-modified/both-added) |
+| 무관 | X | 없음 | X |
+| 무관 | 없음 | X | X |
+| X | 없음 | 없음 | X (기준 보존) |
+| 없음 | 없음 | 없음 | 없음(메타데이터 없는 P1 품목 — 결과 품목 그대로) |
+
+사용자 필드 판정·삭제 분기(전체 비교)·`mergeKey`·`finalizeMerge`·`comparable` 은 변경 없음. 필드 하나라도 충돌이면 품목 전체를 기존 충돌로 보존한다.
+
+**P2CR-C4B (`applyResolve` incoming 해결):** incoming 선택 + 현재 품목 있음 + incoming 이 삭제가 아닌 경우만, 사용자 필드는 incoming, 메타데이터는 필드별로 아래와 같이 정한다.
+
+| 현재 | incoming | 결과 |
+|---|---|---|
+| X | 없음 | X 보존 |
+| 없음 | X | X 보존 |
+| X | X | X |
+| X | Y | **자동 해결 거부**(충돌 열린 채 유지) |
+| 없음 | 없음 | 없음(P1 품목 결과 동일) |
+
+- 거부 판단은 품목을 바꾸기 전에 기록의 모든 incoming 선택 품목에 대해 한다(부분 변경 없음).
+- 거부 기록 방식: 기존 `invalid` 결과 경로를 재사용한다. 이 경로는 요청 키만 정리하고 draft(품목·revs·openConflicts·완료 기록)·충돌 상세·백업을 쓰지 않는다(스냅샷 테스트로 확인). 결과는 `{ status: 'invalid', error: '식별 메타데이터 충돌로 자동 해결할 수 없습니다(…). 충돌은 그대로 열려 있습니다.' }` 로 돌려준다. 새 status·새 저장 키를 만들지 않았다(이유: 기존 체계 안에서 끝나고 대기열에 정체되지 않으며, 사유 문자열로 기존 '선택 누락' invalid 와 구분 가능).
+- 편집기 충돌 창은 `invalid` 결과에 고정 문구("모든 품목의 값을 선택해 주세요.")를 보여 주므로 새 사유가 화면에 그대로 드러나지 않는다(`editor/` 변경은 승인 범위 밖 — 열린 질문).
+- 변경 없는 경로: stale(충돌 뒤 현재 값·메타데이터 변경 → 적용 안 함), deleted-here(incoming=삭제), deleted-elsewhere(현재 없음 → incoming 그대로), current 선택, `applyLegacyResolve`(P1-R2 형식 기록, 전체 목록 교체 — 메타데이터 이전 시대 기록에만 해당).
+
+**P2CR-C1-UX (기록만, 코드 변경 없음):** coverage 의 행 수 근거가 수량 입력란(`input`)에만 묶여 있어, 수량을 버튼(`button`)이나 고정 텍스트로 표시하는 장바구니는 정상이어도 항상 `rowEvidence: 'insufficient'` → `complete=false` 가 된다. 재현 조건: 11번가 행에 `input.input_count_modify`/`input[name^="qty_"]` 가 없고 `button.btn_count_modify` 만 있음, 또는 G마켓 카드에 `QTY_CONTROLS` 에 해당하는 입력란이 없음(예: `gmarket-Q01-no-quantity.html`). P2-2d 에서 S3 정책을 켜면 상시 불완전 판독(과잉 S3)이 될 수 있으므로, G0 로 운영 DOM 의 수량 표시 구조를 확인하기 전에는 버튼·고정 텍스트를 판독 성공 근거로 확정하지 않는다.
+
+**후속 설계 항목(P2-2d/e 전, 이번에 구현하지 않음)** — 13-21-1 의 5건에 더해:
+1. 메타데이터 부재와 명시적 삭제(tombstone)의 의미 — 현재는 부재를 항상 "의견 없음"으로 본다. 식별 정보를 의도적으로 지워야 하는 경우의 표기 필요 여부.
+2. 식별 메타데이터의 출처(provenance)와 충돌 처리 — 서로 다른 메타데이터 충돌의 전용 종류·해결 화면, S1 과의 관계(C4B 거부 시 사용자 안내 포함).
+3. 장바구니 전체 행 판단 기준과 G0 — 11번가 `.prd_item`·G마켓 카드 selector 의 운영 DOM 확인, selector 밖 행의 처리.
+4. 버튼·고정 텍스트 수량 표시의 판독 근거(P2CR-C1-UX).
+5. R2-H1 S1 상세 원자적 저장(generation/포인터), R2-M1 배송비 무료·유료 확인 충돌, R2-M3 실패 주입·상태 전이 테스트.
+6. 판독 근거(coverage·seen·complete)를 포함한 팝업 서명·store `contentKey`·조정자 `hashOp` 공통화.
+7. 사용자 결정 Q1~Q4 의 설계 반영과 기존 테스트(Q2 5건, R2 #9) 정합성 정리.
