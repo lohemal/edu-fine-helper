@@ -70,7 +70,8 @@ $('extractBtn').addEventListener('click', async () => {
     // P1-R3: draft 를 직접 쓰지 않고 가져오기 요청을 background 단일 작성자에게 보낸다.
     // 다시 가져오면 해당 쇼핑몰 품목을 현재 장바구니의 체크 상태로 교체한다(직접 추가·다른 쇼핑몰 품목 유지).
     // 같은 장바구니 내용으로 다시 누르면(직전 요청이 실패·대기) 같은 requestId 로 재시도해 중복 적용을 막는다.
-    const op = { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen };
+    // P2-2c: 추출기의 추출 완전성 근거(coverage, 설계 §13-5)를 그대로 전달한다(판단은 P2-2d 의 조정자 몫).
+    const op = { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen, ...(result.coverage ? { coverage: result.coverage } : {}) };
     const signature = JSON.stringify([op.mall, chosen.map(HelperUtils.dedupKey)]);
     if (!importRequest || importRequest.signature !== signature || importRequest.done) {
       // 재시도 때 내용(baseSeq 포함)이 바뀌면 같은 requestId 의 다른 요청으로 보관되므로, 처음 만든 요청을 그대로 다시 보낸다.

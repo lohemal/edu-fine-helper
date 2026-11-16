@@ -3,6 +3,9 @@
   const SHIPPING_NAME = '배송비';
   const SHIPPING_STATUSES = ['paid', 'free', 'unknown'];
   const isShipping = item => Boolean(item && item.shipping && typeof item.shipping === 'object');
+  // P2-2c: 추출기가 만든 식별 메타데이터(origin·extracted·shipping.group, 설계 §13-4·§13-18)는 사용자가 편집하지 않으며
+  // 정규화에서 그대로 보존한다(값을 만들거나 고치지 않음). 객체가 아니면 버린다.
+  const metaCopy = value => (value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : undefined);
   const cleanName = value => String(value || '').replace(/^\s*상품명\s*[:：]\s*/i, '').trim();
 
   // 배송비 상태 모델 { status: 'paid'|'free'|'unknown', sellerKey, evidence, confirmedByUser? }
@@ -19,6 +22,8 @@
       evidence: String(previous.evidence || '').slice(0, 80)
     };
     if (previous.confirmedByUser) shipping.confirmedByUser = true;
+    const group = metaCopy(previous.group);
+    if (group) shipping.group = group;
     return shipping;
   };
 
@@ -59,6 +64,10 @@
     if (quantityUnknown) normalized.quantityStatus = 'unknown';
     if (item.sellerKey) normalized.sellerKey = String(item.sellerKey);
     if (shippingRow) normalized.shipping = normalizeShipping(item, totalPrice);
+    const origin = metaCopy(item.origin);
+    const extracted = metaCopy(item.extracted);
+    if (origin) normalized.origin = origin;
+    if (extracted) normalized.extracted = extracted;
     return normalized;
   };
 

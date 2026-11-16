@@ -192,7 +192,8 @@ test('P2-2c/2 팝업은 추출 coverage 를 가져오기 요청에 그대로 담
   popup.close();
   await waitFor(() => storage.keys('draftOp:').length === 0);
   const opWrite = storage.writes.flatMap(write => Object.entries(write)).find(([key, value]) => key.startsWith('draftOp:') && value.type === 'import');
-  assert.deepEqual(opWrite?.[1].coverage, result.coverage, '요청에 coverage 없음');
+  // 쓰기 기록은 팝업 창(jsdom)의 객체 참조이므로 순수 데이터로 바꿔 비교한다.
+  assert.deepEqual(JSON.parse(JSON.stringify(opWrite?.[1].coverage ?? null)), result.coverage, '요청에 coverage 없음');
   const [stored] = storage.data.draft.items.filter(item => !item.shipping);
   assert.equal(stored.origin?.product, 'goodscode:9141');
   assert.equal(stored.extracted?.totalPrice, 3000);
