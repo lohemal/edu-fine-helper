@@ -109,15 +109,20 @@ test('MISS-1/M1 G마켓 legacy: 보조 대응이 안 되는(URL 없음) 규격 B
 });
 
 // ---- 누락 2 / NEW-L1: 판매자만 다른 같은 상품 (N2) -------------------------------------------------
-test('NEW-L1/NEW-H1 G마켓: 같은 goodscode 를 판매자 A·B 묶음이 각각 표시하면(이름·가격 같음) 두 품목으로 추출·저장', async () => {
+test('NEW-L1/NEW-H1/R-L2 G마켓: 같은 goodscode 를 판매자 A·B 묶음이 각각 표시하면(이름·가격 같음) 두 품목으로 추출·저장', async () => {
   const html = gCart([
     gSeller([gCard({ code: 9201, name: '[테스트] A4 복사용지' })], 'A'),
     gSeller([gCard({ code: 9201, name: '[테스트] A4 복사용지' })], 'B')
   ]);
-  assert.equal(productsOf(cartOf(html, 'G마켓')).length, 2, '추출 단계에서 판매자 B 카드가 합쳐짐');
+  const extracted = productsOf(cartOf(html, 'G마켓'));
+  assert.equal(extracted.length, 2, '추출 단계에서 판매자 B 카드가 합쳐짐');
+  // R-L2: 판매자 근거(sellerAnchor 의 data-seller 속성, §13-4)가 A/B 로 다르게 추출되어야 한다 — 판매자를 무시하고
+  // 순번(occ)만으로 나눈 구현은 여기서 실패한다.
+  assert.deepEqual(extracted.map(item => item.origin?.seller), ['attr:data-seller=A', 'attr:data-seller=B'], 'R-L2: 추출 단계 판매자 근거');
   const storage = createStorage();
   await importCart(storage, html);
   assert.equal(productsIn(storage, 'G마켓').length, 2, '저장 단계');
+  assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.origin?.seller), ['attr:data-seller=A', 'attr:data-seller=B'], 'R-L2: 저장 단계 판매자 근거');
 });
 
 test('NEW-L1 11번가: 같은 상품 번호·장바구니 줄 번호 없음, 판매자(s1·s2)만 다른 두 줄 → 두 품목으로 추출·저장', async () => {
@@ -213,22 +218,31 @@ test('MISS-4/M3/S3 G마켓: 한 상품의 가격을 읽지 못한 불완전 추�
   assert.deepEqual(conflictRecords(storage), [], 'S3 를 저장 충돌(S2)로 섞음');
 });
 
-test('MISS-4/M11 회귀: 완전 판독에서 장바구니에서 사라진(사용자 입력 없는) 상품은 확인 없이 제거된다', async () => {
+// WEAK #11 보강(P2-2b-R2): 결정 ③ B(M13) 이후 "제거"는 삭제가 아니라 Excel 제외 상태 전환이다.
+test('MISS-4/M11·M13 회귀(WEAK #11 보강): 완전 판독에서 장바구니에서 사라진(사용자 입력 없는) 상품은 확인 없이 Excel 제외로 바뀌고, 남은 상품은 id·메타데이터 유지, S1·S2·S3 없음', async () => {
   const storage = createStorage();
-  await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' }), gCard({ code: 9512, name: '[테스트] 지운 상품' })])]));
-  await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' })])]));
-  assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.name), ['[테스트] 남는 상품']);
+  await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' }), gCard({ code: 9512, name: '[테스트] 지운 상품' })])]), { ids: ['keep', 'gone'] });
+  await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' })])]), { ids: ['new-keep'] });
+  const active = productsIn(storage, 'G마켓').filter(item => !item.excluded);
+  assert.deepEqual(active.map(item => item.id), ['keep'], '남은 상품의 id 유지');
+  assert.ok(active[0].origin && active[0].extracted, '남은 상품의 origin·extracted');
+  assert.equal(itemOf(storage, 'gone')?.excluded?.reason, 'removed-from-cart', '사라진 상품은 삭제가 아니라 Excel 제외');
   assert.deepEqual(conflictRecords(storage), []);
   assert.deepEqual(identityReviews(storage), []);
+  assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined, 'S3 상태 없음');
 });
 
-test('MISS-4/M11 회귀: 다시 가져오기에서 새로 담은 상품은 확인 없이 추가된다', async () => {
+// WEAK #12 보강(P2-2b-R2): 기존 품목 id 유지, 새 품목의 origin·extracted 생성, 상태 정리까지 확인.
+test('MISS-4/M11 회귀(WEAK #12 보강): 다시 가져오기에서 새로 담은 상품은 확인 없이 추가되고(origin·extracted 생성), 기존 상품 id 는 유지, S1·S2·S3 없음', async () => {
   const storage = createStorage();
-  await importCart(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' })])]));
-  await importCart(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' }), gCard({ code: 9522, name: '[테스트] 새 상품' })])]));
-  assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.name), ['[테스트] 기존 상품', '[테스트] 새 상품']);
+  await importCart(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' })])]), { ids: ['old'] });
+  await importCart(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' }), gCard({ code: 9522, name: '[테스트] 새 상품' })])]), { ids: ['old-again', 'fresh'] });
+  assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, name: item.name })), [{ id: 'old', name: '[테스트] 기존 상품' }, { id: 'fresh', name: '[테스트] 새 상품' }]);
+  const fresh = itemOf(storage, 'fresh');
+  assert.ok(fresh.origin && fresh.extracted, '새 품목의 origin·extracted');
   assert.deepEqual(conflictRecords(storage), []);
   assert.deepEqual(identityReviews(storage), []);
+  assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined, 'S3 상태 없음');
 });
 
 // ---- 누락 5: 식별 메타데이터 보존 (M7) ------------------------------------------------------------
