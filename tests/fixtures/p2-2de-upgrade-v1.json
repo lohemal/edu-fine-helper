@@ -1,0 +1,347 @@
+{
+  "description": "P2-2d/e 설계-R2 업그레이드 fixture — 현재(업그레이드 전) 코드가 만드는 저장 형식의 합성 스냅샷. 실제 사용자·쇼핑몰 데이터 아님. done.h 는 현재 hashOp(7필드, hv 없음)로 계산.",
+  "storage": {
+    "draft": {
+      "items": [
+        {
+          "id": "a",
+          "name": "[테스트] 풀",
+          "option": "BOX",
+          "quantity": 1,
+          "totalPrice": 1000,
+          "source": "G마켓",
+          "url": "",
+          "origin": {
+            "v": 1,
+            "mall": "G마켓",
+            "seller": "attr:data-seller=A",
+            "sellerEvidence": "attr",
+            "product": "goodscode:1101",
+            "productEvidence": "goodscode",
+            "variant": "",
+            "line": null,
+            "lineEvidence": "none",
+            "occ": 1,
+            "confidence": "high"
+          },
+          "extracted": {
+            "name": "[테스트] 풀",
+            "quantity": 1,
+            "quantityStatus": "",
+            "totalPrice": 1000
+          }
+        },
+        {
+          "id": "b",
+          "name": "직접 추가 품목",
+          "option": "EA",
+          "quantity": 1,
+          "totalPrice": 1000,
+          "source": "직접 추가",
+          "url": ""
+        },
+        {
+          "id": "c",
+          "name": "[테스트] 가위",
+          "option": "BOX",
+          "quantity": 1,
+          "totalPrice": 1000,
+          "source": "G마켓",
+          "url": "",
+          "origin": {
+            "v": 1,
+            "mall": "G마켓",
+            "seller": "attr:data-seller=A",
+            "sellerEvidence": "attr",
+            "product": "goodscode:1102",
+            "productEvidence": "goodscode",
+            "variant": "",
+            "line": null,
+            "lineEvidence": "none",
+            "occ": 1,
+            "confidence": "high"
+          },
+          "extracted": {
+            "name": "[테스트] 가위",
+            "quantity": 1,
+            "quantityStatus": "",
+            "totalPrice": 1000
+          }
+        }
+      ],
+      "updatedAt": "2026-11-16T12:00:00.000Z",
+      "seq": 12,
+      "revs": {
+        "a": 10,
+        "b": 3,
+        "c": 11
+      },
+      "done": {
+        "r1-mwihyio0-upgrade-dup": {
+          "t": 1794787200000,
+          "h": "7ob8nr",
+          "s": "applied"
+        }
+      },
+      "resolved": {},
+      "appliedOps": [
+        "r1-mwihyio0-upgrade-dup"
+      ],
+      "opResults": {
+        "r1-mwihyio0-upgrade-dup": {
+          "status": "applied",
+          "requestId": "r1-mwihyio0-upgrade-dup",
+          "conflictKey": null,
+          "conflicts": [],
+          "added": 1,
+          "skipped": 0
+        }
+      },
+      "openConflicts": {
+        "C1": {
+          "t": 1794787200001
+        },
+        "C2": {
+          "t": 1794787200002
+        },
+        "L1": {
+          "t": 1794787200003
+        },
+        "D1": {
+          "t": 1794787200004
+        }
+      },
+      "doneWatermark": null
+    },
+    "draftConflict:C1": {
+      "id": "C1",
+      "createdAt": "2026-11-16T01:00:00.000Z",
+      "source": "editor",
+      "requestId": "C1",
+      "opType": "patch",
+      "items": [
+        {
+          "itemId": "a",
+          "kind": "both-modified",
+          "incoming": {
+            "id": "a",
+            "name": "[테스트] 풀",
+            "option": "SET",
+            "quantity": 1,
+            "totalPrice": 1000,
+            "source": "G마켓",
+            "url": "",
+            "origin": {
+              "v": 1,
+              "mall": "G마켓",
+              "seller": "attr:data-seller=A",
+              "sellerEvidence": "attr",
+              "product": "goodscode:1101",
+              "productEvidence": "goodscode",
+              "variant": "",
+              "line": null,
+              "lineEvidence": "none",
+              "occ": 1,
+              "confidence": "high"
+            },
+            "extracted": {
+              "name": "[테스트] 풀",
+              "quantity": 1,
+              "quantityStatus": "",
+              "totalPrice": 1000
+            }
+          },
+          "current": {
+            "id": "a",
+            "name": "[테스트] 풀",
+            "option": "BOX",
+            "quantity": 1,
+            "totalPrice": 1000,
+            "source": "G마켓",
+            "url": "",
+            "origin": {
+              "v": 1,
+              "mall": "G마켓",
+              "seller": "attr:data-seller=A",
+              "sellerEvidence": "attr",
+              "product": "goodscode:1101",
+              "productEvidence": "goodscode",
+              "variant": "",
+              "line": null,
+              "lineEvidence": "none",
+              "occ": 1,
+              "confidence": "high"
+            },
+            "extracted": {
+              "name": "[테스트] 풀",
+              "quantity": 1,
+              "quantityStatus": "",
+              "totalPrice": 1000
+            }
+          },
+          "currentRev": 10
+        }
+      ]
+    },
+    "draftConflict:C2": {
+      "id": "C2",
+      "createdAt": "2026-11-16T02:00:00.000Z",
+      "source": "editor",
+      "requestId": "C2",
+      "opType": "patch",
+      "refreshedAt": "2026-11-16T03:00:00.000Z",
+      "items": [
+        {
+          "itemId": "c",
+          "kind": "both-modified",
+          "incoming": {
+            "id": "c",
+            "name": "[테스트] 가위",
+            "option": "SET",
+            "quantity": 1,
+            "totalPrice": 1000,
+            "source": "G마켓",
+            "url": "",
+            "origin": {
+              "v": 1,
+              "mall": "G마켓",
+              "seller": "attr:data-seller=A",
+              "sellerEvidence": "attr",
+              "product": "goodscode:1102",
+              "productEvidence": "goodscode",
+              "variant": "",
+              "line": null,
+              "lineEvidence": "none",
+              "occ": 1,
+              "confidence": "high"
+            },
+            "extracted": {
+              "name": "[테스트] 가위",
+              "quantity": 1,
+              "quantityStatus": "",
+              "totalPrice": 1000
+            }
+          },
+          "current": {
+            "id": "c",
+            "name": "[테스트] 가위",
+            "option": "BOX",
+            "quantity": 1,
+            "totalPrice": 1000,
+            "source": "G마켓",
+            "url": "",
+            "origin": {
+              "v": 1,
+              "mall": "G마켓",
+              "seller": "attr:data-seller=A",
+              "sellerEvidence": "attr",
+              "product": "goodscode:1102",
+              "productEvidence": "goodscode",
+              "variant": "",
+              "line": null,
+              "lineEvidence": "none",
+              "occ": 1,
+              "confidence": "high"
+            },
+            "extracted": {
+              "name": "[테스트] 가위",
+              "quantity": 1,
+              "quantityStatus": "",
+              "totalPrice": 1000
+            }
+          },
+          "currentRev": 11
+        }
+      ]
+    },
+    "draftConflict:L1": {
+      "id": "L1",
+      "createdAt": "2026-11-10T00:00:00.000Z",
+      "source": "editor",
+      "base": {
+        "items": [
+          {
+            "id": "a",
+            "name": "[테스트] 풀",
+            "option": "EA",
+            "quantity": 1,
+            "totalPrice": 1000,
+            "source": "G마켓",
+            "url": ""
+          }
+        ]
+      },
+      "local": {
+        "items": [
+          {
+            "id": "a",
+            "name": "[테스트] 풀",
+            "option": "SET",
+            "quantity": 1,
+            "totalPrice": 1000,
+            "source": "G마켓",
+            "url": ""
+          }
+        ]
+      },
+      "remote": {
+        "items": [
+          {
+            "id": "a",
+            "name": "[테스트] 풀",
+            "option": "EA",
+            "quantity": 1,
+            "totalPrice": 1000,
+            "source": "G마켓",
+            "url": ""
+          }
+        ]
+      }
+    },
+    "draftConflict:D1": {
+      "id": "D1",
+      "createdAt": "2026-11-16T04:00:00.000Z",
+      "source": "editor",
+      "requestId": "D1",
+      "opType": "patch",
+      "items": [
+        {
+          "itemId": "gone",
+          "kind": "deleted-elsewhere",
+          "incoming": {
+            "id": "gone",
+            "name": "[테스트] 지운 품목",
+            "option": "SET",
+            "quantity": 1,
+            "totalPrice": 1000,
+            "source": "G마켓",
+            "url": ""
+          },
+          "current": null,
+          "currentRev": null
+        }
+      ]
+    }
+  },
+  "ops": {
+    "dup": {
+      "type": "import",
+      "source": "popup",
+      "mall": "직접 추가",
+      "baseSeq": 0,
+      "requestId": "r1-mwihyio0-upgrade-dup",
+      "createdAt": "2026-11-16T00:00:00.000Z",
+      "items": [
+        {
+          "id": "b",
+          "name": "직접 추가 품목",
+          "option": "EA",
+          "quantity": 1,
+          "totalPrice": 1000,
+          "source": "직접 추가",
+          "url": ""
+        }
+      ]
+    }
+  }
+}

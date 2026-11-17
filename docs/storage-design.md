@@ -804,10 +804,10 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 
 | ID | Codex 지적(파일·줄·요지) | 수정 설계 | 재현 테스트 | 완료 조건(구현 후) | G0 의존 |
 |---|---|---|---|---|---|
-| DE-H1 | `storage-design.md:807-818`, `p2-2de-design.test.js:112` — stale 후 **새 requestId** 만으로 갱신된 현재값을 보지 않은 옛 incoming 선택이 적용됨(대조 테스트가 이를 정상으로 고정) | 14-3-3 충돌 세대(`record.gen`)·resolve `seenGen` | `P2DE-H1-STALE-NEWID-OLDGEN`(재현), `…-CURRENTGEN 대조` | 옛 세대 resolve 는 새 requestId 여도 `stale`·적용 없음, 현재 세대를 실은 요청만 적용 | 아니오 |
+| DE-H1 | `storage-design.md:807-818`, `p2-2de-design.test.js:112` — stale 후 **새 requestId** 만으로 갱신된 현재값을 보지 않은 옛 incoming 선택이 적용됨(대조 테스트가 이를 정상으로 고정) | 14-3-3 충돌 세대(`record.gen`)·resolve `seenGen` | `P2DE-H1-STALE-NEWID-OLDGEN`(재현), `…-CURRENTGEN`(설계-R2: 대조 → gen 단언 재현), `P2DE-H1-NOGEN-UNREFRESHED 대조` | 옛 세대 resolve 는 새 requestId 여도 `stale`·적용 없음, 현재 세대를 실은 요청만 적용 | 아니오 |
 | DE-H2 | `:246`, `:289`, `:291` — Q4 가 M11·결정표(장바구니 삭제도 제외/삭제는 명시 행동만)와 M13(삭제)에서 서로 다름 | Q4 단일 문장(14-3-12), §13 M11·M13·결정표·13-18 규칙 4 정리 | p2-2-identity-r `MISS-4/M11·M13·Q4`(기대값 갱신) | §13·§14 에 Q4 가 한 문장으로만 존재, 부재만으로 삭제 없음 | 부분(충분한 근거의 DOM 측면) |
 | DE-H3 | `:257`, `:477`, `:594`, `:906-909` — Q1 "S1/S2 남으면 전체 차단"과 "활성 관련만 차단·제외 품목 S2 허용" 공존 | Q1 단일 문장(14-5), §13-11·13-17·13-20·13-3 정리 | `P2DE-Q1-EXCLUDED-S1`, `…-EXCLUDED-S2 대조` | 제외 품목만 관련된 S1/S2 도 Excel 차단 | 아니오 |
-| DE-H4 | `:765`, `:783`, `:835` — 적용 seq 를 추출 최신성으로 사용, 늦게 도착한 오래된 import 가 최신 메타데이터를 덮음 | 14-3-6 관측 순서(`observedAt` → 설계-R2 에서 `extractedAt`+시계 신뢰 판정으로 대체)와 적용 순서(`appliedSeq`) 분리 | `P2DE-H4-OBSERVATION-ORDER` | 관측 시각이 더 오래된 import 는 최신 관측 메타데이터를 덮지 않음(상이 시 S1) | 아니오 |
+| DE-H4 | `:765`, `:783`, `:835` — 적용 seq 를 추출 최신성으로 사용, 늦게 도착한 오래된 import 가 최신 메타데이터를 덮음 | 14-3-6 관측 순서(`observedAt` → 설계-R2 에서 `extractedAt`+시계 신뢰 판정으로 대체)와 적용 순서(`appliedSeq`) 분리 | `P2DE-H4-OBSERVATION-ORDER-POPUP`(설계-R2 에서 직접 주입 테스트를 실제 popup 경로로 교체) | 관측 시각이 더 오래된 import 는 최신 관측 메타데이터를 덮지 않음(상이 시 S1) | 아니오 |
 | DE-M1 | `:841-851`, 테스트 `:102-118` — 일반 저장 충돌 resolve 에 사용자가 본 기록 세대/hash 없음 | 14-3-3 `record.gen`·`seenGen`, 상태 전이표 14-4 | DE-H1 테스트 2건 | 위와 같음 | 아니오 |
 | DE-M2 | `:840-850` — 선기록 성공·draft 실패 재시도 시 backup·상세 키 결정적 재사용, orphan·quota 복구 미정 | 14-3-7 결정적 키·복구 규칙·실패 주입 지점 | `P2DE-M2-RESOLVE-RETRY-NODUP`, `P2DE-R2H1-FAILURE` | 각 주입 지점 중단 후 재시도에서 키 중복·소실·미커밋 노출 없음 | 아니오 |
 | DE-M3 | `:623`, `:909`, 테스트 `:186-211` — Q3 2차 승인을 draft/S3 세대에 묶고 소비하는 규칙·재승인 테스트 없음 | 14-3-9 승인 토큰 `{draftSeq, s3Gen}`·시도 단위 소비 | `P2DE-Q3-EXCEL`(보강: 세 번째 시도 재질문) | 매 Excel 시도마다 최신 상태로 재질문, 승인 뒤 draft 변경 시 무효 | 아니오 |
@@ -859,7 +859,7 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 | 기술 조건 2 | §16-2 extractedAt 전달·검증·hash·clock 불신 | 14-3-6, 14-3-10 | DER-H2·M1·M4 테스트 | 위 | 아니오 |
 | 기술 조건 3 | §16-3 같은 requestId·복수 hash 증거·보관 경계 | 14-3-3 | DER-M2 테스트 | 위 | 아니오 |
 | 기술 조건 4 | §16-4 gen/gen0·hv·legacy 이관 + upgrade fixture | 14-3-13 | `P2DE-UPG-*` | 위 | 아니오 |
-| 기술 조건 5 | §16-5 phase-1/phase-2/quota/restart/orphan/backup 실패 주입 | 14-3-7 (권위 포인터 목록·주입 표) | `P2DE-FAIL-PHASE1-QUOTA`, `P2DE-FAIL-RESTART-BETWEEN`, `P2DE-FAIL-STALE-REFRESH-CRASH`, `P2DE-FAIL-CLEANUP 대조`, `P2DE-R2H1-FAILURE` | 각 주입 지점 뒤 재처리에서 결정적 키 1개, 효과 1회, 미커밋 비노출, 백업 자동 삭제 없음 | 아니오 |
+| 기술 조건 5 | §16-5 phase-1/phase-2/quota/restart/orphan/backup 실패 주입 | 14-3-7 (권위 포인터 목록·주입 표) | `P2DE-FAIL-PHASE1-WRITE`, `P2DE-FAIL-PHASE1-QUOTA`, `P2DE-FAIL-RESTART-BETWEEN`, `P2DE-FAIL-STALE-REFRESH-CRASH`, `P2DE-FAIL-CLEANUP 대조`, `P2DE-R2H1-FAILURE` | 각 주입 지점 뒤 재처리에서 결정적 키 1개, 효과 1회, 미커밋 비노출, 백업 자동 삭제 없음 | 아니오 |
 | 기술 조건 6 | §13 WEAK #15·#18·#20·#22 | 14-0-6 | 아래 WEAK 행 | WEAK → 강한 단언 | 아니오 |
 | 기술 조건 7 | §9 Q3 race | 14-3-9 검증 snapshot 규칙 | `P2DE-Q3-SNAPSHOT-RACE` | 승인 뒤 draft 가 바뀌면 그 시도는 파일 없음·재질문, 파일 행은 검증한 snapshot 에서만 | 아니오 |
 | 결정 ① | §12 — 삭제 기록 정리는 측정 후, 그 전 임의 건수 제한·자동 삭제 금지 | 14-3-5, 14-9 | `P2DE-POLICY4-NO-EVICTION` | 측정·수치 결정 전 eviction 코드 없음, 보호 참조는 수치 결정 뒤에도 절대 조건 | 아니오 |
@@ -927,7 +927,7 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
   - **증거가 아닌 것:** incoming·current 의 필드 부재, 기록의 버전 표시(`v`) 부재, `metaEpoch` 같은 업그레이드 시점 표지와의 비교(설계-R 의 `metaEpoch` 규칙은 삭제 — 단위 불일치이고, P2-2c 이전 개발 빌드도 manifest `1.1.1` 이라 업그레이드 전 최초 메타데이터 시점을 복원할 수 없다), `source`(직접 추가 등) 같은 사용자에게 보이는 필드.
   - **무버전(P1) 기록:** E1~E3 을 증명할 수 없으므로 증거가 아니다. 무메타 복원 요청은 거부(`restore-base-missing`)하고, 기록 자체가 legacy 형식(P1-R2)이면 격리(14-3-2). 업그레이드 뒤 새로 생기는 삭제·충돌은 E1~E3 을 갖추므로 P1 과 같은 결과(무메타 품목 복원)가 유지된다(L10).
 - 위 근거가 모두 없으면 자동 복원을 거부한다: `invalid`, 사유 `restore-base-missing`, 충돌은 열린 채, 데이터 무변경(L7 종결 기록). 사용자 탈출 경로: current 선택(삭제 유지) 또는 직접 추가.
-- **세대 검증:** 품목은 `born`(생성 seq)을 갖는다. 삭제 시 `metaTombstone[itemId]` 는 `{ itemBorn, deletedSeq, deletedBy, hadMeta, origin|null, extracted|null, group|null }` 를 남긴다. deleted-elsewhere 충돌 항목은 patch 의 `baseRev` 를 기록하고, 복원 시 `itemBorn <= baseRev < deletedSeq` 일 때만 그 tombstone 을 쓴다. 같은 ID 가 삭제 뒤 다시 생성·삭제되어 세대가 다르면 쓰지 않고 거부(`tombstone-generation-mismatch`). 같은 ID 의 tombstone 은 덮어쓰지 않고 세대별 목록(`metaTombstone[itemId] = [ … ]`)으로 남긴다.
+- **세대 검증:** 품목은 `born`(생성 seq)을 갖는다. 삭제 시 `metaTombstone[itemId]` 는 `{ itemBorn, deletedSeq, deletedBy, hadMeta, origin|null, extracted|null, group|null }` 를 남긴다. deleted-elsewhere 충돌 항목은 patch 의 `baseRev` 를 기록하고, 복원 시 **충돌을 만든 삭제(그 ID 의 가장 최근 tombstone)** 가 `itemBorn <= baseRev < deletedSeq` 를 만족할 때만 그 tombstone 을 쓴다(설계-R2 명확화: 요청이 본 세대가 그보다 이전 세대이면 — 그 사이에 같은 ID 가 다시 생성·삭제됨 — 이전 세대 tombstone 이 범위에 맞아도 쓰지 않는다). 같은 ID 가 삭제 뒤 다시 생성·삭제되어 세대가 다르면 쓰지 않고 거부(`tombstone-generation-mismatch`). 같은 ID 의 tombstone 은 덮어쓰지 않고 세대별 목록(`metaTombstone[itemId] = [ … ]`)으로 남긴다.
 
 #### 14-3-2. 구형 P1-R2 충돌 기록 (정책 ②)
 - 구형 기록(`record.items` 없음)에 대한 `all:'incoming'` 해결은 자동 적용하지 않는다: `invalid`, 사유 `legacy-review-required`, draft·현재 품목·메타데이터·기록 무변경.
@@ -1041,7 +1041,7 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 | orphan 정리 대상 | S1 이전 generation·종결 요청의 선기록 | 생성 요청 종결이 확인된 S1 generation 만 정리. 저장 충돌 기록은 I8(복구·재등록), 백업·격리 키·삭제 기록은 자동 삭제하지 않음 |
 | 백업 복구 중 메타데이터 상이 | — | `meta-conflict` 로 종결, 백업 보존 |
 
-- **실패 주입 테스트(기술 조건 5):** `P2DE-FAIL-PHASE1-QUOTA`(선기록 quota 실패→재시도: 결정적 백업 키 1개·효과 1회), `P2DE-FAIL-RESTART-BETWEEN`(선기록 직후 worker 중단→재시작: 효과 1회·키 1개), `P2DE-FAIL-STALE-REFRESH-CRASH`(stale 갱신 후 draft 실패→재처리: 같은 `gen`·적용 없음), `P2DE-FAIL-CLEANUP 대조`(정리 실패→다음 처리에서 정리, 현행 I2), `P2DE-R2H1-FAILURE`(S1 generation). 구현 단계에서 `tests/unit/p2-2d-failure.test.js` 로 확장(orphan·backup 복구).
+- **실패 주입 테스트(기술 조건 5):** `P2DE-FAIL-PHASE1-WRITE`(선기록 일반 쓰기 실패→재처리), `P2DE-FAIL-PHASE1-QUOTA`(선기록 quota 실패 시점에 효과 비노출→재시도: 결정적 백업 키 1개·효과 1회), `P2DE-FAIL-RESTART-BETWEEN`(선기록 직후 worker 중단→재시작: 효과 1회·키 1개), `P2DE-FAIL-STALE-REFRESH-CRASH`(stale 갱신 후 draft 실패→재처리: 같은 `gen`·적용 없음), `P2DE-FAIL-CLEANUP 대조`(정리 실패→다음 처리에서 정리, 현행 I2), `P2DE-R2H1-FAILURE`(S1 generation). 구현 단계에서 `tests/unit/p2-2d-failure.test.js` 로 확장(orphan·backup 복구).
 
 - **백업 복구 요청(설계, P2-2e):** `restore-backup { backupKey, itemIds }` — 백업의 품목을 새 품목으로 추가하거나(현재 없음) 사용자 필드만 되돌린다(현재 있음, 메타데이터는 L3). requestId 로 멱등.
 
