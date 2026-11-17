@@ -1422,3 +1422,193 @@ test('P2DE-B1-P1-REFRESHED-GENLESS: 갱신 이력(refreshedAt) 있는 세대 없
   assert.ok(await waitFor(() => itemIn(storage, 'x')?.name === '보존된 X', 3000), '편집기가 표시한 세대로 해결하지 못함');
   editor.close();
 });
+
+
+// ======================= B①-R (Codex B① 검증 B1-N1~N4·QUARANTINE_BUDGET, 2026-11-18 승인) =======================
+// ---- B1-N1: 상세 기록이 없는 검토 격리 구형 충돌은 어떤 해결도 거부(R12 missing 과 일관), 표식·Q1 차단 유지 ----------
+function missingLegacyStorage() {
+  const current = withM({ option: 'BOX', origin: meta('attr:data-seller=A') });
+  const storage = createStorage({
+    draft: { items: [current], updatedAt: '2026-11-18T00:00:00.000Z', seq: 3, revs: { a: 3 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openLegacyReviews: { L1: { t: 1, at: '2026-11-17T00:00:00.000Z' } } }
+  });
+  return { storage, current };
+}
+for (const choice of ['current', 'incoming']) {
+  test(`P2DE-B1R-N1-MISSING-LEGACY-${choice.toUpperCase()}: 상세 기록(draftConflictReview) 없는 검토 격리 구형 충돌에 all:'${choice}' 해결은 missing-conflict(recoveryNeeded)로 거부 — 표식·Q1 차단·품목 유지`, async () => {
+    const { storage, current } = missingLegacyStorage();
+    const DS = await storeClient(storage);
+    const result = await DS.submit({ type: 'resolve', source: 'editor', conflictId: 'L1', choices: { all: choice } });
+    await settle(storage);
+    assert.equal(result.status, 'missing-conflict', `상세 없는 구형 검토가 ${result.status} 처리됨`);
+    assert.equal(result.recoveryNeeded, true);
+    assert.ok(storage.data.draft.openLegacyReviews?.L1, '상세 없이 검토 표식이 닫힘');
+    assert.equal(storage.data.draft.resolved?.L1, undefined, '상세 없이 해결 증거가 남음');
+    assert.deepEqual(clone(itemIn(storage)), clone(current), '품목·식별 메타데이터가 바뀜');
+    const list = await DS.listConflicts();
+    assert.equal(list.length, 1);
+    assert.ok(list[0].legacyReview && list[0].missing, '미해결(상세 누락) 목록에서 사라짐');
+    const editor = await openEditor(storage);
+    if (editor.$('conflictDialog').open) editor.pressEsc(editor.$('conflictDialog'));
+    await sleep(20);
+    editor.click(editor.$('exportBtn'));
+    await sleep(300);
+    assert.equal(editor.calls.files.length, 0, '상세 누락 구형 검토가 있는데 Excel 생성(Q1)');
+    editor.close();
+  });
+}
+test('P2DE-B1R-N1-MISSING-LEGACY-APPLY 대조: 상세 없는 검토의 legacy-apply 도 적용하지 않고 표식·품목 유지', async () => {
+  const { storage, current } = missingLegacyStorage();
+  const DS = await storeClient(storage);
+  const result = await DS.submit({ type: 'legacy-apply', source: 'editor', reviewId: 'L1', apply: { a: ['option'] } });
+  await settle(storage);
+  assert.notEqual(result.status, 'applied');
+  assert.ok(storage.data.draft.openLegacyReviews?.L1);
+  assert.deepEqual(clone(itemIn(storage)), clone(current));
+});
+
+// ---- B1-N2: runtime 응답 유실 뒤에도 영속 종결 결과를 한 번만 회수 --------------------------------------------------
+// 조정자는 정상 처리·영속하고, 요청자에게 가는 응답만 사라진 상황(port closed)을 만든다.
+async function popupWithLostResponse(storage) {
+  const popup = await openPopup(storage, { ok: true, mall: 'G마켓', items: [] });
+  const w = popup.window;
+  const real = w.chrome.runtime.sendMessage;
+  let lost = 0;
+  w.chrome.runtime.sendMessage = async message => {
+    await real(message);
+    if (message?.type === 'DRAFT_APPLY') { lost++; throw new Error('The message port closed before a response was received.'); }
+    return undefined;
+  };
+  return { DS: w.DraftStore, lost: () => lost };
+}
+test('P2DE-B1R-N2-SUBMIT-LOST-INVALID: 해결 거부(invalid) 응답이 유실돼도 submit 은 pending 이 아니라 저장된 invalid(meta-conflict)를 돌려주고, 같은 requestId 재전송은 같은 결과(완료 기록 불변)', async () => {
+  const { storage, conflictId } = await conflictCase({ second: withM({ option: 'SET', origin: meta('attr:data-seller=B') }) });
+  const { DS, lost } = await popupWithLostResponse(storage);
+  const requestId = DS.newRequestId();
+  const first = await DS.submit({ type: 'resolve', source: 'editor', conflictId, choices: { a: 'incoming' }, requestId });
+  assert.ok(lost() >= 1, '전제: 응답 유실');
+  assert.equal(storage.data.draft.done?.[requestId]?.s, 'invalid', '전제: 조정자가 invalid 를 영속');
+  assert.equal(first.status, 'invalid', `응답 유실 뒤 결과: ${first.status}`);
+  assert.equal(first.code, 'meta-conflict');
+  const doneBefore = clone(storage.data.draft.done);
+  const again = await DS.submit({ type: 'resolve', source: 'editor', conflictId, choices: { a: 'incoming' }, requestId });
+  assert.equal(again.status, 'invalid');
+  assert.deepEqual(clone(storage.data.draft.done), doneBefore, '같은 결과 재회수가 완료 기록을 바꿈');
+  assert.ok(storage.data.draft.openConflicts?.[conflictId]);
+});
+test('P2DE-B1R-N2-SUBMIT-LOST-STALE: stale 응답이 유실돼도 submit 은 저장된 stale 을 돌려준다(옛 선택 미적용)', async () => {
+  const c = await conflictCase({ second: withM({ option: 'SET' }) });
+  await patch(c.DS, c.storage, { id: 'a', item: withM({ option: 'BOX2' }), baseRev: c.storage.data.draft.revs.a });
+  const { DS } = await popupWithLostResponse(c.storage);
+  const result = await DS.submit({ type: 'resolve', source: 'editor', conflictId: c.conflictId, choices: { a: 'incoming' } });
+  assert.equal(result.status, 'stale', `응답 유실 뒤 결과: ${result.status}`);
+  assert.equal(itemIn(c.storage).option, 'BOX2');
+});
+test('P2DE-B1R-N2-WATCH-TERMINAL-ONCE: watchApplied 는 저장소에만 남은 종결 결과(rejected·invalid-payload)를 한 번만 전달한다', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const requestId = DS.newRequestId();
+  const calls = [];
+  DS.watchApplied(requestId, result => calls.push(result.status));
+  // 요청자 검사를 거치지 않은(구버전·외부) 요청 기록 → 조정자가 invalid-payload 로 종결(객체 키 lone surrogate — B1-N3)
+  await storage.set({ [`draftOp:${requestId}`]: { type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 0, requestId, items: [{ id: 'x', name: 'x', ['\uD800k']: 1 }] } });
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(storage);
+  await storage.set({ unrelated: 1 });
+  await storage.set({ draft: { ...clone(storage.data.draft), updatedAt: 'later' } });
+  await sleep(50);
+  assert.equal(storage.data.draft.done?.[requestId]?.s, 'rejected', '전제: 조정자가 rejected 를 영속(객체 키 검사)');
+  assert.deepEqual(calls, ['rejected'], `watchApplied 전달: ${JSON.stringify(calls)}`);
+});
+test('P2DE-B1R-N2-EDITOR-INFLIGHT-TERMINAL: 편집기 저장 응답이 유실되고 나중에 종결(rejected) 결과만 저장되면 진행 중 상태가 정리되고(대기 표시 해제·오류 표시), 같은 편집을 새 요청으로 다시 보내지 않는다', async () => {
+  const storage = createStorage(seedDraft([plain()]));
+  const editor = await openEditor(storage);
+  editor.window.chrome.runtime.sendMessage = async () => { throw new Error('The message port closed before a response was received.'); };
+  const written = [];
+  storage.afterSet = value => {
+    for (const [key, op] of Object.entries(value)) {
+      if (!key.startsWith('draftOp:') || written.includes(op.requestId)) continue;
+      written.push(op.requestId);
+      setTimeout(async () => { // 조정자가 종결(rejected)을 영속한 상황을 흉내 낸다(편집기로 가는 응답은 유실)
+        const draft = clone(storage.data.draft);
+        draft.done = { ...(draft.done || {}), [op.requestId]: { t: Date.now(), h: null, hv: 2, s: 'rejected', e: 'invalid-payload:test' } };
+        draft.opResults = { ...(draft.opResults || {}), [op.requestId]: { status: 'rejected', kind: 'invalid-payload', reason: 'test-rejected', requestId: op.requestId } };
+        await storage.remove(key);
+        await storage.set({ draft });
+      }, 700);
+    }
+  };
+  const input = editor.row(0).querySelector('[data-field="option"]');
+  editor.type(input, 'SET');
+  editor.commit(input);
+  assert.ok(await waitFor(() => /저장 확인 대기/.test(editor.$('saveState').textContent), 2000), `전제: 응답 유실로 대기 상태(${editor.$('saveState').textContent})`);
+  assert.ok(await waitFor(() => !/저장 확인 대기|저장 중/.test(editor.$('saveState').textContent), 3000), `영속 종결 결과를 받은 뒤에도 진행 중: ${editor.$('saveState').textContent}`);
+  assert.match(editor.$('saveState').textContent, /저장 실패/, '종결(rejected)이 오류로 표시되지 않음');
+  await sleep(400);
+  assert.equal(written.length, 1, `같은 편집이 새 요청으로 다시 전송됨: ${written.length}`);
+  storage.afterSet = null;
+  editor.close();
+});
+test('P2DE-B1R-N2-RESTART-STORED 대조: worker 재시작 뒤 같은 requestId 재전송은 저장된 종결 결과(invalid)를 그대로 돌려준다', async () => {
+  const { storage, DS, conflictId } = await conflictCase({ second: withM({ option: 'SET', origin: meta('attr:data-seller=B') }) });
+  const requestId = DS.newRequestId();
+  assert.equal((await resolve(DS, storage, conflictId, { a: 'incoming' }, requestId)).status, 'invalid');
+  storage.worker.kill();
+  const again = await resolve(DS, storage, conflictId, { a: 'incoming' }, requestId);
+  assert.equal(again.status, 'invalid');
+  assert.equal(again.code, 'meta-conflict');
+});
+
+// ---- B1-N3: 객체 키의 짝 없는 서로게이트도 거부 ---------------------------------------------------------------------
+test('P2DE-B1R-N3-KEY-LONE-SURROGATE: 객체 키의 짝 없는 서로게이트는 값과 같은 규칙으로 기록 전 invalid-payload:lone-surrogate', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const op = collideOp(DS.newRequestId(), '키 검사');
+  op.items[0]['\uD800key'] = 1;
+  const result = await DS.submit(op);
+  assert.equal(result.status, 'error', `결과: ${result.status}`);
+  assert.equal(result.error, 'invalid-payload:lone-surrogate');
+  assert.equal(opsWritten(storage).filter(written => written.requestId === op.requestId).length, 0);
+});
+test('P2DE-B1R-N3-KEY-SURROGATE-PAIR 대조: 짝이 맞는 서로게이트 키는 허용', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const op = collideOp(DS.newRequestId(), '키 대조');
+  op.items[0]['😀key'] = 1;
+  assert.equal((await DS.submit(op)).status, 'applied');
+});
+
+// ---- B1-N4: 대기열 안내가 실제 Q1 차단과 일치 --------------------------------------------------------------------------
+test('P2DE-B1R-N4-QUEUE-NOTICE-LEGACY: 열린 구형 검토가 있을 때 대기열 안내는 "Excel 은 막지 않음"이라고 하지 않고 Excel 차단을 알리며, 실제로 Excel 이 차단된다', async () => {
+  const { storage } = await legacyStorage();
+  const editor = await openEditor(storage);
+  if (editor.$('conflictDialog').open) editor.pressEsc(editor.$('conflictDialog'));
+  await sleep(500);
+  const notice = editor.$('queueNotice').textContent;
+  assert.ok(!/Excel 은 막지 않음/.test(notice), `안내가 차단 상태와 반대: ${notice}`);
+  assert.match(notice, /Excel/, '열린 구형 검토의 Excel 차단 안내 없음');
+  editor.click(editor.$('exportBtn'));
+  await sleep(300);
+  assert.equal(editor.calls.files.length, 0);
+  editor.close();
+});
+
+// ---- QUARANTINE_BUDGET: 격리 원문 보관 상한 도달 알림(무삭제) ---------------------------------------------------------
+test('P2DE-B1R-QUARANTINE-BUDGET-NOTICE: 격리 원문 키가 상한(200)에 도달하면 새 변형은 요약만 남기고 대기열 상태·편집기 안내로 알리며, 기존 격리 기록은 하나도 지우지 않는다', async () => {
+  const seeded = {};
+  for (let n = 0; n < 200; n++) seeded[`draftOpRejected:seed-${n}`] = { op: { requestId: `seed-${n}` }, kind: 'conflicting-duplicate', reason: '기존 보관', at: '2026-11-17T00:00:00.000Z' };
+  const storage = createStorage({ ...seedDraft([]), ...seeded });
+  const DS = await storeClient(storage);
+  const requestId = DS.newRequestId();
+  assert.equal((await DS.submit(collideOp(requestId, '원본'))).status, 'applied');
+  const variant = await DS.submit(collideOp(requestId, '변형'));
+  assert.equal(variant.status, 'rejected');
+  assert.equal(variant.kind, 'variant-limit', '상한 도달 뒤에도 원문을 보관함');
+  assert.equal(storage.keys('draftOpRejected:').length, 200, '기존 격리 기록 수가 바뀜(삭제·추가)');
+  for (let n = 0; n < 200; n++) assert.equal(storage.data[`draftOpRejected:seed-${n}`]?.reason, '기존 보관');
+  const status = await DS.queueStatus();
+  assert.equal(status.quarantineLimited, true, '대기열 상태에 보관 상한 도달 표시 없음');
+  const editor = await openEditor(storage);
+  await sleep(500);
+  assert.match(editor.$('queueNotice').textContent, /보관 한도/, '편집기 안내에 보관 상한 알림 없음');
+  editor.close();
+});
