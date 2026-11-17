@@ -1327,3 +1327,98 @@ test('P2DE-N3-CANON-DEPTH-64 대조: 깊이가 정확히 64 인 요청은 거부
   const result = await DS.submit(op);
   assert.equal(result.status, 'applied', `깊이 64 가 거부됨: ${JSON.stringify(result).slice(0, 120)}`);
 });
+
+// ======================= B① 승인 변경 회귀·정책 테스트 (2026-11-17 사용자 승인: listConflicts·gen 전달) =======================
+const legacyRecord = () => ({ id: 'L1', createdAt: '2026-11-01T00:00:00.000Z', source: 'editor', base: { items: [plain()] }, local: { items: [plain({ option: 'SET' })] }, remote: { items: [plain()] } });
+async function legacyStorage() {
+  const current = withM({ option: 'BOX', origin: meta('attr:data-seller=A') });
+  const storage = createStorage({
+    draft: { items: [current], updatedAt: '2026-11-14T00:00:00.000Z', seq: 3, revs: { a: 3 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: { L1: { t: 1 } } },
+    'draftConflict:L1': legacyRecord()
+  });
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' }); // 처리 시작 이관: 검토 격리
+  await waitFor(() => storage.data.draft.openLegacyReviews?.L1, 2000);
+  return { storage, current };
+}
+test('P2DE-B1-LEGACY-LIST-AND-BLOCK: 검토 격리된 구형 기록은 listConflicts 에 legacyReview 표식으로 일반 충돌과 구분되어 나오고, 미해결이면 Excel 이 차단된다(Q1)', async () => {
+  const { storage } = await legacyStorage();
+  assert.ok(storage.data['draftConflictReview:L1'], '전제: 검토 격리');
+  const DS = await storeClient(storage);
+  const list = await DS.listConflicts();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 'L1');
+  assert.equal(list[0].legacyReview, true, 'legacyReview 표식 없음');
+  assert.ok(!Array.isArray(list[0].items) && list[0].local?.items?.[0]?.option === 'SET', '구형 기록 내용(local)이 그대로 나오지 않음');
+  const editor = await openEditor(storage);
+  if (editor.$('conflictDialog').open) editor.pressEsc(editor.$('conflictDialog'));
+  await sleep(20);
+  editor.click(editor.$('exportBtn'));
+  await sleep(300);
+  assert.equal(editor.calls.files.length, 0, '격리된 미해결 구형 기록이 있는데 Excel 생성');
+  editor.close();
+});
+test('P2DE-B1-LEGACY-INCOMING-REFUSED-EDITOR: 편집기에서 구형 기록의 "편집기 버전 적용"은 legacy-review-required 로 거부되고, 기존 고정 안내 문구를 그대로 보이며, 품목·식별 메타데이터·기록이 보존된다', async () => {
+  const { storage, current } = await legacyStorage();
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.$('conflictDialog').open, 2000);
+  editor.click(editor.$('conflictUseIncoming'));
+  await waitFor(() => Object.values(storage.data.draft.done || {}).some(entry => entry.s === 'invalid'), 3000);
+  const done = Object.values(storage.data.draft.done).find(entry => entry.s === 'invalid');
+  assert.equal(done?.e, 'legacy-review-required', '사유 코드');
+  assert.match(editor.$('conflictSummary').textContent, /모든 품목의 값을 선택해 주세요./, '기존 고정 안내 문구가 바뀜');
+  assert.deepEqual(clone(itemIn(storage)), clone(current), '현재 품목·식별 메타데이터가 바뀜');
+  assert.ok(storage.data['draftConflictReview:L1'], '구형 기록이 보존되지 않음');
+  assert.ok(storage.data.draft.openLegacyReviews?.L1, '검토가 자동으로 닫힘');
+  editor.close();
+});
+test('P2DE-B1-LEGACY-KEEP-CURRENT-CLOSES: 구형 기록의 "현재 유지"는 검토 완료 — 기록은 보존하고 열린 표식만 닫으며 품목은 그대로', async () => {
+  const { storage, current } = await legacyStorage();
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.$('conflictDialog').open, 2000);
+  editor.click(editor.$('conflictKeepCurrent'));
+  assert.ok(await waitFor(() => !storage.data.draft.openLegacyReviews?.L1, 3000), '검토 완료 처리 안 됨');
+  assert.deepEqual(clone(itemIn(storage)), clone(current));
+  assert.ok(storage.data['draftConflictReview:L1'], '검토 완료 뒤 기록이 지워짐');
+  editor.close();
+});
+test('P2DE-B1-GEN-MISMATCH-PRESERVES: 오래된 seenGen 의 해결은 보정 없이 거부(stale) — 충돌 기록·품목 무변경, 백업 없음, 충돌 열림', async () => {
+  const { storage, DS, conflictId } = await staleCase();
+  const recordBefore = clone(storage.data[`draftConflict:${conflictId}`]);
+  const itemBefore = clone(itemIn(storage));
+  const result = await DS.submit({ type: 'resolve', source: 'editor', conflictId, choices: { a: 'incoming' }, seenGen: recordBefore.gen0 });
+  await settle(storage);
+  assert.equal(result.status, 'stale');
+  assert.deepEqual(clone(storage.data[`draftConflict:${conflictId}`]), recordBefore, '충돌 기록이 바뀜(세대 보정 금지)');
+  assert.deepEqual(clone(itemIn(storage)), itemBefore);
+  assert.deepEqual(storage.keys('draftBackup:'), []);
+  assert.ok(storage.data.draft.openConflicts?.[conflictId]);
+});
+const p1Record = extra => ({ id: 'c1', createdAt: '2026-11-14T01:00:00.000Z', source: 'editor', requestId: 'c1', items: [{ itemId: 'x', kind: 'both-modified', incoming: plain({ id: 'x', name: '보존된 X' }), current: plain({ id: 'x', name: '현재 X' }), currentRev: 4 }], ...extra });
+const p1Storage = extra => createStorage({
+  draft: { items: [plain({ id: 'x', name: '현재 X' })], updatedAt: '2026-11-14T00:00:00.000Z', seq: 5, revs: { x: 4 }, appliedOps: [], opResults: {} },
+  'draftConflict:c1': p1Record(extra)
+});
+test('P2DE-B1-P1-GENLESS-EDITOR-RESOLVE 대조(P1): 세대 없는 기존(P1) 충돌 기록도 편집기에서 정상 해결된다 — 갱신 이력 없는 기록은 내용에서 계산한 gen0 = gen 으로 이관', async () => {
+  const storage = p1Storage();
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.$('conflictDialog').open, 2000);
+  editor.click(editor.$('conflictUseIncoming'));
+  assert.ok(await waitFor(() => itemIn(storage, 'x')?.name === '보존된 X', 3000), 'P1 충돌을 편집기에서 해결하지 못함');
+  assert.ok(!storage.data['draftConflict:c1'], '해결 뒤 충돌 기록이 남음');
+  editor.close();
+});
+test('P2DE-B1-P1-REFRESHED-GENLESS: 갱신 이력(refreshedAt) 있는 세대 없는 기록 — 세대 정보 없는 요청은 보정 없이 stale, 편집기가 표시한(이관된) 기록의 gen 을 실은 해결은 적용', async () => {
+  const storage = p1Storage({ refreshedAt: '2026-11-14T02:00:00.000Z' });
+  const DS = await storeClient(storage);
+  const noGen = await DS.submit({ type: 'resolve', source: 'editor', conflictId: 'c1', choices: { x: 'incoming' } });
+  await settle(storage);
+  assert.equal(noGen.status, 'stale', `세대 정보 없는 요청이 ${noGen.status}`);
+  assert.equal(itemIn(storage, 'x').name, '현재 X');
+  const migrated = storage.data['draftConflict:c1'];
+  assert.ok(migrated?.v === 2 && typeof migrated.gen === 'string' && migrated.gen0 === null, '전제: 갱신 이력 기록 이관(gen0 = null)');
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.$('conflictDialog').open, 2000);
+  editor.click(editor.$('conflictUseIncoming'));
+  assert.ok(await waitFor(() => itemIn(storage, 'x')?.name === '보존된 X', 3000), '편집기가 표시한 세대로 해결하지 못함');
+  editor.close();
+});
