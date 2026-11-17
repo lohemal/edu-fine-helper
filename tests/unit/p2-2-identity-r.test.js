@@ -222,17 +222,19 @@ test('MISS-4/M3/S3 G마켓: 한 상품의 가격을 읽지 못한 불완전 추�
 });
 
 // WEAK #11 보강(P2-2b-R2): 결정 ③ B(M13) 이후 "제거"는 삭제가 아니라 Excel 제외 상태 전환이다.
-// Q2 정합성 정리(P2-2d/e 사전 설계): Q4 — 보존(Excel 제외)은 체크 해제만. 완전 판독·식별 확실한 장바구니 삭제 상품은 삭제한다.
-test('MISS-4/M11·M13·Q4 회귀(WEAK #11 보강): 완전 판독에서 장바구니에서 사라진(사용자 입력 없는) 상품은 확인 없이 삭제되고, 남은 상품은 id·메타데이터 유지, S1·S2·S3 없음', async () => {
+// Q2 정합성 정리(P2-2d/e 사전 설계): Q4 — 보존(Excel 제외)은 체크 해제만.
+// 설계-R(확정 정책 Q4, 2026-11-17): 추출 결과에 없다는 사실만으로는 삭제로 확정하지 않는다. "실제 삭제의 충분한 근거"의 DOM 측면은
+// G0 미확정이므로 합성 DOM 의 단순 부재는 삭제 근거가 아니다 → 사라진 상품은 보존하고 S1(removal-unconfirmed) 검토로 남긴다(§14-3-12).
+test('MISS-4/M11·M13·Q4 회귀(WEAK #11 보강): 완전 판독에서 장바구니 추출 결과에 없을 뿐인 상품은 삭제되지 않고 보존되며(검토 S1), 남은 상품은 id·메타데이터 유지, S2·S3 없음', async () => {
   const storage = createStorage();
   await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' }), gCard({ code: 9512, name: '[테스트] 지운 상품' })])]), { ids: ['keep', 'gone'] });
   await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' })])]), { ids: ['new-keep'] });
   const active = productsIn(storage, 'G마켓').filter(item => !item.excluded);
   assert.deepEqual(active.map(item => item.id), ['keep'], '남은 상품의 id 유지');
   assert.ok(active[0].origin && active[0].extracted, '남은 상품의 origin·extracted');
-  assert.equal(itemOf(storage, 'gone'), undefined, 'Q4: 장바구니에서 삭제된 상품은 보존 대상이 아님(삭제)');
+  assert.ok(itemOf(storage, 'gone'), 'Q4: 단순 부재만으로 삭제함(충분한 근거 없음)');
+  assert.ok(identityReviews(storage).some(key => JSON.stringify(storage.data[key]).includes('removal-unconfirmed')), 'Q4: 원인 불확실한 부재가 검토(S1 removal-unconfirmed)로 보존되지 않음');
   assert.deepEqual(conflictRecords(storage), []);
-  assert.deepEqual(identityReviews(storage), []);
   assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined, 'S3 상태 없음');
 });
 
