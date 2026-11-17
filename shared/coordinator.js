@@ -316,7 +316,6 @@
   // 같은 requestId 의 다른 내용(변형) 증거 3단(§14-3-3, R3-N2): 원문 격리 x → digest 집합 xs → 종결 capped
   const VARIANT_CAP = 8;
   const VARIANT_DIGEST_CAP = 64;
-  const QUARANTINE_BUDGET = 200;
   // 재전송 판별용 내용 해시(createdAt 등 재전송 때 바뀌는 값 제외) — P1·업그레이드 전 완료 기록(hv 없음) 비교 전용
   const hashOp = op => {
     const text = JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
@@ -430,7 +429,7 @@
         let keepOriginal = Object.keys(x).length < VARIANT_CAP;
         if (keepOriginal) {
           const all = (await S.get(null)) || {};
-          keepOriginal = Object.keys(all).filter(key => key.startsWith(REJECTED_PREFIX)).length < QUARANTINE_BUDGET;
+          keepOriginal = Object.keys(all).filter(key => key.startsWith(REJECTED_PREFIX)).length < U().QUARANTINE_BUDGET;
           if (!keepOriginal) logger.warn?.('[에듀파인 품의 도우미] 격리 원문 보관 상한 도달 — 변형 요약만 기록', id);
         }
         if (keepOriginal) {
@@ -574,7 +573,12 @@
         record = (await S.get(CONFLICT_PREFIX + op.conflictId))[CONFLICT_PREFIX + op.conflictId];
         ensureOpen(draft, context);
         if (draft.openLegacyReviews?.[op.conflictId]) {
-          // 검토 격리된 P1-R2 기록(정책 ②)
+          // 검토 격리된 P1-R2 기록(정책 ②). B①-R(B1-N1): 상세 기록(draftConflictReview)이 없으면 어떤 선택(current 포함)도
+          //  적용하지 않는다 — 일반 충돌의 상세 누락(R12)과 같이 missing-conflict·recoveryNeeded, 열린 표식·Q1 차단 유지, 데이터 무변경.
+          if (!(await findLegacyReview(op.conflictId))) {
+            await safeRemove(opKey);
+            return { status: 'missing-conflict', recoveryNeeded: true, legacyReview: true, requestId: id, draft };
+          }
           outcome = applyLegacyReviewResolve(op);
         } else {
           if (!draft.openConflicts[op.conflictId]) {

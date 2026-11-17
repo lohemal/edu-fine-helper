@@ -19,6 +19,9 @@
   const REJECTED_PREFIX = 'draftOpRejected:';
   const REVIEW_PREFIX = 'draftConflictReview:';
   const QUEUE_STATUS_KEY = 'draftQueueStatus';
+  // B①-R(B1-N2): 종결 여부 — 영속 완료 기록(done)이 있으면 상태(applied·invalid·stale·rejected)와 무관하게 그 요청은 끝났다.
+  //  응답이 유실돼도 저장된 결과(appliedResult)를 회수해 한 번만 소비한다. 적용(효과 반영) 여부는 아래 isApplied 로 따로 본다.
+  const isTerminal = (draft, requestId) => Boolean(draft?.done?.[requestId]) || Boolean(draft?.appliedOps?.includes(requestId));
   // 적용 여부: 영속 완료 기록(done) 우선, P1-R3 형식(appliedOps)도 인정
   //  P2-2 B①: 완료 기록에는 applied 외 종결 결과(invalid·stale·rejected)도 있으므로 상태(s)가 applied 이거나 없을 때만 적용으로 본다.
   const isApplied = (draft, requestId) => {
@@ -43,7 +46,7 @@
     return new Promise(resolve => {
       let done = false;
       const finish = value => { if (done) return; done = true; chrome.storage.onChanged?.removeListener?.(listener); clearTimeout(timer); resolve(value); };
-      const check = draft => isApplied(draft, requestId) ? finish(appliedResult(draft, requestId)) : null;
+      const check = draft => isTerminal(draft, requestId) ? finish(appliedResult(draft, requestId)) : null;
       const listener = (changes, area) => { if (area === 'local' && changes[KEY]) check(changes[KEY].newValue); };
       const timer = setTimeout(() => finish(null), timeout);
       chrome.storage.onChanged?.addListener(listener);
@@ -92,9 +95,11 @@
   }
   // 반영 대기 중인 요청이 나중에 적용되면 알린다(창이 열려 있는 동안).
   function watchApplied(requestId, callback) {
+    let fired = false;
     const listener = (changes, area) => {
       const draft = area === 'local' && changes[KEY]?.newValue;
-      if (isApplied(draft, requestId)) {
+      if (!fired && isTerminal(draft, requestId)) {
+        fired = true; // 같은 요청의 영속 결과는 한 번만 전달한다
         chrome.storage.onChanged.removeListener?.(listener);
         callback(appliedResult(draft, requestId));
       }
@@ -148,14 +153,23 @@
     const all = (await chrome.storage.local.get(null)) || {};
     const status = all[QUEUE_STATUS_KEY] || {};
     const quarantined = Object.entries(all).filter(([key]) => key.startsWith(REJECTED_PREFIX)).map(([, value]) => value);
-    const review = Object.keys(all).filter(key => key.startsWith('draftConflictReview:')).length;
+    // B①-R(B1-N4): 검토 격리 기록 중 열린 구형(P1-R2) 검토는 Excel 을 막으므로(Q1) 따로 센다. review 는 Excel 을 막지 않는 기록만.
+    const openLegacy = (all[KEY] && typeof all[KEY].openLegacyReviews === 'object' && all[KEY].openLegacyReviews) || {};
+    const reviewEntries = Object.entries(all).filter(([key]) => key.startsWith(REVIEW_PREFIX));
+    const legacyReviewOpen = Object.keys(openLegacy).length;
+    const review = reviewEntries.filter(([, value]) => value?.kind !== 'legacy-p1r2').length;
+    // QUARANTINE_BUDGET: 격리 원문 보관 상한 도달(조정자와 같은 기준). 기존 보관 기록은 지우지 않고 알리기만 한다.
+    const quarantineLimited = quarantined.length >= globalThis.HelperUtils.QUARANTINE_BUDGET;
+    const limitReason = `격리 보관 한도(${globalThis.HelperUtils.QUARANTINE_BUDGET}건)에 도달해 같은 요청 번호로 다시 온 다른 내용은 원문 없이 요약만 기록합니다(기존 보관 기록은 지우지 않음)`;
     return {
       state: status.state || 'ok', kind: status.kind || '', reason: status.reason || '', since: status.at || '',
       pending: Object.keys(all).filter(key => key.startsWith(OP_PREFIX)).length,
       quarantined: quarantined.length,
       review,
+      legacyReviewOpen,
+      quarantineLimited,
       quarantinedErrors: quarantined.filter(entry => entry?.kind === 'error').length,
-      quarantinedReasons: [...new Set(quarantined.map(entry => entry?.reason).filter(Boolean))]
+      quarantinedReasons: [...new Set([...quarantined.map(entry => entry?.reason).filter(Boolean), ...(quarantineLimited ? [limitReason] : [])])]
     };
   }
   // 사용자 복구: 오류로 보관된 요청 다시 대기열에 넣기 + 남은 요청 처리 다시 시도
@@ -260,6 +274,13 @@
       emit();
       if (dirty()) flush();
     }
+    // 적용되지 않은 종결(rejected 등) — 진행 중 요청을 끝내고 오류로 알린다. 같은 편집을 새 요청으로 자동 재전송하지 않는다(send 의 rejected 처리와 같음).
+    function settleTerminal(raw, result) {
+      inflight = null;
+      lastError = new Error(result.reason || result.error || '저장 요청이 적용되지 않았습니다.');
+      adopt(raw);
+      emit();
+    }
     async function send() {
       inflight.op ??= { type: 'patch', source: 'editor', requestId: inflight.requestId, createdAt: now(), baseSeq, changes: [...inflight.changes.values()] };
       const result = await submit(inflight.op);
@@ -315,8 +336,11 @@
       if (area !== 'local') return;
       if (changesMap[KEY]) {
         const raw = changesMap[KEY].newValue;
-        if (inflight && isApplied(raw, inflight.requestId)) {
-          finishInflight(appliedResult(raw, inflight.requestId));
+        if (inflight && isTerminal(raw, inflight.requestId)) {
+          // B①-R(B1-N2): 응답이 유실된 뒤 저장된 결과만 보이는 경우 — applied 면 반영, 그 밖의 종결이면 진행 중 상태만 정리한다.
+          const result = appliedResult(raw, inflight.requestId);
+          if (isApplied(raw, inflight.requestId)) finishInflight(result);
+          else settleTerminal(raw, result);
         } else {
           adopt(raw);
           emit();

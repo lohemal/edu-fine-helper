@@ -311,6 +311,7 @@
         const parts = [];
         for (const key of Object.keys(current).sort()) {
           if (current[key] === undefined) continue;
+          if (hasLoneSurrogate(key)) throw new CanonError('lone-surrogate'); // B①-R(B1-N3): 키도 값과 같은 규칙
           parts.push(`${JSON.stringify(key)}:${encode(current[key], depth + 1)}`);
         }
         out = `{${parts.join(',')}}`;
@@ -352,10 +353,13 @@
     const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
     return `s256:${base64url(new Uint8Array(digest))}`;
   }
+  // 같은 requestId 변형의 격리 원문 보관 상한(저장소 전체 draftOpRejected:* 키 수, §14-3-3). 조정자는 이 수에 이르면 새 변형을
+  // 원문 없이 요약만 기록하고, store 대기열 상태는 같은 기준으로 사용자에게 알린다(기존 기록은 지우지 않음).
+  const QUARANTINE_BUDGET = 200;
   // 요청 hash(hv:2)·store 대기 요청 비교에 쓰는 요청 내용 필드(§14-3-10-2, L11). requestId·createdAt 은 제외.
   const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt'];
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET };
 })();

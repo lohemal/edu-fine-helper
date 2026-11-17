@@ -156,6 +156,7 @@ function showQueueStatus(status) {
   if (status.state === 'blocked') parts.push(`백그라운드 저장이 멈춰 있습니다 — 대기 중인 저장 요청 ${status.pending}건. ${status.reason}`);
   else if (status.pending > 0 && sync.state() === 'waiting') parts.push(`반영을 기다리는 저장 요청 ${status.pending}건이 있습니다.`);
   if (status.review > 0) parts.push(`해결 여부를 확인할 수 없는 과거 충돌 기록 ${status.review}건을 목록 변경 없이 검토 대상으로 보관했습니다(Excel 은 막지 않음).`);
+  if (status.legacyReviewOpen > 0) parts.push(`이전 버전 충돌 기록 ${status.legacyReviewOpen}건이 검토 대기 중입니다(검토를 마칠 때까지 Excel 생성이 막힙니다).`);
   if (status.quarantined > 0) parts.push(`적용하지 않고 보관한 저장 요청 ${status.quarantined}건이 있습니다(${status.quarantinedReasons.join(' / ')}).${status.quarantinedErrors ? ' 오류로 보관된 요청은 다시 시도할 수 있습니다.' : ' 필요한 변경은 편집기에서 다시 입력해 주세요.'}`);
   el.hidden = parts.length === 0;
   el.querySelector('.text').textContent = parts.join(' ');
