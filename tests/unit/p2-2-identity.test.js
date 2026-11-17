@@ -244,7 +244,8 @@ test('OPT-R2 11번가: option 클래스가 없는 선택값 영역 <div class="s
 });
 
 // ---- 회귀 방지 ---------------------------------------------------------------------------------------
-test('P2-2 회귀(README 정책): 다시 가져오면 체크 해제한 G마켓 상품은 사라지고, 직접 추가 품목과 11번가 품목은 유지된다', async () => {
+// Q2 정합성 정리(P2-2d/e 사전 설계): 결정 ③ B·Q4 — 체크 해제 상품은 삭제하지 않고 Excel 제외 상태로 보존한다.
+test('P2-2 회귀(결정 ③ B·Q4): 다시 가져오면 체크 해제한 G마켓 상품은 삭제되지 않고 Excel 제외(unchecked) 상태로 남고, 직접 추가 품목과 11번가 품목은 유지된다', async () => {
   const storage = createStorage(seedDraft([
     { id: 'manual', selected: true, name: '직접 추가 연필', option: 'EA', quantity: 1, totalPrice: 500, source: '직접 추가', url: '' },
     { id: 'e1', selected: true, name: '[테스트] 11번가 풀', option: 'EA', quantity: 1, totalPrice: 1000, source: '11번가', sellerKey: 's1', url: '' }
@@ -256,7 +257,9 @@ test('P2-2 회귀(README 정책): 다시 가져오면 체크 해제한 G마켓 �
   await importCart(storage, cart(true));
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.name), ['[테스트] 상품 A', '[테스트] 상품 B']);
   await importCart(storage, cart(false));
-  assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.name), ['[테스트] 상품 A'], '체크 해제한 상품 B 는 사라짐');
+  assert.deepEqual(productsIn(storage, 'G마켓').filter(item => !item.excluded).map(item => item.name), ['[테스트] 상품 A'], '활성 품목은 상품 A 뿐');
+  const b = productsIn(storage, 'G마켓').find(item => item.name === '[테스트] 상품 B');
+  assert.equal(b?.excluded?.reason, 'unchecked', '체크 해제한 상품 B 가 Excel 제외 상태로 보존되지 않음');
   assert.ok(productsIn(storage).some(item => item.id === 'manual'), '직접 추가 품목 유지');
   assert.ok(productsIn(storage).some(item => item.id === 'e1'), '다른 쇼핑몰 품목 유지');
   assert.deepEqual(conflictRecords(storage), []);

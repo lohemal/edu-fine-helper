@@ -170,7 +170,9 @@ test('MISS-4/NEW-H2 G마켓: 한 장바구니의 같은 상품·같은 옵션 �
   assert.equal(productsIn(storage, 'G마켓').length, 2);
 });
 
-test('MISS-4/NEW-H2 G마켓: 같은 상품·같은 옵션 줄 2개를 다시 가져와도 각 줄의 id·규격이 유지된다 (occ 영속)', async () => {
+// Q2 정합성 정리(P2-2d/e 사전 설계): R-H1·M12 — 안정적 줄 근거 없이 사용자 입력(EA/BOX)이 다른 두 행은 순번으로
+// 승계하지 않고 S1(order-unstable)로 둔다(두 행 값 그대로, 자동 대응 없음).
+test('MISS-4/NEW-H2·R-H1 G마켓: 같은 상품·같은 옵션 줄 2개(사용자 규격 EA/BOX 상이)를 다시 가져오면 순번으로 승계하지 않고 S1, 두 행 id·규격 그대로', async () => {
   const storage = createStorage();
   const html = twinRows([{ option: '색상: 빨강', qty: 1 }, { option: '색상: 빨강', qty: 2, price: '6,000원' }]);
   await importCart(storage, html, { ids: ['row-a', 'row-b'] });
@@ -178,6 +180,7 @@ test('MISS-4/NEW-H2 G마켓: 같은 상품·같은 옵션 줄 2개를 다시 가
   await setField(storage, 'row-b', 'option', 'BOX');
   await importCart(storage, html, { ids: ['new-a', 'new-b'] });
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, option: item.option })), [{ id: 'row-a', option: 'EA' }, { id: 'row-b', option: 'BOX' }]);
+  assert.equal(identityReviews(storage).length, 1, 'S1(order-unstable) 없음');
 });
 
 test('MISS-4/S1 G마켓: 같은 묶음 줄 수가 2→1 로 바뀌면(어느 줄인지 모름) 기존 두 품목을 지우지 않고 식별 확인(S1) 기록 — 충돌(S2)·불완전(S3)과 구분', async () => {
@@ -219,14 +222,15 @@ test('MISS-4/M3/S3 G마켓: 한 상품의 가격을 읽지 못한 불완전 추�
 });
 
 // WEAK #11 보강(P2-2b-R2): 결정 ③ B(M13) 이후 "제거"는 삭제가 아니라 Excel 제외 상태 전환이다.
-test('MISS-4/M11·M13 회귀(WEAK #11 보강): 완전 판독에서 장바구니에서 사라진(사용자 입력 없는) 상품은 확인 없이 Excel 제외로 바뀌고, 남은 상품은 id·메타데이터 유지, S1·S2·S3 없음', async () => {
+// Q2 정합성 정리(P2-2d/e 사전 설계): Q4 — 보존(Excel 제외)은 체크 해제만. 완전 판독·식별 확실한 장바구니 삭제 상품은 삭제한다.
+test('MISS-4/M11·M13·Q4 회귀(WEAK #11 보강): 완전 판독에서 장바구니에서 사라진(사용자 입력 없는) 상품은 확인 없이 삭제되고, 남은 상품은 id·메타데이터 유지, S1·S2·S3 없음', async () => {
   const storage = createStorage();
   await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' }), gCard({ code: 9512, name: '[테스트] 지운 상품' })])]), { ids: ['keep', 'gone'] });
   await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' })])]), { ids: ['new-keep'] });
   const active = productsIn(storage, 'G마켓').filter(item => !item.excluded);
   assert.deepEqual(active.map(item => item.id), ['keep'], '남은 상품의 id 유지');
   assert.ok(active[0].origin && active[0].extracted, '남은 상품의 origin·extracted');
-  assert.equal(itemOf(storage, 'gone')?.excluded?.reason, 'removed-from-cart', '사라진 상품은 삭제가 아니라 Excel 제외');
+  assert.equal(itemOf(storage, 'gone'), undefined, 'Q4: 장바구니에서 삭제된 상품은 보존 대상이 아님(삭제)');
   assert.deepEqual(conflictRecords(storage), []);
   assert.deepEqual(identityReviews(storage), []);
   assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined, 'S3 상태 없음');

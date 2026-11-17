@@ -194,13 +194,15 @@ test('R-M2 11번가: 판매자 키 값이 바뀐 같은 상품·같은 줄(사�
   assert.equal(openReviews(storage).length, 1, 'S1(key-changed) 없음');
 });
 
-test('R-M2/M11·M13 11번가: 사용자 입력이 없는 줄 번호 변경은 확인 없이 기존 행 Excel 제외 + 새 행 추가', async () => {
+// Q2 정합성 정리(P2-2d/e 사전 설계): Codex R2 검증 #9 INVALID 해소 — Q4 에 따라 식별키 변경은 원인 불확실이므로
+// 사용자 입력 유무와 무관하게 삭제·다른 상품 매칭 없이 별도 검토(S1 key-changed)로 둔다.
+test('R-M2·Q4 11번가: 사용자 입력이 없어도 줄 번호(식별키) 변경은 기존 행을 지우거나 제외하지 않고 새 행과 매칭하지 않으며 S1(key-changed)', async () => {
   const storage = createStorage();
   await importCart(storage, eCart([eSeller([eItem({ seq: 1021, product: 7221, name: '[테스트] 색연필' })])]), { mall: '11번가', ids: ['old-id'] });
   await importCart(storage, eCart([eSeller([eItem({ seq: 1022, product: 7221, name: '[테스트] 색연필' })])]), { mall: '11번가', ids: ['new-id'] });
-  assert.ok(itemOf(storage, 'old-id')?.excluded, '기존 행이 Excel 제외 상태가 아님(삭제되었거나 활성)');
-  assert.deepEqual(activeIn(storage, '11번가').map(item => item.id), ['new-id']);
-  assert.deepEqual(openReviews(storage), []);
+  assert.ok(itemOf(storage, 'old-id') && !itemOf(storage, 'old-id').excluded, '기존 행이 삭제·제외됨(Q4: 원인 불확실 시 삭제 금지)');
+  assert.deepEqual(activeIn(storage, '11번가').map(item => item.id), ['old-id'], '새 행이 목록에 들어가거나 기존 행과 매칭됨');
+  assert.equal(openReviews(storage).length, 1, 'S1(key-changed) 없음');
 });
 
 // ---- D1 (결정 ① B): legacy 미대응 보존 + S1 + Excel 차단 ---------------------------------------------------
