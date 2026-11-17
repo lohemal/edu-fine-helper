@@ -1,5 +1,7 @@
 // P2-2d/e 사전 통합 설계(docs/storage-design.md §14, 설계-R) 재현 테스트 — 식별 메타데이터 생명주기.
 // 기대값은 §14 공통 불변식 L1~L12 와 확정 결정(①~⑤, Q1~Q4, 사용자 확정 정책 2026-11-17 ①~④·Q1·Q4)에만 근거한다.
+// 설계-R3: Codex 설계-R2 검증(2026-11-17-p2-2de-design-r2-codex.md)의 WEAK 5건(#28·#30·#36·#37·#50)을 보강하고
+// R2-N1~N6·기술 조건 1~5·정책 결정 ③ 재현 테스트를 추가했다(§14-0-7). 기대값을 완화한 테스트는 없다.
 // 설계-R2: Codex 설계-R 검증(2026-11-17-p2-2de-design-r-codex.md)의 WEAK 4건(#15·#18·#20·#22)을 강한 단언으로 보강하고
 // DER-H1~H3·M1~M4·결정 ①~④·기술 조건 5·7 재현 테스트를 추가했다(§14-0-5).
 // 설계-R: Codex 설계 검증의 INVALID 2건(구형 기록 A안 전제, stale 뒤 새 requestId 옛 선택 허용)을 확정 정책 기준으로 교체했다. 현재 코드(설계 전)에서 실패하는 것이 정상인
@@ -9,6 +11,7 @@ const assert = require('node:assert/strict');
 const { extract } = require('./helpers/dom');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const { createStorage, openEditor, openPopup, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
 
 const meta = seller => ({ v: 1, mall: 'G마켓', seller, sellerEvidence: seller ? 'attr' : 'none', product: 'goodscode:1', productEvidence: 'goodscode', variant: '', line: null, lineEvidence: 'none', occ: 1, confidence: 'high' });
@@ -470,7 +473,14 @@ test('P2DE-DER-H1-LEGACY-NOMETA-ISOLATE: 버전 표시 없는 P1 충돌 기록�
   assert.equal(result.status, 'invalid', `무버전 기록을 무메타 증거로 신뢰해 복원함: ${result.status}`);
   assert.equal(result.error, 'restore-base-missing');
   assert.equal(itemIn(storage, 'gone'), null);
-  assert.ok(storage.data['draftConflict:P1'] || storage.keys('draftConflictReview:').length, '기록이 보존되지 않음');
+  // 설계-R3(WEAK #28): 무버전 itemized 기록은 격리가 아니라 v:2 이관 대상(14-3-13) — 원문·열림·종결 기록·이관 표지를 모두 단언
+  const kept = storage.data['draftConflict:P1'];
+  assert.ok(kept, '기록이 보존되지 않음');
+  assert.deepEqual(clone(kept.items), clone(record.items), '기록 항목 원문이 바뀜');
+  assert.ok(storage.data.draft.openConflicts?.P1, '충돌이 닫힘(사용자 결정 필요)');
+  assert.equal(kept.v, 2, 'v:2 이관 표지 없음');
+  assert.ok(typeof kept.gen === 'string' && kept.gen0 === kept.gen, '갱신 이력 없는 기록의 gen0 = gen 아님');
+  assert.deepEqual(clone(storage.data.draft.done?.[result.requestId] ? { s: storage.data.draft.done[result.requestId].s, e: storage.data.draft.done[result.requestId].e } : null), { s: 'invalid', e: 'restore-base-missing' }, '완료 기록에 invalid·사유 종결 없음');
 });
 
 // ---- DER-H2 / DER-M1: 관측 시각·요청 hash·popup 경로 ------------------------------------------------------------------
@@ -485,15 +495,28 @@ test('P2DE-H2-SAME-ID-NEW-EXTRACTEDAT: 같은 requestId 에 관측 시각만 다
   assert.equal(storage.data.draft.done[op.requestId].s, 'applied', '원본 결과가 바뀜');
 });
 
-test('P2DE-H2-RECLICK-SAME-STATE 대조: 같은 장바구니를 다시 가져오면(직전 완료) 값 변화·S1·S2·격리 없이 처리된다', async () => {
+test('P2DE-H2-RECLICK-SAME-STATE: 같은 장바구니를 다시 가져오면(직전 완료) 새 requestId 의 변화 없는 새 관측 — unchanged, provenance 최신 관측 시각, oh 동일, 값·S1·S2·격리 없음 (설계-R3 R2-N6·WEAK #30)', async () => {
+  const ex1 = extract(sellerCart('A', '3,000원'));
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...extract(sellerCart('A', '3,000원')) });
+  const popup = await openPopup(storage, { ok: true, ...ex1 });
   await popup.importCart();
   await settle(storage);
   const before = clone(storage.data.draft.items.map(item => [item.id, item.name, item.quantity, item.totalPrice]));
+  const oh1 = storage.data.draft.items.find(item => !item.shipping)?.provenance?.oh;
+  await sleep(10);
+  const ex2 = extract(sellerCart('A', '3,000원'));
+  assert.notEqual(ex2.extractedAt, ex1.extractedAt, '전제: 재추출 시각');
+  popup.window.chrome.tabs.sendMessage = async () => clone({ ok: true, ...ex2 });
   await popup.importCart();
   popup.close();
   await settle(storage);
+  const ops = opsWritten(storage);
+  assert.equal(ops.length, 2);
+  assert.notEqual(ops[0].requestId, ops[1].requestId, '완료 뒤 재클릭이 새 requestId 가 아님');
+  assert.equal(storage.data.draft.opResults?.[ops[1].requestId]?.unchanged, true, '두 번째 요청이 unchanged 로 기록되지 않음');
+  const product = storage.data.draft.items.find(item => !item.shipping);
+  assert.equal(product?.provenance?.extractedAt, ex2.extractedAt, 'provenance 가 최신 관측 시각으로 갱신되지 않음');
+  assert.ok(typeof oh1 === 'string' && product.provenance.oh === oh1, '같은 상태인데 oh 가 없거나 다름');
   assert.deepEqual(clone(storage.data.draft.items.map(item => [item.id, item.name, item.quantity, item.totalPrice])), before);
   assert.deepEqual(storage.keys('draftOpRejected:'), []);
   assert.deepEqual(storage.keys('draftIdentityReview:'), []);
@@ -595,11 +618,15 @@ test('P2DE-UPG-DONE-NO-HV 대조(P1): hv 없는 기존 완료 기록의 같은 �
   const result = await DS.submit(fixture.ops.dup);
   await settle(storage);
   assert.equal(result.status, 'duplicate');
+  const dupId = fixture.ops.dup.requestId;
+  assert.deepEqual(clone(storage.data.draft.done[dupId]), fixture.storage.draft.done[dupId], 'hv 없는 기존 완료 기록이 다시 쓰임(hv 추가·h 재계산)');
   assert.deepEqual(storage.keys('draftOpRejected:'), []);
   assert.equal(storage.data.draft.items.filter(item => item.id === 'b').length, 1);
 });
 test('P2DE-UPG-QUEUED-RESOLVE-UNREFRESHED 대조(P1): 갱신 이력 없는 이관 기록은 세대 정보 없는 resolve 도 기존처럼 적용된다', async () => {
   const { storage, DS } = await upgraded();
+  const migrated = storage.data['draftConflict:C1'];
+  assert.ok(migrated?.v === 2 && typeof migrated.gen === 'string' && migrated.gen0 === migrated.gen, '전제: C1 이 v:2·gen0 = gen 으로 이관되지 않음(WEAK #37)');
   const result = await resolve(DS, storage, 'C1', { a: 'incoming' });
   assert.equal(result.status, 'applied');
   assert.equal(itemIn(storage, 'a').option, 'SET');
@@ -811,4 +838,306 @@ test('P2DE-Q3-SNAPSHOT-RACE: 2차 승인 직후 다른 창이 목록을 바꾸�
   assert.equal(editor.calls.files.length, 1);
   assert.ok(JSON.stringify(editor.calls.files[0].rows).includes('다른 창에서 추가'), '최신 snapshot 으로 생성되지 않음');
   editor.close();
+});
+
+// ======================= 설계-R3 (Codex 설계-R2 검증 R2-N1~N6, 기술 조건 1~5, 정책 결정 ③) =======================
+// ---- R2-N1: 요청 hash 충돌·정규형 ----------------------------------------------------------------------------------
+// 현행 hashOp(32비트)에서 아래 두 op 의 hash 는 같은 'hu8xc4' 다(설계-R3 작성 시 탐색으로 찾은 합성 반례, 품명만 다름).
+const collideOp = (requestId, name) => ({ type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 0, requestId, items: [{ id: 'x', name, option: 'EA', quantity: 1, totalPrice: 1000, source: '직접 추가', url: '' }] });
+test('P2DE-N1-HASH-COLLISION: 같은 requestId 로 품명만 다른 두 op 는(옛 32비트 hash 가 같아도) duplicate 가 아니라 rejected·격리', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const requestId = DS.newRequestId();
+  assert.equal((await DS.submit(collideOp(requestId, 'collide-3v'))).status, 'applied');
+  const second = await DS.submit(collideOp(requestId, 'collide-50'));
+  assert.equal(second.status, 'rejected', `hash 충돌로 다른 내용이 ${second.status} 처리됨(R2-N1)`);
+  assert.equal(storage.keys('draftOpRejected:').length, 1);
+  assert.ok(String(storage.data.draft.done[requestId].h).startsWith('s256:'), '새 완료 기록이 SHA-256(hv:2) 형식이 아님');
+  assert.equal(storage.data.draft.done[requestId].hv, 2);
+});
+test('P2DE-N1-CANON-KEY-ORDER: 객체 키 순서만 다른 같은 op 재전송은 같은 내용(duplicate) — canon:v1 정규형', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const requestId = DS.newRequestId();
+  const op = collideOp(requestId, '정규형 품목');
+  assert.equal((await DS.submit(op)).status, 'applied');
+  const [item] = op.items;
+  const reordered = { requestId, items: [{ url: item.url, source: item.source, totalPrice: item.totalPrice, quantity: item.quantity, option: item.option, name: item.name, id: item.id }], baseSeq: 0, mall: '직접 추가', source: 'popup', type: 'import' };
+  const again = await DS.submit(reordered);
+  assert.equal(again.status, 'duplicate', `키 순서만 다른 같은 op 가 ${again.status}`);
+  assert.deepEqual(storage.keys('draftOpRejected:'), []);
+});
+
+// ---- R2-N2: Excel snapshot isolation (조정자 export ticket) -------------------------------------------------------------
+async function exportFinalWindow(draft) {
+  const storage = createStorage({ draft });
+  let injected = false;
+  // ticket snapshot(draftExport:*) 이 기록된 직후, 편집기가 파일을 쓰기 전에 다른 창의 저장이 끝나는 최종 변경 창
+  storage.afterSet = value => {
+    if (!injected && Object.keys(value).some(key => key.startsWith('draftExport:'))) {
+      injected = true;
+      const next = clone(storage.data.draft);
+      next.items.push(plain({ id: 'late', name: '발급 뒤 다른 창에서 추가' }));
+      next.seq += 1;
+      storage.set({ draft: next });
+    }
+  };
+  const editor = await openEditor(storage, { confirmAnswer: () => true });
+  editor.click(editor.$('exportBtn'));
+  await sleep(400);
+  assert.ok(injected, 'export ticket snapshot(draftExport:*)이 기록되지 않음 — 조정자 ticket 없이 편집기 메모리로 생성(R2-N2)');
+  assert.equal(editor.calls.files.length, 1);
+  const first = JSON.stringify(editor.calls.files[0].rows);
+  assert.ok(!first.includes('발급 뒤 다른 창에서 추가'), '파일이 ticket snapshot 이 아님');
+  const tickets = Object.values(storage.data.draft.exportTickets || {});
+  assert.equal(tickets.length, 1, 'ticket 기록 없음');
+  assert.equal(tickets[0].seq, draft.seq, 'ticket 기록의 seq 가 snapshot seq 가 아님');
+  await sleep(1600);
+  editor.click(editor.$('exportBtn'));
+  await sleep(400);
+  assert.equal(editor.calls.files.length, 2);
+  assert.ok(JSON.stringify(editor.calls.files[1].rows).includes('발급 뒤 다른 창에서 추가'), '다음 export 가 발급 뒤 변경을 포함하지 않음');
+  editor.close();
+  return { storage, editor };
+}
+const exportDraft = extra => ({ items: [plain({ id: 'a' }), plain({ id: 'b', name: '지우개' })], updatedAt: '2026-11-17T00:00:00.000Z', seq: 4, revs: {}, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, ...extra });
+test('P2DE-EXPORT-TICKET-FINAL-WINDOW: ticket 발급 직후·파일 작성 전 다른 창 저장이 있어도 파일은 발급 snapshot 이고, 그 변경은 다음 Excel 에 들어간다(snapshot isolation)', async () => {
+  await exportFinalWindow(exportDraft());
+});
+test('P2DE-Q3-EXPORT-TICKET-FINAL-WINDOW: S3 2차 승인이 ticket 에 결속·소비되고, 발급 직후 변경은 그 파일에 들어가지 않는다', async () => {
+  const { editor } = await exportFinalWindow(exportDraft({ importStatus: { 'G마켓': { state: 'incomplete-confirmed', gen: 's3g1', requestId: 'r' } } }));
+  assert.equal(editor.calls.confirm.filter(message => /일부/.test(message)).length, 2, '시도마다 2차 승인을 묻지 않음(승인 1회 소비)');
+});
+
+// ---- R2-N3: oh:v1 명세 (popup 재사용 판정으로 관찰) ------------------------------------------------------------------
+async function reuseCase(first, second) {
+  const storage = createStorage();
+  const popup = await openPopup(storage, { ok: true, ...first });
+  storage.failures = 1; // 첫 요청 기록 실패 → 미완료
+  await popup.importCart();
+  assert.equal(opsWritten(storage).length, 0, '전제: 첫 요청 미기록');
+  popup.window.chrome.tabs.sendMessage = async () => clone({ ok: true, ...second });
+  await popup.importCart();
+  popup.close();
+  await settle(storage);
+  const ops = opsWritten(storage);
+  assert.equal(ops.length, 1);
+  return ops[0];
+}
+const withUnread = (ex, reasons) => { const out = clone(ex); out.coverage = { ...out.coverage, unread: reasons.map(reason => ({ reason })) }; return out; };
+test('P2DE-N3-OH-ORDER-INSENSITIVE: 행 순서·unread 순서만 다른 같은 장바구니는 같은 oh — 미완료 재클릭은 이전 op(첫 순서)를 재사용', async () => {
+  const base = extract(twoProducts([961, 962]));
+  const first = withUnread(base, ['사유 가', '사유 나']);
+  const second = withUnread(base, ['사유 나', '사유 가']);
+  second.items = [...second.items].reverse();
+  const op = await reuseCase(first, second);
+  assert.deepEqual(op.items.map(item => item.name), first.items.filter(item => item.selected).map(item => item.name), 'DOM 순서만 바뀐 같은 상태에서 이전 op 를 재사용하지 않음(oh 정렬)');
+});
+test('P2DE-N3-OH-MULTIPLICITY 대조: 같은 상품 행 수가 다르면(1 → 2) 다른 상태 — 새 op', async () => {
+  const one = extract(twoProducts([963]));
+  const two = extract(twoProducts([963, 963]));
+  assert.equal(two.items.filter(item => !item.shipping).length, 2, '전제: 같은 상품 2행');
+  const op = await reuseCase(one, two);
+  assert.equal(op.items.filter(item => !item.shipping).length, 2, '행 수가 바뀌었는데 이전 op 를 재사용함');
+});
+test('P2DE-N3-OH-COVERAGE-SENSITIVE: 품목은 같고 unread 사유가 하나 늘면 다른 oh — 새 op', async () => {
+  const base = extract(twoProducts([964]));
+  const op = await reuseCase(withUnread(base, ['사유 가']), withUnread(base, ['사유 가', '사유 나']));
+  assert.equal(op.coverage?.unread?.length, 2, '판독 근거가 바뀌었는데 이전 op 를 재사용함');
+});
+
+// ---- R2-N4: 같은 requestId 변형 stress ------------------------------------------------------------------------------
+test('P2DE-N4-VARIANT-STRESS: 같은 requestId 로 서로 다른 변형 50개 — 원문 격리는 VARIANT_CAP(8)까지, 나머지는 카운터만, 원본 결과 불변', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const requestId = DS.newRequestId();
+  const op = collideOp(requestId, '원본');
+  assert.equal((await DS.submit(op)).status, 'applied');
+  for (let n = 0; n < 50; n++) {
+    const result = await DS.submit(collideOp(requestId, `변형-${n}`));
+    assert.equal(result.status, 'rejected', `변형 ${n} 이 ${result.status}`);
+  }
+  const done = storage.data.draft.done[requestId];
+  assert.equal(done.s, 'applied', '원본 결과가 바뀜');
+  assert.ok(storage.keys('draftOpRejected:').length <= 8, `격리 원문이 상한을 넘음: ${storage.keys('draftOpRejected:').length}`);
+  assert.ok(Object.keys(done.x || {}).length <= 8, '변형 증거 x 가 상한을 넘음');
+  assert.equal((Object.keys(done.x || {}).length) + (done.xn || 0), 50, '초과 변형 카운터(xn)가 맞지 않음');
+  assert.equal(storage.data.draft.items.filter(item => item.id === 'x').length, 1, '사용자 목록이 바뀜');
+  assert.equal((await DS.submit(op)).status, 'duplicate');
+});
+
+// ---- R2-N5: orphan·restore-backup·phase-2·혼합 done·clock 경계 -----------------------------------------------------
+test('P2DE-N5-ORPHAN-S1-CLEANUP: 열린 표식이 가리키지 않고 생성 요청이 종결된 S1 generation 상세는 정리되고, 가리키는 상세는 남는다', async () => {
+  const detail = (gen, creator) => ({ id: 'R1', mall: 'G마켓', reason: 'count-mismatch', gen, creator, createdSeq: 3, incoming: [], candidates: [] });
+  const storage = createStorage({
+    draft: { items: [plain()], updatedAt: '2026-11-17T00:00:00.000Z', seq: 6, revs: { a: 1 }, done: { 'r1-old-creator': { t: 1, h: null, s: 'applied' } }, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: { R1: { gen: 'g2', mall: 'G마켓', createdSeq: 5 } } },
+    'draftIdentityReview:R1:g1': detail('g1', 'r1-old-creator'),
+    'draftIdentityReview:R1:g2': detail('g2', 'r1-new-creator')
+  });
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  assert.ok(await waitFor(() => !storage.data['draftIdentityReview:R1:g1'], 2000), 'orphan generation 상세가 정리되지 않음');
+  assert.ok(storage.data['draftIdentityReview:R1:g2'], '권위 포인터가 가리키는 상세가 지워짐');
+});
+const backupSeed = (currentOrigin, backupOrigin) => {
+  const backed = withM({ option: 'BOX', origin: backupOrigin });
+  return createStorage({
+    draft: { items: [withM({ option: 'SET', origin: currentOrigin })], updatedAt: '2026-11-17T00:00:00.000Z', seq: 6, revs: { a: 5 }, done: {}, resolved: { C1: { r: 'R1', at: '2026-11-17T00:00:00.000Z' } }, appliedOps: [], opResults: {}, openConflicts: {} },
+    'draftBackup:C1:R1': { conflict: { id: 'C1', items: [{ itemId: 'a', kind: 'both-modified', current: backed, incoming: withM({ option: 'SET', origin: currentOrigin }), currentRev: 3 }] }, choices: { a: 'incoming' }, resolvedAt: '2026-11-17T00:00:00.000Z', requestId: 'R1' }
+  });
+};
+test('P2DE-N5-RESTORE-BACKUP-META-CONFLICT: 백업 복구 때 현재 품목과 백업 품목의 식별 메타데이터가 다르면 자동 선택하지 않고 meta-conflict, 백업 보존', async () => {
+  const storage = backupSeed(meta('attr:data-seller=B'), meta('attr:data-seller=A'));
+  const DS = await storeClient(storage);
+  const result = await DS.submit({ type: 'restore-backup', source: 'editor', backupKey: 'draftBackup:C1:R1', itemIds: ['a'] });
+  await settle(storage);
+  assert.equal(result.status, 'invalid', `restore-backup 이 ${result.status}`);
+  assert.equal(result.error, 'meta-conflict');
+  assert.equal(itemIn(storage).option, 'SET');
+  assert.equal(itemIn(storage).origin.seller, 'attr:data-seller=B');
+  assert.ok(storage.data['draftBackup:C1:R1'], '백업이 지워짐');
+});
+test('P2DE-N5-RESTORE-BACKUP-RETRY: 메타데이터가 같은 백업 복구의 draft 쓰기가 한 번 실패해도 재처리로 사용자 필드가 한 번 복구되고 백업은 남는다', async () => {
+  const storage = backupSeed(meta('attr:data-seller=A'), meta('attr:data-seller=A'));
+  const DS = await storeClient(storage);
+  let failed = false;
+  storage.failWhen = value => { if (!failed && value.draft) { failed = true; return true; } return false; };
+  const requestId = DS.newRequestId();
+  await DS.submit({ type: 'restore-backup', source: 'editor', backupKey: 'draftBackup:C1:R1', itemIds: ['a'], requestId }, { timeout: 500 });
+  storage.failWhen = null;
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(storage);
+  assert.equal(storage.data.draft.done?.[requestId]?.s, 'applied', `복구 요청이 applied 로 종결되지 않음: ${JSON.stringify(storage.data.draft.done?.[requestId])}`);
+  assert.equal(itemIn(storage).option, 'BOX', '사용자 필드가 백업 값으로 복구되지 않음');
+  assert.ok(storage.data['draftBackup:C1:R1'], '백업이 지워짐');
+});
+test('P2DE-N5-PHASE2-INTERRUPT 대조(P1 I1·I2): draft 쓰기 직후 worker 가 중단돼도 재시작 뒤 재적용 없이 정리만 한다', async () => {
+  const { storage, DS, conflictId } = await conflictCase({ second: withM({ option: 'SET' }) });
+  let killed = false;
+  storage.afterSet = value => { if (!killed && value.draft && value.draft.resolved?.[conflictId]) { killed = true; storage.worker.kill(); } };
+  const requestId = DS.newRequestId();
+  await DS.submit({ type: 'resolve', source: 'editor', conflictId, choices: { a: 'incoming' }, requestId }, { timeout: 500 });
+  storage.afterSet = null;
+  assert.ok(killed, '전제: draft 쓰기 직후 중단');
+  const seqAfter = storage.data.draft.seq;
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await waitFor(() => storage.keys('draftOp:').length === 0, 4000);
+  assert.equal(itemIn(storage).option, 'SET');
+  assert.equal(storage.data.draft.seq, seqAfter, '재시작 뒤 재적용됨');
+  assert.equal(storage.data.draft.done?.[requestId]?.s, 'applied');
+  assert.ok(!storage.data.draft.openConflicts?.[conflictId]);
+});
+test('P2DE-N5-DONE-1001-MIXED 대조(P1 I2·I3): 상태가 섞인 완료 기록 1,001건은 원본 시각 순으로 1건 정리되고(변형 포함 항목도 함께), 정리된 요청 재전송은 expired', async () => {
+  const base = Date.parse('2026-11-10T00:00:00.000Z');
+  const states = ['applied', 'invalid', 'stale', 'rejected'];
+  const done = {};
+  const ids = [];
+  for (let n = 0; n < 1000; n++) {
+    const id = `r1-${(base + n * 1000).toString(36)}-mixed${n}`;
+    ids.push(id);
+    done[id] = { t: base + n * 1000, h: null, s: states[n % 4], ...(n === 0 ? { x: { h1: { s: 'rejected', kind: 'conflicting-duplicate', k: 'draftOpRejected:k1', hv: 2, at: 'x' } } } : {}) };
+  }
+  const storage = createStorage({ draft: { items: [], updatedAt: '2026-11-17T00:00:00.000Z', seq: 1000, revs: {}, done, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, doneWatermark: null } });
+  const DS = await storeClient(storage);
+  assert.equal((await DS.submit({ type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 1000, items: [plain({ id: 'new', source: '직접 추가' })] })).status, 'applied');
+  assert.equal(Object.keys(storage.data.draft.done).length, 1000);
+  assert.equal(storage.data.draft.done[ids[0]], undefined, '가장 오래된(변형 포함) 항목이 정리되지 않음');
+  assert.ok(storage.data.draft.doneWatermark >= base);
+  const expired = await DS.submit({ type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 0, requestId: ids[0], items: [plain({ id: 'old', source: '직접 추가' })] });
+  assert.equal(expired.status, 'rejected');
+  assert.equal(expired.kind, 'expired');
+});
+
+// clock 경계: 실측으로 정확 경계를 만들 수 없어 requestId 시각·extractedAt 을 직접 지정한다(CLOCK_CONFIG 기본값 기준, 14-3-6).
+async function clockPair(second) {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const t = Date.now() - 3 * 3600000;
+  const mk = (price, requestMs, extracted, tag, baseSeq) => {
+    const ex = extract(sellerCart('A', price));
+    return { type: 'import', source: 'popup', mall: 'G마켓', baseSeq, requestId: rid(requestMs, tag), createdAt: new Date(requestMs).toISOString(), extractedAt: typeof extracted === 'number' ? new Date(extracted).toISOString() : extracted, items: ex.items.filter(item => item.selected), coverage: ex.coverage };
+  };
+  await DS.submit(mk('3,500원', t, t - 500, 'first', 0));
+  await settle(storage);
+  await DS.submit(second((requestMs, extracted, tag) => mk('3,000원', requestMs, extracted, tag, storage.data.draft.seq), t));
+  await settle(storage);
+  return storage;
+}
+const assertUpdatedNoS1 = (storage, label) => {
+  const products = storage.data.draft.items.filter(item => !item.shipping);
+  assert.equal(products.length, 1, `${label}: 같은 상품이 두 행`);
+  assert.equal(products[0].totalPrice, 3000, `${label}: 신뢰할 수 있는 더 새 관측이 반영되지 않음(정상 갱신 차단)`);
+  assert.ok(!storage.keys('draftIdentityReview:').some(key => storage.data[key]?.reason === 'observation-out-of-order'), `${label}: 판정 가능한데 S1`);
+};
+test('P2DE-N5-CLOCK-TIE-1000: 관측 시각 차이가 정확히 tieMs(1,000ms)면 동률 — 값이 다르면 S1·덮어쓰기 없음', async () => {
+  assertNotOverwrittenWithS1(await clockPair((mk, t) => mk(t + 1000, t + 500, 'tie1000')), 'Δ=1000ms');
+});
+test('P2DE-N5-CLOCK-TIE-1001 대조: 관측 시각 차이 1,001ms 이고 더 새로우면 정상 갱신(S1 없음)', async () => {
+  assertUpdatedNoS1(await clockPair((mk, t) => mk(t + 1001, t + 501, 'tie1001')), 'Δ=1001ms');
+});
+test('P2DE-N5-CLOCK-AFTER-2000 대조: extractedAt 이 요청 시각보다 정확히 2,000ms 뒤면 신뢰(정상 갱신)', async () => {
+  assertUpdatedNoS1(await clockPair((mk, t) => mk(t + 5000, t + 7000, 'after2000')), 'extract−request=2000ms');
+});
+test('P2DE-N5-CLOCK-AFTER-2001: extractedAt 이 요청 시각보다 2,001ms 뒤면 불신 — S1·덮어쓰기 없음', async () => {
+  assertNotOverwrittenWithS1(await clockPair((mk, t) => mk(t + 5000, t + 7001, 'after2001')), 'extract−request=2001ms');
+});
+test('P2DE-N5-CLOCK-BEFORE-600000 대조: extractedAt 이 요청 시각보다 정확히 10분 앞이면 신뢰(정상 갱신)', async () => {
+  assertUpdatedNoS1(await clockPair((mk, t) => mk(t + 700000, t + 100000, 'before600000')), 'request−extract=600000ms');
+});
+test('P2DE-N5-CLOCK-BEFORE-600001: extractedAt 이 요청 시각보다 10분+1ms 앞이면 불신 — S1·덮어쓰기 없음', async () => {
+  assertNotOverwrittenWithS1(await clockPair((mk, t) => mk(t + 700000, t + 99999, 'before600001')), 'request−extract=600001ms');
+});
+test('P2DE-N5-CLOCK-FUTURE-WITHIN 대조: 요청 시각이 처리 시각보다 5분−5초 앞이면 신뢰(처리 시각은 실측이라 ±5초 여유)', async () => {
+  assertUpdatedNoS1(await clockPair(mk => { const r = Date.now() + 300000 - 5000; return mk(r, r - 500, 'futurewithin'); }), '미래 5분 이내');
+});
+test('P2DE-N5-CLOCK-FUTURE-BEYOND: 요청 시각이 처리 시각보다 5분+5초 앞이면 불신 — S1·덮어쓰기 없음', async () => {
+  assertNotOverwrittenWithS1(await clockPair(mk => { const r = Date.now() + 300000 + 5000; return mk(r, r - 500, 'futurebeyond'); }), '미래 5분 초과');
+});
+test('P2DE-N5-CLOCK-INVALID-ISO: extractedAt 형식 오류는 unknown — 신뢰 관측과 값이 다르면 S1·덮어쓰기 없음', async () => {
+  assertNotOverwrittenWithS1(await clockPair((mk, t) => mk(t + 5000, 'not-a-date', 'invalidiso')), 'invalid ISO');
+});
+test('P2DE-N5-CLOCK-SLEEP-RESUME: 절전·종료로 늦게 처리된 오래된 고정 op(1시간 전 추출)는 최신 관측을 덮지 않고 S1', async () => {
+  assertNotOverwrittenWithS1(await clockPair((mk, t) => mk(t - 3600000, t - 3600500, 'sleepresume')), '오래된 고정 op');
+});
+const setWorkerClock = (storage, fixedMs) => vm.runInContext(`(() => { const Real = Date; class Fixed extends Real { constructor(...args) { super(...(args.length ? args : [${fixedMs}])); } static now() { return ${fixedMs}; } } globalThis.Date = Fixed; })()`, storage.ensureWorker().context);
+test('P2DE-N5-CLOCK-ROLLBACK-RESTART: worker 재시작 뒤 조정자 시계가 60초 역행하면 그 뒤 관측은 역행 전 관측과 순서 판정 불가 — S1·덮어쓰기 없음, rollbackSeq 기록', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const t1 = Date.now();
+  setWorkerClock(storage, t1);
+  const mk = (price, requestMs, extractedMs, tag, baseSeq) => {
+    const ex = extract(sellerCart('A', price));
+    return { type: 'import', source: 'popup', mall: 'G마켓', baseSeq, requestId: rid(requestMs, tag), createdAt: new Date(requestMs).toISOString(), extractedAt: new Date(extractedMs).toISOString(), items: ex.items.filter(item => item.selected), coverage: ex.coverage };
+  };
+  await DS.submit(mk('3,500원', t1 - 1000, t1 - 1500, 'beforeRollback', 0));
+  await settle(storage);
+  storage.worker.kill();
+  setWorkerClock(storage, t1 - 60000); // 새 worker(재시작) 의 시계가 60초 역행
+  await DS.submit(mk('3,000원', t1 + 500, t1, 'afterRollback', storage.data.draft.seq));
+  await settle(storage);
+  assertNotOverwrittenWithS1(storage, '시계 역행');
+  assert.ok(Number.isFinite(storage.data.draft.clockMark?.rollbackSeq), 'clockMark.rollbackSeq 미기록');
+});
+
+// ---- 정책 결정 ③: 직접 추가 품목의 증거 ---------------------------------------------------------------------------------
+test('P2DE-POL3-MANUAL-CREATION-PROOF 대조(P1·L10): 편집기에서 직접 추가한 품목을 다른 창이 삭제한 뒤 낡은 수정을 복원하면 그대로 복원된다(조정자 생성 기록·삭제 기록 근거)', async () => {
+  const storage = createStorage(seedDraft([]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'm', item: plain({ id: 'm', name: '직접 입력 품목', source: '직접 추가' }), baseRev: null });
+  const rev = storage.data.draft.revs.m;
+  await patch(DS, storage, { id: 'm', item: null, baseRev: rev });
+  const conflict = await patch(DS, storage, { id: 'm', item: plain({ id: 'm', name: '직접 입력 품목', option: 'SET', source: '직접 추가' }), baseRev: rev });
+  assert.equal(storage.keys('draftConflict:').length, 1, '전제: deleted-elsewhere 충돌');
+  const result = await resolve(DS, storage, conflict.requestId, { m: 'incoming' });
+  assert.equal(result.status, 'applied');
+  assert.equal(itemIn(storage, 'm')?.option, 'SET');
+});
+test('P2DE-POL3-SOURCE-FIELD-NOT-PROOF: 생성 기록 없이 source "직접 추가" 표시만 있는 무버전 삭제 충돌은 자동 복원하지 않는다(restore-base-missing)', async () => {
+  const record = { id: 'M1', createdAt: '2026-11-01T00:00:00.000Z', source: 'editor', requestId: 'M1', items: [{ itemId: 'm', kind: 'deleted-elsewhere', incoming: plain({ id: 'm', name: '직접 입력 품목', source: '직접 추가' }), current: null, currentRev: null }] };
+  const storage = createStorage({ draft: { items: [], updatedAt: '2026-11-17T00:00:00.000Z', seq: 9, revs: {}, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: { M1: { t: 1 } } }, 'draftConflict:M1': record });
+  const DS = await storeClient(storage);
+  const result = await resolve(DS, storage, 'M1', { m: 'incoming' });
+  assert.equal(result.status, 'invalid', `source 표시만으로 복원: ${result.status}`);
+  assert.equal(result.error, 'restore-base-missing');
+  assert.equal(itemIn(storage, 'm'), null);
+  assert.ok(storage.data.draft.openConflicts?.M1);
 });
