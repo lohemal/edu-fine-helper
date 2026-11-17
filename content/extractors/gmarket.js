@@ -21,6 +21,16 @@
     return all.filter(card => !all.some(other => other !== card && card.contains(other)));
   }
   const cardOf = (link, cards) => cards.find(card => card.contains(link)) || null;
+  // P2CR2-C1-NEST: 알려진 카드 클래스(ITEM_SELECTORS 의 클래스 선택자) 요소 안에 같은 클래스 요소가 있으면 카드가 중첩된 것이다.
+  // 어느 것이 실제 행인지 확인할 수 없으므로 행 경계 근거가 부족하다고 본다(일반 li·tr 목록은 대상 아님).
+  const CARD_CLASSES = ITEM_SELECTORS.map(selector => selector.match(/^[a-z]*\.([\w-]+)$/i)?.[1]).filter(Boolean);
+  function nestedCardCount(root) {
+    let count = 0;
+    for (const cls of CARD_CLASSES) {
+      for (const card of root.querySelectorAll(`.${cls}`)) if (B.visible(card) && card.querySelector(`.${cls}`)) count++;
+    }
+    return count;
+  }
 
   function inferredRoot(anchor) {
     let node = anchor;
@@ -371,7 +381,9 @@
     for (const item of productItems) if (!item.origin.product) unread.push({ reason: '상품 식별값(상품 링크)을 읽지 못함' });
     const rowControls = quantityControls(document.body);
     for (const control of rowControls) if (!roots.some(root => root.contains(control))) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
-    const rowEvidence = rowControls.length > 0 && roots.every(root => quantityControls(root).length > 0) ? 'quantity-controls' : 'insufficient';
+    const nestedCards = nestedCardCount(document.body);
+    if (nestedCards) unread.push({ reason: '상품 카드가 중첩되어 행 경계를 확인할 수 없음' });
+    const rowEvidence = nestedCards === 0 && rowControls.length > 0 && roots.every(root => quantityControls(root).length > 0) ? 'quantity-controls' : 'insufficient';
     const mergedCards = roots.reduce((sum, root) => sum + Math.max(0, cards.filter(card => root.contains(card)).length - 1), 0);
     for (const item of candidates) {
       if (isRealProduct(item)) continue;
@@ -383,7 +395,7 @@
       && rowEvidence === 'quantity-controls' && productItems.every(item => item.origin.confidence !== 'low');
     return {
       links: links.length, cards: cards.length, roots: roots.length, items: productItems.length,
-      excluded, unread, mergedCards, rowEvidence, rowControls: rowControls.length, complete,
+      excluded, unread, mergedCards, rowEvidence, rowControls: rowControls.length, nestedCards, complete,
       products: productItems.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
     };
   }

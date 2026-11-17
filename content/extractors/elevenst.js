@@ -166,6 +166,8 @@
   //  mergedCards = 한 영역에 줄 번호 또는 수량 입력란이 둘 이상 섞인 경우의 수
   //  P2CR-C1: cards 는 행 컨테이너(ROW_CONTAINER) 수. 품목 영역이 없는 행 컨테이너 → unread(인식하지 못한 행).
   //   행 컨테이너가 없거나 행 컨테이너 밖에서 읽힌 품목 영역이 있으면 컨테이너 경계를 신뢰할 수 없어 rowEvidence 'insufficient'.
+  //  P2CR2-C1-NEST: 행 컨테이너 안에 다른 행 컨테이너가 있으면(중첩 행·행 클래스가 붙은 판매자 묶음 등) 어느 것이 실제 행인지
+  //   확인할 수 없으므로 rowEvidence 'insufficient'(unread 사유 기록) — 신뢰할 수 있는 행 경계 없이 완전 판독을 허용하지 않는다.
   function coverageOf(roots, candidates, products) {
     const links = [...document.querySelectorAll(PRODUCT_LINKS)].filter(B.visible);
     const unread = candidates.filter(item => !(item.name && item.totalPrice > 0))
@@ -176,6 +178,8 @@
     for (const control of rowControls) if (!roots.some(entry => entry.root.contains(control))) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
     const allContainers = [...document.querySelectorAll(ROW_CONTAINER)].filter(B.visible);
     const containers = allContainers.filter(container => !allContainers.some(other => other !== container && container.contains(other)));
+    const nestedContainers = allContainers.length - containers.length;
+    if (nestedContainers) unread.push({ reason: '행 컨테이너가 중첩되어 행 경계를 확인할 수 없음' });
     const overlaps = (container, entry) => container.contains(entry.root) || entry.root.contains(container);
     let containerMerged = 0;
     for (const container of containers) {
@@ -183,7 +187,7 @@
       if (!inside) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
       containerMerged += Math.max(0, inside - 1);
     }
-    const containerEvidence = containers.length > 0 && roots.every(entry => containers.some(container => overlaps(container, entry)));
+    const containerEvidence = containers.length > 0 && nestedContainers === 0 && roots.every(entry => containers.some(container => overlaps(container, entry)));
     const rowEvidence = containerEvidence && rowControls.length > 0 && roots.every(entry => entry.root.querySelector(ROW_CONTROLS)) ? 'quantity-controls' : 'insufficient';
     const mergedCards = containerMerged + roots.reduce((sum, entry) => {
       const sequences = new Set([...entry.root.querySelectorAll(PRODUCT_LINKS)].map(link => basketSequence(link, entry.root)).filter(Boolean));
@@ -194,7 +198,7 @@
       && rowEvidence === 'quantity-controls' && products.every(item => item.origin.confidence !== 'low');
     return {
       links: links.length, cards: containers.length, roots: roots.length, items: products.length,
-      excluded: [], unread, mergedCards, rowEvidence, rowControls: rowControls.length, rowContainers: containers.length, complete,
+      excluded: [], unread, mergedCards, rowEvidence, rowControls: rowControls.length, rowContainers: containers.length, nestedContainers, complete,
       products: products.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
     };
   }
