@@ -1412,6 +1412,22 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - **하지 않은 것(B① 범위 밖):** 결정적 백업 키·orphan 정리·restore-backup(B②), extractedAt 전달·clock·oh(B③), 무메타 복원 증거·tombstone(B④), Excel(P2-2e2), 편집기 사유 문구(P2-2e1), `QUARANTINE_BUDGET` 도달 시 사용자 알림(`draftQueueStatus.quarantineLimited`) — 현재는 로그만 남긴다.
 - **결과(2026-11-17):** 전체 615/509/106, 기준(e2ad15b) 606/478/128 대비 새 실패 0. B① 소유 34건 전부 통과, `P2DE-UPG-V1-NOMETA-REFUSED`·`P2DE-DER-H1-LEGACY-NOMETA-ISOLATE`(B④) 는 실패 유지.
 
+#### 14-7-4. B①-R 수정 기록 (2026-11-18, Codex B① 검증 B1-N1~N4·QUARANTINE_BUDGET)
+
+> 사용자 승인(2026-11-18): B①-R, editor 변경은 B1-N2 종결 결과 수신·진행 중 정리와 B1-N4 대기열 안내 정정에 한정.
+
+| 결함 | 수정(파일·함수) | 재현 테스트 |
+|---|---|---|
+| B1-N1 상세 없는 검토 격리 구형 충돌이 current 로 닫힘(Q1 우회) | `coordinator.applyOne` resolve: `openLegacyReviews` 표식이 있어도 `draftConflictReview` 상세가 없으면 선택과 무관하게 `missing-conflict`·`recoveryNeeded`(일반 R12 와 같음), 표식·해결 증거·품목 무변경 | `P2DE-B1R-N1-MISSING-LEGACY-CURRENT`·`-INCOMING`, `-APPLY 대조` |
+| B1-N2 응답 유실 뒤 종결 결과 미회수 | `store.isTerminal`(완료 기록 존재 = 종결) 신설, `waitApplied`·`watchApplied`(한 번만 전달)·`createEditorSync.onStorageChanged`(applied 면 반영, 그 밖은 `settleTerminal` — 진행 중 해제·오류 표시·자동 재전송 없음)가 isTerminal 사용. `isApplied` 는 반영 여부 판단에만 | `P2DE-B1R-N2-SUBMIT-LOST-INVALID`·`-STALE`, `-WATCH-TERMINAL-ONCE`, `-EDITOR-INFLIGHT-TERMINAL`, `-RESTART-STORED 대조` |
+| B1-N3 객체 키 lone surrogate 미거부 | `utils.canon` 객체 키에도 `hasLoneSurrogate`(같은 `lone-surrogate` 코드) | `P2DE-B1R-N3-KEY-LONE-SURROGATE`, `-KEY-SURROGATE-PAIR 대조` |
+| B1-N4 대기열 안내가 열린 구형 검토를 "Excel 은 막지 않음"으로 표시 | `store.queueStatus`: `review` 는 Excel 을 막지 않는 검토 기록만, 열린 구형 검토는 `legacyReviewOpen` 으로 분리. `editor.showQueueStatus` 1줄 추가(기존 안내 영역) | `P2DE-B1R-N4-QUEUE-NOTICE-LEGACY` |
+| QUARANTINE_BUDGET 알림 없음 | 상한을 `utils.QUARANTINE_BUDGET`(200) 한 곳에서 정의, 조정자 판단과 `queueStatus.quarantineLimited`·보관 사유 안내가 같은 기준. 기존 보관 기록 무삭제(새 UI 없음 — 기존 보관 사유 안내 재사용) | `P2DE-B1R-QUARANTINE-BUDGET-NOTICE` |
+
+- **B1-N2 와 B② 계약 구분:** B①-R 은 이미 영속된 완료 기록(`done`·`opResults`)을 소비하는 쪽만 고쳤다. 원자 쓰기 순서·결정적 키·orphan·재시작 복구(B②)는 바꾸지 않았다. 같은 requestId 의 다른 내용(변형)이 응답 유실된 경우, store 는 hash 를 계산하지 않으므로 원본 결과(applied)를 돌려준다 — 적용은 일어나지 않지만 변형 거부를 알리지 못한다(B② 또는 이후 단계에서 다룰 잔여 위험).
+- **popup:** `watchApplied` 가 종결 결과도 전달하지만 popup 가져오기 요청은 producer 검사를 거쳐 저장되므로 도달 가능한 종결 상태는 applied 뿐이다(만료 rejected 는 완료 기록을 남기지 않음). popup 문구는 바꾸지 않았다(승인 범위 밖) — 잔여 위험으로 기록.
+- **결과(2026-11-18):** 전체 627/521/106, e7a8544(615/509/106) 대비 실패 이름 집합 동일, 신규 12건 통과, 예상 밖 0.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
