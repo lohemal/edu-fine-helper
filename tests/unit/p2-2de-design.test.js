@@ -1275,3 +1275,55 @@ test('P2DE-N3-OH-EVIDENCE-SENSITIVE: 식별값은 같고 판독 근거 강도만
   const op = await reuseCase(strong, weak);
   assert.equal(op.items.find(item => !item.shipping)?.origin?.confidence, 'low', '근거가 약해졌는데 이전 op(강한 근거)를 재사용함');
 });
+
+// ======================= B① 착수 전 R4-N3 (Codex 설계-R4 검증 §11): 진짜 희소 배열·추가 producer 거부 =======================
+// 계약(§14-3-10-1 입력 도메인 표): 배열 원소 undefined·빈 칸(희소) → 거부 array-hole, 심볼 키 → symbol-key,
+// 함수·심볼 값 → unsupported-type, 깊이 64 초과 → too-deep. 깊이는 요청 객체 자신을 1 로 센다.
+async function expectProducerReject(storage, DS, op, code, label) {
+  const result = await DS.submit(op).catch(error => ({ status: 'thrown', error: String(error?.message || error) }));
+  assert.equal(result.status, 'error', `${label}: ${JSON.stringify(result).slice(0, 120)}`);
+  assert.equal(result.error, `invalid-payload:${code}`, `${label}: 오류 코드`);
+  assert.equal(opsWritten(storage).filter(written => written.requestId === op.requestId).length, 0, `${label}: 요청이 기록됨`);
+}
+test('P2DE-N3-CANON-SPARSE-HOLE: 진짜 희소 배열(new Array 빈 칸·delete 로 만든 빈 칸)과 명시적 undefined 원소를 구분해 만들어도 모두 기록 전 array-hole 로 거부', async () => {
+  const storage = createStorage(seedDraft([plain({ id: 'keep' })]));
+  const DS = await storeClient(storage);
+  const before = clone(storage.data.draft.items);
+  const item = name => ({ id: name, name, option: 'EA', quantity: 1, totalPrice: 1000, source: '직접 추가', url: '' });
+  const holeByLength = new Array(2);
+  holeByLength[0] = item('h1');
+  assert.ok(!(1 in holeByLength) && holeByLength.length === 2, '전제: new Array 빈 칸');
+  const holeByDelete = [item('d1'), item('d2')];
+  delete holeByDelete[1];
+  assert.ok(!(1 in holeByDelete) && holeByDelete.length === 2, '전제: delete 빈 칸');
+  const explicitUndefined = [item('u1'), undefined];
+  assert.ok(1 in explicitUndefined, '전제: 명시적 undefined 원소(빈 칸 아님)');
+  for (const [label, items] of [['new Array 빈 칸', holeByLength], ['delete 빈 칸', holeByDelete], ['명시적 undefined', explicitUndefined]]) {
+    const op = { type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 0, requestId: DS.newRequestId(), items };
+    await expectProducerReject(storage, DS, op, 'array-hole', label);
+  }
+  await settle(storage);
+  assert.deepEqual(clone(storage.data.draft.items), before, '거부된 요청이 목록을 바꿈');
+});
+const deepChain = levels => { let node = { v: 1 }; for (let n = 1; n < levels; n++) node = { n: node }; return node; };
+test('P2DE-N3-CANON-PRODUCER-REJECT-MORE: 심볼 키·함수 값·심볼 값·깊이 65 요청은 기록 전 거부(symbol-key·unsupported-type·too-deep)', async () => {
+  const storage = createStorage(seedDraft([plain({ id: 'keep' })]));
+  const DS = await storeClient(storage);
+  const base = () => collideOp(DS.newRequestId(), '거부 대상');
+  const symbolKey = base(); symbolKey.items[0][Symbol('k')] = 1;
+  await expectProducerReject(storage, DS, symbolKey, 'symbol-key', '심볼 키');
+  const fnValue = base(); fnValue.items[0].fn = () => 1;
+  await expectProducerReject(storage, DS, fnValue, 'unsupported-type', '함수 값');
+  const symValue = base(); symValue.items[0].tag = Symbol('v');
+  await expectProducerReject(storage, DS, symValue, 'unsupported-type', '심볼 값');
+  const deep = base(); deep.items[0].deep = deepChain(62); // 요청(1)→items(2)→품목(3)→체인 62단 = 깊이 65
+  await expectProducerReject(storage, DS, deep, 'too-deep', '깊이 65');
+});
+test('P2DE-N3-CANON-DEPTH-64 대조: 깊이가 정확히 64 인 요청은 거부되지 않는다', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const op = collideOp(DS.newRequestId(), '깊이 64');
+  op.items[0].deep = deepChain(61); // 깊이 64
+  const result = await DS.submit(op);
+  assert.equal(result.status, 'applied', `깊이 64 가 거부됨: ${JSON.stringify(result).slice(0, 120)}`);
+});
