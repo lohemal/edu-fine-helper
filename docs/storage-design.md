@@ -1186,7 +1186,7 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 | `NaN`·`±Infinity` | **거부** `non-finite-number` | 저장소 왕복에서 `null` 로 바뀌어 원 의미가 사라짐 |
 | 문자열 | 그대로(**유니코드 정규화 없음** — NFC·NFD 는 다른 값), JSON 이스케이프 | 고정 op 원문 비교 |
 | 문자열 안의 짝 없는 서로게이트 | **거부** `lone-surrogate` | UTF-8 변환에서 U+FFFD 로 바뀌어 서로 다른 문자열이 같은 바이트가 됨 |
-| 평범한 객체(프로토타입이 `Object.prototype` 또는 `null`) | 키를 UTF-16 코드 단위 사전순 정렬 | — |
+| 평범한 객체 — 프로토타입이 `null` 이거나, 프로토타입의 프로토타입이 `null`(어느 realm 의 `Object.prototype`. 탭·창 사이 메시지·테스트 realm 차이에도 같은 판정) | 키를 UTF-16 코드 단위 사전순 정렬 | `instanceof Object`·`Object.prototype` 동일성 비교는 realm 이 다르면 틀리므로 쓰지 않음 |
 | 객체 속성 값 `undefined` | **생략**(키 없음과 같음) | 저장소 왕복과 같음 |
 | 심볼 키를 가진 객체 | **거부** `symbol-key` | 직렬화에서 사라짐 |
 | 배열(조밀) | 순서 유지 | — |
