@@ -783,7 +783,8 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 
 ## 14. P2-2d/e 사전 통합 설계 — 식별 메타데이터 생명주기
 
-> 상태: **설계-R3(G0 비의존 선행분, 구현 전)**. 설계-R2(a1af27e)는 Codex 설계-R2 검증(`docs/verification/2026-11-17-p2-2de-design-r2-codex.md`)에서 CONDITIONAL PASS 였고, 이 판은 그 보고서의 R2-N1~N6·구현 전 기술 조건 1~5·WEAK 5건과 **사용자 정책 결정(2026-11-17) ①~③**을 반영했다(추적: 14-0-7, A/B/C 분류).
+> 상태: **설계-R4(G0 비의존 선행분, 구현 전)**. 설계-R3(4503b1f)은 Codex 설계-R3 검증(`docs/verification/2026-11-17-p2-2de-design-r3-codex.md`)에서 CONDITIONAL PASS 였고 A 차단 항목 4건(canonical 입력 도메인, `oh` 행 근거, 변형 초과 멱등, export 고아)과 사용자 결정 1건(Excel 동시 변경)이 남았다. 이 판은 그 R3-N1~N6 과 **사용자 확정 정책(2026-11-17) "Excel 생성 중 변경: ② 변경 감지 시 취소 후 재확인"**을 반영하고 B①~④ 구현 계획을 확정했다(추적: 14-0-9, 계획: 14-7-1).
+> 이전 상태: **설계-R3(G0 비의존 선행분, 구현 전)**. 설계-R2(a1af27e)는 Codex 설계-R2 검증(`docs/verification/2026-11-17-p2-2de-design-r2-codex.md`)에서 CONDITIONAL PASS 였고, 이 판은 그 보고서의 R2-N1~N6·구현 전 기술 조건 1~5·WEAK 5건과 **사용자 정책 결정(2026-11-17) ①~③**을 반영했다(추적: 14-0-7, A/B/C 분류).
 > 이전 상태: **설계-R2(G0 비의존 선행분, 구현 전)**. 설계-R(475d973)은 Codex 설계-R 검증(`docs/verification/2026-11-17-p2-2de-design-r-codex.md`)에서 FAIL(DER-H1~H3) 이었고, 이 판은 DER-H1~H3·M1~M4·L1, 그 보고서 §16 기술 조건 1~7, **확정 결정 ①~④(14-9)**를 반영했다(추적: 14-0-5).
 > 이전 상태: **설계-R(G0 비의존 선행분, 구현 전)**. 제품 코드는 바꾸지 않았다. 이전 판(23eb85b)은 Codex 설계 검증(`docs/verification/2026-11-17-p2-2de-design-codex.md`)에서 FAIL 이었고, 이 판은 그 지적(DE-H1~H4, DE-M1~M4, DE-L1, 기술 조건 1~8)과 P2-2c-R3 검증(`2026-11-17-p2-2c-r3-codex.md`)의 R3-L1, **사용자 확정 정책(2026-11-17) ①~④·Q1·Q4**를 반영해 다시 썼다.
 > 재현 테스트: `tests/unit/p2-2de-design.test.js`. 실제 DOM 근거가 필요한 부분은 **G0 미확정**으로 표시하고 확정하지 않았다(14-0-3).
@@ -884,7 +885,7 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 | ID | 원문(보고서 파일·절·줄 요지) | 심각도 | 재현 조건 | 데이터 손실 위험 | 설계 변경(§) | 검증 테스트 | 완료 기준(구현 후) | G0 의존 | 분류(근거) |
 |---|---|---|---|---|---|---|---|---|---|
 | R2-N1 | `2026-11-17-p2-2de-design-r2-codex.md` §5.2-1·§13 — 요청 `H` 알고리즘·충돌 처리 미정, 현행 32비트(`coordinator.js:270-274`)에서 서로 다른 상품명이 같은 hash(`1r29xrr`) | High | 같은 requestId 로 내용이 다른 op 두 개가 들어오고 32비트 hash 가 우연히 같음(합성 반례: 품명 `collide-3v`·`collide-50` → `hu8xc4`) | 두 번째 op 가 `duplicate` 로 오인되어 **다른 내용이 조용히 버려지고** 거부·격리 증거도 남지 않음 | 14-3-10-1 canonical encoder `canon:v1`, 14-3-10-2 `H = SHA-256`(`hv:2`)·hv 공존 비교·기존 기록 호환 | `P2DE-N1-HASH-COLLISION`, `P2DE-N1-CANON-KEY-ORDER`, `P2DE-UPG-DONE-NO-HV 대조`(강화) | 32비트 충돌 쌍이 `rejected`(conflicting-duplicate), 키 순서만 다른 같은 op 는 duplicate, hv 없는 기록은 다시 쓰지 않고 옛 규칙으로 비교 | 아니오 | **A** — 완료 기록 hash 형식은 저장 데이터이므로 구현 뒤 바꾸면 재이관 필요 |
-| R2-N2 | 같은 보고서 §9·§13 — Q3 `onChanged` 메모리 seq 확인은 확인 직후/알림 전 동시 write 를 막지 못함(`storage-design.md:1051-1055`, 테스트 `:788-814`) | High | Excel 직전 마지막 확인과 파일 작성 사이(또는 알림 전달 전)에 다른 창이 목록을 저장 | 승인·Q1 판정을 받은 상태와 **다른 내용**의 Excel(최신 변경 누락 또는 판정 안 된 상태), 사용자는 어느 버전인지 알 수 없음 | 14-3-9 **snapshot isolation** — 조정자 export ticket(Q1·Q3 판정과 snapshot 을 한 직렬 처리·한 쓰기로 발급), 파일은 그 snapshot 으로만 | `P2DE-EXPORT-TICKET-FINAL-WINDOW`, `P2DE-Q3-EXPORT-TICKET-FINAL-WINDOW`, `P2DE-Q3-SNAPSHOT-RACE`(유지) | 발급 직후 동시 쓰기가 있어도 파일 행 = ticket snapshot, ticket 기록에 seq·판정 결과, 다음 export 가 최신 변경 포함 | 아니오 | **A** — 편집기·조정자 사이 export 계약이 바뀌므로 구현 전 확정 필요 |
+| R2-N2 | 같은 보고서 §9·§13 — Q3 `onChanged` 메모리 seq 확인은 확인 직후/알림 전 동시 write 를 막지 못함(`storage-design.md:1051-1055`, 테스트 `:788-814`) | High | Excel 직전 마지막 확인과 파일 작성 사이(또는 알림 전달 전)에 다른 창이 목록을 저장 | 승인·Q1 판정을 받은 상태와 **다른 내용**의 Excel(최신 변경 누락 또는 판정 안 된 상태), 사용자는 어느 버전인지 알 수 없음 | 14-3-9 **snapshot isolation** — 조정자 export ticket(Q1·Q3 판정과 snapshot 을 한 직렬 처리·한 쓰기로 발급), 파일은 그 snapshot 으로만 | (설계-R4: 사용자 결정 ②로 폐기·교체 — 14-0-9) 구 `EXPORT-TICKET-FINAL-WINDOW`·`Q3-EXPORT-TICKET-FINAL-WINDOW`, `P2DE-Q3-SNAPSHOT-RACE`(유지) | 발급 직후 동시 쓰기가 있어도 파일 행 = ticket snapshot, ticket 기록에 seq·판정 결과, 다음 export 가 최신 변경 포함 | 아니오 | **A** — 편집기·조정자 사이 export 계약이 바뀌므로 구현 전 확정 필요 |
 | R2-N3 | 같은 보고서 §5.2-2·§13 — `oh` 정렬 키·multiplicity·객체 키 순서·coverage 정확 필드·버전 없음(`:1064,1068-1069`) | Medium | 같은 장바구니를 다시 읽었는데 DOM 순서·coverage 배열 순서만 다름, 또는 같은 상품 행이 2개 | 같은 상태가 다른 `oh` → 불필요한 새 요청·provenance 갱신 / 판독 근거 변화가 같은 `oh` → **이전 op(불완전 판독)를 재사용** | 14-3-10-3 `oh:v1` 명세(행 레코드·정렬·multiplicity·coverage 정규형) | `P2DE-N3-OH-ORDER-INSENSITIVE`, `P2DE-N3-OH-MULTIPLICITY 대조`, `P2DE-N3-OH-COVERAGE-SENSITIVE`, `P2DE-H2-RECLICK-COVERAGE-CHANGED` | 행 순서·coverage 배열 순서만 다르면 같은 `oh`, 같은 행 개수·`unread`·`complete` 가 다르면 다른 `oh` | 부분(행 경계 자체는 G0) | **A** — `oh` 는 provenance 에 저장되고 popup 재사용을 결정하므로 버전·정규형을 먼저 고정 |
 | R2-N4 | 같은 보고서 §8·§13 — `done.x`·`draftOpRejected` 무제한, MAX_DONE 우회(`:952-957,1189`) | Medium | 결함 있는 클라이언트가 같은 requestId 로 서로 다른 내용을 계속 보냄 | 격리 원문이 무제한 쌓여 **저장 용량 소진 → 정상 요청·사용자 목록 저장 실패** | 14-3-3 변형 보관 상한(`VARIANT_CAP`·`QUARANTINE_BUDGET`, named configuration)·요약 카운터, tombstone 정책과 분리 | `P2DE-N4-VARIANT-STRESS`, `P2DE-M2-APPLIED-THEN-VARIANTS` | 같은 requestId 변형 50개에도 격리 원문 ≤ `VARIANT_CAP`, 나머지는 카운터·사유만, 원본 결과·사용자 데이터·tombstone 은 삭제 없음 | 아니오 | **B** — 상한·카운터 규칙은 확정, 값은 기술 기본값이고 구현 테스트와 함께 조정 |
 | R2-N5 | 같은 보고서 §4 기술 조건 5·§9·§13 — orphan 정리·restore-backup/meta-conflict 실패 주입이 "향후 확장"(`:862,1026-1046`), clock 경계 테스트 부족(§8 M4) | Medium | worker 중단·재시작·쓰기 실패·시계 경계값 | orphan 상세 잔존(용량), 복구 중 메타데이터 덮어쓰기, 경계에서 잘못된 관측 순서 판정 | 14-3-7 orphan·backup 복구·phase-2 규칙과 테스트 확정, 14-3-6 `CLOCK_CONFIG`(named configuration)·경계 포함/제외 규칙 | `P2DE-N5-ORPHAN-S1-CLEANUP`, `P2DE-N5-RESTORE-BACKUP-META-CONFLICT`, `P2DE-N5-RESTORE-BACKUP-RETRY`, `P2DE-N5-PHASE2-INTERRUPT 대조`, `P2DE-N5-DONE-1001-MIXED 대조`, `P2DE-N5-CLOCK-*`(11건) | 각 테스트 통과, 상수는 `CLOCK_CONFIG` 한 곳에서만 정의 | 아니오 | **B** — 규칙은 확정, 실패 주입·경계 테스트는 구현과 함께 통과 |
@@ -908,6 +909,35 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 | 36 | `P2DE-UPG-DONE-NO-HV 대조` | hv 없는 기록 재기록 여부 미단언 | 처리 뒤 `done[dup]` 이 fixture 원본과 정확히 같음(`hv` 추가·`h` 재계산 없음) 단언 |
 | 37 | `P2DE-UPG-QUEUED-RESOLVE-UNREFRESHED 대조` | 이 테스트 자체가 이관을 단언하지 않음 | resolve 전에 C1 이 `v:2`·`gen`·`gen0 === gen` 으로 이관됐음을 먼저 단언(이름의 "대조"는 resolve 동작 기준 — 이관 전제 단언 때문에 현재 코드에서는 실패) |
 | 50 | `P2DE-Q3-SNAPSHOT-RACE` | 승인 중 변경만, 최종 변경 창 미검증 | 유지(승인 뒤 발급 전 변경 → 재질문)하고 최종 창은 `P2DE-Q3-EXPORT-TICKET-FINAL-WINDOW`·`P2DE-EXPORT-TICKET-FINAL-WINDOW` 로 분리 검증 |
+
+#### 14-0-9. 설계-R4 추적표 (Codex 설계-R3 검증 → 설계·재현 테스트, A/B/C)
+
+분류 정의는 14-0-7 과 같다. **"R4 후 분류"** 는 이번 수정으로 계약이 구현 가능한 수준으로 고정됐는지에 대한 판단이다(구현 완료 아님).
+
+| ID | 원문(보고서 절·줄 요지) | 심각도 | 재현 조건 | 데이터 손실 위험 | 설계 변경(§) | 검증 테스트 | 완료 기준(구현 후) | G0 의존 | R3 분류 → R4 후 분류(근거) |
+|---|---|---|---|---|---|---|---|---|---|
+| R3-N3 / R2-N1 | `2026-11-17-p2-2de-design-r3-codex.md` §4·§9 — canonical encoder 의 배열 `undefined`·희소 원소·unsupported 값 규칙 없음(`storage-design.md:1119-1126`) | Medium(구현 차단) | 같은 op 를 producer 마다 다르게 직렬화(`[undefined]` → 생략/`null`/거부), lone surrogate | 같은 요청이 다른 hash → 정상 재시도가 rejected, 또는 다른 요청이 같은 hash | 14-3-10-1 입력 도메인 표·단일 함수 계약·거부 결과 상태 | `P2DE-N3-CANON-DOMAIN-REJECT`, `P2DE-N3-CANON-EQUIV 대조`, `P2DE-N3-CANON-NFC-DISTINCT 대조`, `P2DE-N1-HASH-COLLISION`, `P2DE-N1-CANON-KEY-ORDER` | 도메인 밖 값은 `draftOp` 기록 전 `status:'error'`·`invalid-payload:<code>`, 동치 값은 같은 hash, NFC/NFD 는 다른 hash, 32비트 반례 rejected | 아니오 | A → **B**(입력 도메인·거부 상태·producer 단일 함수가 모두 고정됨) |
+| R3-N1 / R2-N3 | §4·§9 — `oh:v1` 에 행별 판독 근거 강도(productEvidence·lineEvidence·sellerEvidence·confidence) 없음(`:1145-1149`) | Medium(구현 차단) | 식별값은 같고 근거가 strong→none 으로 약해진 재판독 | 약한 근거로 읽은 장바구니가 "같은 상태"로 판정되어 **실패 전 op 재사용·근거 약화 은폐** | 14-3-10-3 행 레코드에 근거 필드 추가, `oh:v1` 정의 갱신(아직 저장된 적 없음) | `P2DE-N3-OH-EVIDENCE-SENSITIVE`, `P2DE-N3-OH-ORDER-INSENSITIVE`, `P2DE-N3-OH-MULTIPLICITY 대조`, `P2DE-N3-OH-COVERAGE-SENSITIVE` | 근거 강도만 바뀌면 다른 `oh`, DOM 순서만 바뀌면 같은 `oh` | 부분(행 경계) | A → **B**(행 레코드 필드 목록·정렬·multiplicity 고정) |
+| R3-N2 / R2-N4 | §4·§9 — `VARIANT_CAP` 뒤 마지막 hash 하나만 보존, A→B→A 에서 A 를 모름, `xn` 중복 증가(`:993-995`) | Medium(구현 차단) | 같은 requestId 로 9번째 A, 10번째 B, 다시 A | 변형별 1회 멱등 깨짐·계수 오류. 수정 없이 상한만 두면 quota 방어와 멱등 중 하나를 잃음 | 14-3-3 변형 증거 3단 구조(원문 `x` → digest 집합 `xs` → 종결 `capped`)와 "동일 변형 / 수신 횟수" 계수 계약 | `P2DE-N4-VARIANT-STRESS`(A→B→A 보강), `P2DE-N4-VARIANT-CAPPED`, `P2DE-M2-APPLIED-THEN-VARIANTS` | 상한 안의 변형은 재전송 시 같은 변형(계수 `n` 증가, 격리 1회), `xs` 초과 뒤에는 `capped` 로 종결(이후 다른 내용은 `variant-capped`), 원본 결과 불변 | 아니오 | A → **B**(증거 구조·계수 의미·종결 규칙 고정, 수치는 named configuration) |
+| R3-N4 / R2-N2 | §4·§9 — `draftExport:*` 선기록 뒤 포인터 실패 시 고아 정리 기준 없음(`:1058-1085,1108-1110`) | Medium(구현 차단) | snapshot 선기록 성공 → draft 쓰기 실패·재시작 | 전체 품목 사본이 고아로 남아 quota·보존 기간 문제 | 14-3-9 를 사용자 결정 ②로 재설계 — **영속 snapshot·ticket 자체를 두지 않음**(승인 기록은 편집기 메모리), 임시 산출물은 메모리 workbook 뿐 | (구조 제거) `P2DE-EXPORT-*` 가 `draftExport:*` 키가 생기지 않음을 함께 단언 | 저장소에 export 임시 키 없음 | 아니오 | A → **B**(고아가 생길 저장 산출물이 없어짐 — 14-3-9 "선기록 없음") |
+| R3-N5 | §9·§11 — snapshot isolation 은 사용자 결정 미기록 | Medium/사용자 결정 | 승인 뒤 다른 창 저장 | 사용자가 승인하지 않은 내용의 Excel 제공 | **사용자 확정 정책 ②(2026-11-17)**: 변경 감지 시 기존 승인 Excel 미제공·재확인. 14-3-9 전면 교체, 14-9 확정 | `P2DE-EXPORT-RECHECK-C2-DETECT`, `P2DE-EXPORT-RESIDUAL-AFTER-C2-WARN`, `P2DE-EXPORT-RECHECK-LIMIT`, `P2DE-Q3-EXPORT-CHANGE-REAPPROVE`, `P2DE-Q3-SNAPSHOT-RACE` | 승인 뒤 C1·C2 시점 변경은 파일 미제공·재확인, C2 뒤 잔여 구간은 제공 후 경고, 재확인 상한 초과 시 중단 | 아니오 | 사용자 결정 → **B**(정책 확정, 확인 시점·보존 값·비원자 구간 명시) |
+| R3-N6 | §6-3·§9 — 직접 추가 E-M 대조가 `provenance.creation`·완료 증거·tombstone 복사를 단언하지 않음(테스트 `:1122-1133`) | Low | 현행 코드(E-M 없음)에서도 통과 | E-M 없이 복원되어도 감지 못 함 | 테스트 보강(14-0-10) | `P2DE-POL3-MANUAL-CREATION-PROOF`(대조 → 재현) | 생성 기록·완료 기록·tombstone 복사 단언 통과 후 복원 | 아니오 | B → B |
+| WEAK #53·#54 | §7 — export ticket final window 2건이 미승인 snapshot 정책을 확정 | — | — | 미승인 정책 고정 | 사용자 결정 ②로 교체 | 위 R3-N5 테스트(구 `P2DE-EXPORT-TICKET-FINAL-WINDOW`·`P2DE-Q3-EXPORT-TICKET-FINAL-WINDOW` 삭제·교체) | 위 | 아니오 | B |
+| WEAK #58 | §7 — variant stress 가 초과 변형 재전송 미검사 | — | — | — | 14-3-3 | `P2DE-N4-VARIANT-STRESS` 보강, `P2DE-N4-VARIANT-CAPPED` | 위 R3-N2 | 아니오 | B |
+| WEAK #75 | §7 — 직접 추가 대조 | — | — | — | 위 R3-N6 | 위 | 위 | 아니오 | B |
+| R2-N5·N6, 기술 조건 4·5, 정책 ①~③ | §10 최종 분류 | — | — | — | (변경 없음) | (기존) | (기존) | 아니오 | B 유지 |
+| G0-Q4 등 | §10·§12 | — | — | — | 14-0-3 | — | — | **예** | **C** 유지 |
+
+**R4 후 A 항목: 없음.** 남은 것은 B(구현과 테스트로 해결)와 C(G0 후 확정)뿐이다. 단 B 단위는 14-7-1 의 순서·의존을 지켜야 한다.
+
+#### 14-0-10. WEAK 4건 보강(Codex 설계-R3 검증 §7)
+
+| # | 테스트 | 약점 | 처리 |
+|---|---|---|---|
+| 53 | `P2DE-EXPORT-TICKET-FINAL-WINDOW` | 미승인 snapshot isolation 을 확정 | **삭제·교체**(사용자 결정 ②와 반대 기대 — 변경이 있어도 파일 제공). 교체: `P2DE-EXPORT-RECHECK-C2-DETECT`·`P2DE-EXPORT-RESIDUAL-AFTER-C2-WARN`·`P2DE-EXPORT-RECHECK-LIMIT`(변경 시 미제공 — 더 엄격) |
+| 54 | `P2DE-Q3-EXPORT-TICKET-FINAL-WINDOW` | 같은 정책 의존 | **삭제·교체**: `P2DE-Q3-EXPORT-CHANGE-REAPPROVE`(2차 승인도 변경 시 무효·재질문) |
+| 58 | `P2DE-N4-VARIANT-STRESS` | 초과 변형 재전송 미검사 | A→B→A 재전송·계수 단언 추가, 종결 구조는 `P2DE-N4-VARIANT-CAPPED` |
+| 75 | `P2DE-POL3-MANUAL-CREATION-PROOF 대조` | 생성 증거 미단언 | 이름에서 '대조' 제거, `provenance.creation`·완료 기록·tombstone 복사 단언 추가 |
 
 ### 14-1. 용어와 공통 불변식 (L1~L12, DE-L1 재정의)
 
@@ -991,9 +1021,16 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
   - 판정: 재전송 hash 가 원본 `h` 와 같으면 원본 저장 결과(`duplicate`, `original:s`), `x` 의 변형과 같으면 그 변형의 저장 결과(`rejected`, 재격리 없음), 처음 보는 hash 면 같은 draft 쓰기에서 `x[h′]` 추가 + 격리 키 선기록(14-3-7 단계 1)으로 한 번만 격리한다.
   - 첫 처리부터 거부된 요청(만료·형식 오류)은 그 거부가 원본이다.
   - **변형 보관 상한(R2-N4, 설계-R3):** 변형 원문 보관은 tombstone 정책(결정 ①)과 **분리된 새 증거의 보관 상한**이다 — 이미 저장된 기록·사용자 데이터·tombstone 은 지우지 않는다.
-    - `VARIANT_CAP`(named configuration, 기술 기본값 8): requestId 하나에서 원문을 격리(`draftOpRejected:<r>:<h′>`)하고 `x[h′]` 를 남기는 변형은 처음 `VARIANT_CAP` 개까지다. 그 뒤의 새 변형은 원문을 보관하지 않고 `done[r].xn`(초과 변형 수)·`done[r].xl = { h, at }`(마지막 초과 변형)만 갱신하고 `rejected`(`kind:'variant-limit'`)로 응답한다(적용 없음).
+    - **설계-R4 증거 구조(R3-N2, 3단):** requestId 하나의 변형 증거는 다음 순서로 쌓이고, 앞 단이 차야 다음 단으로 간다.
+      1. `x[h′] = { s:'rejected', kind:'conflicting-duplicate', k:<격리 키>, hv, at, n }` — 원문 격리 + 변형 digest. 최대 `VARIANT_CAP`(기본 8)개.
+      2. `xs[h′] = { at, n }` — 원문 없이 digest 만. 최대 `VARIANT_DIGEST_CAP`(기본 64)개(digest 43자 × 64 ≈ 3KB).
+      3. `capped = { at, rn }` — 두 단이 모두 찼을 때 requestId 를 **변형 종결** 상태로 만든다. 이후 원본과 다른 내용은 digest 를 기록하지 않고 `rejected`(`kind:'variant-capped'`)로 응답하며 `capped.rn`(종결 뒤 수신 횟수)만 증가한다.
+    - **판정 순서:** 원본 `h` 와 같음 → `duplicate`(원본 결과) / `x` 에 있음 → 저장된 rejected, `x[h′].n++`, 재격리 없음 / `xs` 에 있음 → `rejected`(`variant-limit`), `xs[h′].n++` / `capped` 있음 → `rejected`(`variant-capped`), `capped.rn++` / 그 밖 → 빈 단에 추가.
+    - **계수 계약:** "동일 변형" = digest 가 같은 요청. **서로 다른 변형 수** = `|x| + |xs|`(`capped` 전까지 정확, `capped` 뒤는 "그 이상"). **수신 횟수** = Σ`x.n` + Σ`xs.n` + `capped.rn`(원본 재전송은 세지 않음). 같은 변형 A 를 다시 보내면 서로 다른 변형 수는 늘지 않고 수신 횟수만 는다(A→B→A = 서로 다른 2, 수신 3).
+    - 이 구조로 `done` 항목 하나의 크기는 `VARIANT_CAP` 원문 키 + `VARIANT_DIGEST_CAP` digest 로 묶인다. 원본 결과·사용자 목록·tombstone·기존 격리 키는 어떤 단에서도 지우지 않는다(사용자 결정 ① — 측정 전 자동 삭제 금지 대상과 무관, 새 거부 증거의 보관 형식만 정함).
+    - (설계-R3 의 `xn`·`xl` 은 폐기 — 구현·저장된 적 없음.)
     - `QUARANTINE_BUDGET`(named configuration, 기술 기본값 200): 저장소 전체의 변형 격리 원문 키 수 상한. 넘으면 새 변형은 같은 방식으로 요약만 남기고 `draftQueueStatus.quarantineLimited = true` 로 사용자에게 알린다. 기존 격리 키는 지우지 않는다(현행).
-    - 이렇게 하면 `done` 항목 하나의 크기가 `VARIANT_CAP` 로 묶이고, MAX_DONE 은 계속 requestId 수로 센다.
+    - MAX_DONE 은 계속 requestId 수로 센다.
   - **보관 경계:** MAX_DONE(1,000)은 `done` **항목 수**(requestId 수)로 세고 변형은 세지 않는다. 항목 정리(I2)는 원본 `t` 기준이며 원본과 변형을 **함께** 지우고 `doneWatermark` 를 올린다(I3: 그 뒤 재전송은 원본·변형 모두 `expired` 격리 — 적용 안 함). 변형만 따로 지우는 규칙은 두지 않는다. (설계-R2 의 "변형 건수 상한 없음"은 R2-N4 로 폐기 — 위 보관 상한은 새 원문 보관만 제한하며 결정 ①의 자동 삭제 금지와 충돌하지 않는다.) 격리 키(`draftOpRejected:*`)는 자동 삭제하지 않는다(현행).
   - `hv` 없는 기존 `done` 은 옛 필드 목록으로 `h` 를 다시 계산해 비교한다(14-3-13).
 - **종결 결과 소비자 전수(조건 6):**
@@ -1097,33 +1134,76 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 #### 14-3-8. R2-M1 배송비 사용자 입력 vs 장바구니 확정 상태
 같은 배송 그룹(§13-18)에서 사용자 입력과 새 확정값을 비교한다. 사용자 금액 X·장바구니 미확인 → 유지. 장바구니 유료 Y≠X → S2(`totalPrice`). 사용자 무료 확인·장바구니 유료 Y → S2(`shipping.status`). 사용자 금액 X·장바구니 무료 → S2(`shipping.status`). 해결 시 기준선 갱신. 해결 전 Excel 차단(Q1). 그룹 불확실은 S1(M14). 그룹 키 안정성은 G0 미확정.
 
-#### 14-3-9. Q3 2차 승인 세대·소비와 Excel 보장 수준 (DE-M3, R2-N2, 조건 5)
+#### 14-3-9. Excel 생성 중 변경 — 변경 감지 시 취소 후 재확인 (사용자 결정 ②, R3-N4·N5, Q1·Q3)
 - `importStatus[mall] = { state, gen, … }`, `gen` 은 S3 상태가 기록·갱신될 때마다 바뀐다.
-- **보장 수준 선택(R2-N2): snapshot isolation.** Excel 은 **조정자가 발급한 export ticket 의 snapshot** 으로만 만든다. 발급 뒤의 변경은 그 파일에 들어가지 않고 다음 Excel 의 대상이다. "항상 최신 상태"는 보장하지 않는다(파일 쓰기와 chrome.storage 를 한 트랜잭션으로 묶을 수 없으므로 어떤 방식으로도 불가능).
-  - **기각한 대안 — coordinator export lease(생성 중 쓰기 보류):** 파일 생성이 끝날 때까지 다른 창의 저장을 직렬화·보류한다. 편집기 창이 닫히거나 다운로드 대화상자가 오래 열려 있으면 다른 창의 저장이 묶이고(만료 시간 필요), 만료 뒤에는 결국 "발급 뒤 변경 미포함"이 되어 snapshot isolation 과 보장이 같아진다. 비용(저장 지연·교착 위험)만 더하므로 채택하지 않는다.
-- **흐름:**
-  1. 편집기는 자기 미저장 편집을 먼저 저장하고(동기화 대기열이 비고 inflight 가 없을 때까지) 진행한다. 미저장 편집이 있으면 ticket 을 요청하지 않는다.
-  2. S3 `incomplete-confirmed` 가 있으면 재고지하고 승인 `{ draftSeq, s3Gens }` 를 받는다(Q3 2차 승인, 이 시도 1회용).
-  3. 편집기가 `{ type:'export-begin', approval? }` 요청을 보낸다. 조정자는 직렬 처리 안에서 **같은 draft** 로 (a) Q1(S1·S2·legacy 검토 열림 → `invalid` `excel-blocked`), (b) S3 `incomplete` → 차단, (c) `incomplete-confirmed` 면 승인 토큰이 현재 `{ draftSeq, s3Gens }` 와 정확히 같은지(다르면 `stale` `approval-stale` → 재질문)를 판정한다.
-  4. 통과하면 결정적 키 `draftExport:<ticketId>`(ticketId = 요청 requestId)에 `{ seq, items(정규화 사본), s3Gens, approvalUsed }` 를 선기록하고, 같은 draft 쓰기에 `exportTickets[ticketId] = { seq, at }`·완료 기록을 남긴다(14-3-7 단계). 승인은 이때 소비된다(성공·실패 무관, 재사용 불가).
-  5. 편집기는 `draftExport:<ticketId>` 의 `items` 로만 `exportRows`·XLSX 를 만든다(편집기 메모리 `draft` 를 쓰지 않음). 파일 이름에 `seq` 를 넣는다.
-  6. 파일 작성 뒤 `{ type:'export-done', ticketId }` 로 snapshot 키 정리. 편집기가 닫혀 `export-done` 이 없으면 다음 처리에서 `exportTickets` 기준으로 정리(snapshot 은 파생 사본이므로 정리 대상 — tombstone·사용자 데이터 아님).
-  7. 파일 작성 뒤 현재 `draft.seq` 가 ticket `seq` 보다 크면 "목록 버전 N 기준으로 만들었습니다. 이후 변경은 다시 만들 때 반영됩니다" 안내(차단 아님).
-- **최종 변경 창 반례 통과 조건:** ticket 발급 쓰기 직후(편집기가 snapshot 을 읽거나 파일을 쓰기 전) 다른 창의 저장이 끝나도 파일 행 = ticket snapshot 의 행이고, ticket 기록에 그 `seq` 가 남으며, 다음 export 는 그 변경을 포함한다(`P2DE-EXPORT-TICKET-FINAL-WINDOW`, S3 승인 포함 `P2DE-Q3-EXPORT-TICKET-FINAL-WINDOW`). 승인 뒤 발급 전 변경은 승인 불일치로 그 시도에서 파일 없이 재질문(`P2DE-Q3-SNAPSHOT-RACE`).
-- **Q1·Q3 정합:** Q1 판정과 snapshot 이 같은 draft 에서 같은 직렬 처리로 이루어지므로 "판정 통과 상태와 파일 내용"이 항상 같다. Q3 승인은 토큰-ticket 결속으로 1회 소비되고 다음 시도는 다시 묻는다.
+- **확정 정책(2026-11-17, 사용자 결정 ②):** 사용자가 Excel 생성을 승인한 이후 관련 데이터가 바뀌면, 기존 승인으로 만든 Excel 은 **제공하지 않고** 바뀐 내용을 다시 확인받는다. (설계-R3 의 snapshot isolation·export ticket 은 이 결정으로 폐기 — 구현·저장된 적 없음.)
+- **승인 기록(편집기 메모리, 저장소에 쓰지 않음):** `approval = { seq, digest, s3Gens, attempt }`
+  - `seq`: 승인 때 읽은 `draft.seq`.
+  - `digest`: `H("xl:v1\n" + canon({ rows: exportRows(정규화 품목), block: { conflicts: openConflicts 키 정렬, reviews: openIdentityReviews {id:gen} , legacy: openLegacyReviews 키 정렬, s3: importStatus {mall:{state,gen}} } }))` — **Excel 행 + 차단 판정 근거**의 내용 식별값. Excel 행에 영향 없는 변경(provenance 갱신 등)은 `seq` 만 바뀌고 `digest` 는 같다.
+  - `s3Gens`: Q3 2차 승인 대상 S3 세대(있을 때).
+- **"관련 데이터 변경"의 판정:** 다시 읽은 draft 로 `digest′` 를 계산해 `digest′ !== approval.digest` 이면 변경이다. `seq` 가 같으면 계산을 생략한다(같은 seq = 같은 내용). `seq` 만 바뀌고 `digest` 가 같으면 변경 아님(불필요한 재확인 방지).
+- **흐름과 확인 시점:**
+  0. 준비: 편집기 자기 미저장 편집을 저장하고 동기화가 끝날 때까지(inflight·dirty 없음) 기다린다. Excel 진행 중에는 편집기 입력을 잠근다(자기 변경으로 인한 재확인 방지).
+  1. 저장소에서 `draft` 를 직접 읽는다(`chrome.storage.local.get`, onChanged 메모리 사용 안 함). Q1(S1·S2·legacy 검토·열린 표식만 있고 상세 없음) → 차단(재확인 아님). S3 `incomplete` → 차단.
+  2. 승인: 경고 창(배송비·반올림)·S3 `incomplete-confirmed` 2차 승인(Q3)을 거쳐 사용자가 진행을 누른 순간의 1단계 draft 로 `approval` 을 만든다. 경고·승인 창이 없는 경우 Excel 버튼 클릭이 승인이다.
+  3. **확인 C1 — 생성 직전:** 저장소에서 다시 읽어 Q1 재판정 + `digest` 비교. 대기 중인 요청 키(`draftOp:*`)가 있으면 최대 `EXPORT_QUEUE_WAIT_MS`(기본 2,000ms) 동안 비워지길 기다린 뒤 읽는다(비지 않으면 "다른 창의 저장이 처리 중" 안내 후 이 시도 중단). 변경이면 → 이 승인 폐기, 바뀐 내용으로 2단계부터 다시(재확인 창: "Excel 을 만드는 사이 목록이 바뀌었습니다. 바뀐 내용으로 다시 확인해 주세요.").
+  4. 생성: C1 에서 읽은 draft 로 `exportRows`·workbook 을 메모리에 만든다(파일 아직 없음).
+  5. **확인 C2 — 결과 제공 직전:** `XLSX.writeFile`(다운로드 트리거) 호출 직전에 저장소에서 다시 읽어 Q1 재판정 + `digest` 비교(대기 요청 키 확인 포함). 변경이면 → 메모리 workbook 폐기, 파일 제공 안 함, 3번 재확인으로. 같으면 **같은 동기 구간에서** 곧바로 `writeFile` 호출(읽기 결과와 호출 사이에 await 없음).
+  6. **사후 확인 C3 — 제공 직후:** `writeFile` 뒤 한 번 더 읽어 `digest` 가 다르면 "방금 받은 Excel 은 변경 전 목록입니다. 목록이 바뀌었으니 다시 만들어 주세요." 경고(제공된 파일은 회수할 수 없음 — 아래 W1).
+- **재확인 상한:** 한 번의 Excel 버튼 클릭에서 재확인은 `EXPORT_RECHECK_LIMIT`(기본 3)회까지. 넘으면 "목록이 계속 바뀌고 있어 Excel 을 만들지 않았습니다. 다른 창의 작업이 끝난 뒤 다시 시도해 주세요." 후 중단(파일 없음).
+- **Q3 정합:** S3 2차 승인도 같은 규칙이다. 2차 승인은 `approval` 에 결속되어 그 시도에만 쓰이고(성공·실패·재확인 무관하게 소비), C1·C2 에서 변경이 감지되면 재확인 때 **2차 승인을 다시 묻는다**. `s3Gens` 가 바뀐 경우도 변경이다.
+- **Q1 정합:** C1·C2 에서 S1·S2 가 생기면 재확인이 아니라 Q1 차단(파일 없음).
+- **선기록 없음(R3-N4 해소):** 이 흐름은 저장소에 export 용 키를 쓰지 않는다(`draftExport:*`·`exportTickets` 없음). 승인·workbook 은 편집기 메모리에만 있으므로 실패·재시작·편집기 종료 시 남는 고아가 없고 quota 영향도 없다. 편집기를 다시 열면 승인은 사라지며 사용자가 다시 시작한다.
+- **원자적으로 보장할 수 없는 구간(잔여 위험, 보장하지 않음):**
+
+| 구간 | 무엇이 가능한가 | 잔여 위험 | 완화 |
+|---|---|---|---|
+| W1 C2 읽기 완료 ~ `writeFile` 호출 | 다른 창(다른 프로세스)의 저장이 이 사이에 커밋될 수 있다. 같은 동기 구간이어도 다른 프로세스의 쓰기는 막을 수 없다 | 변경 전 내용의 파일이 제공될 수 있음(수 ms 창) | C3 사후 경고, 대기 요청 키 확인으로 창 축소 |
+| W2 `writeFile` 호출 이후 | 브라우저 다운로드(Blob·저장 대화상자)는 비동기이고 취소할 수 없다 | 호출 뒤 변경은 파일에 반영되지 않고 파일을 회수할 수 없음 | C3 경고, 파일 이름에 `seq` 표기 |
+| W3 편집기 ↔ background 메시지 지연 | 다른 창이 기록한 `draftOp` 가 아직 조정자에 적용되지 않은 상태 | C1·C2 가 "아직 적용 전"을 변경 없음으로 볼 수 있음 | `draftOp:*` 대기 확인(`EXPORT_QUEUE_WAIT_MS`), 적용 뒤에는 C3 |
+| W4 `chrome.storage.onChanged` 지연 | 알림이 늦게 오거나 순서가 섞임 | 화면 표시가 늦음 | 확인은 onChanged 가 아니라 직접 읽기로만 함(판정 영향 없음) |
+| W5 사용자가 승인 창을 오래 열어 둠 | 그동안 변경 | — | C1 에서 감지(이 구간은 보장됨) |
+| W6 같은 편집기의 자기 저장 | 승인 뒤 자기 autosave 가 늦게 적용 | 불필요한 재확인 | 0단계 동기화 대기·입력 잠금 |
+| W7 저장소 읽기 실패(quota·일시 오류) | C1·C2 판정 불가 | — | 판정 불가는 변경으로 보고 파일 제공 안 함(현행 "충돌 상태 확인 실패 시 중단"과 같음) |
+
+- **보장하는 것:** C1·C2 시점에 저장소에 커밋된 변경은 그 시도의 파일에 승인 없이 들어가지도, 승인된 파일로 제공되지도 않는다. **보장하지 않는 것:** C2 읽기 이후(W1·W2) 커밋된 변경 — 이때는 파일이 이미 제공될 수 있고 C3 경고만 한다.
+- **테스트:** `P2DE-EXPORT-RECHECK-C2-DETECT`(C1 과 C2 사이 변경 → 그 시도 파일 없음·재확인 후 새 내용 파일), `P2DE-EXPORT-RESIDUAL-AFTER-C2-WARN`(C2 읽기 직후 변경 → 파일은 제공되지만 C3 경고, 다음 Excel 에 반영 — W1 을 보장한다고 쓰지 않음을 고정), `P2DE-EXPORT-RECHECK-LIMIT`(매 확인마다 변경 → 상한 뒤 중단·파일 없음), `P2DE-Q3-EXPORT-CHANGE-REAPPROVE`(S3 2차 승인 뒤 변경 → 2차 승인 재질문), `P2DE-Q3-SNAPSHOT-RACE`(승인 창 중 변경 → 그 시도 파일 없음·재질문, 기존).
+- **기각한 대안(기록):** (①안) snapshot isolation — 사용자 결정 ②와 다름. coordinator export lease — 다른 창 저장을 막아도 W2 는 남고 저장 지연·교착 위험만 늘어남.
 
 #### 14-3-10. 판독 근거 서명·내용 키·관측 시각 (L11, DER-H2)
 
 **세 층을 분리한다.** 중복 요청 판정(멱등)·같은 장바구니 상태 판정·관측 순서 판정은 서로 다른 값으로 한다.
 
-##### 14-3-10-1. canonical encoder `canon:v1` (R2-N1·N3, 기술 조건 1)
-- 입력 값을 다음 규칙으로 하나의 문자열로 만든다. 같은 의미의 값은 항상 같은 문자열이 된다.
-  - 객체: 값이 `undefined` 인 키는 뺀다. 남은 키를 UTF-16 코드 단위 사전순으로 정렬해 `{"k":v,…}` 로 쓴다.
-  - 배열: **순서를 유지**한다(순서에 의미가 있는 곳 — 요청 hash 의 `items` 등). 순서 무관 비교가 필요한 곳은 해당 명세가 먼저 정렬한 배열을 넘긴다(14-3-10-3).
-  - 문자열: JSON 문자열 이스케이프 그대로(정규화·trim 없음 — 고정 op 원문을 그대로 비교).
-  - 숫자: 유한수만 허용, `-0` → `0`, JSON 숫자 표기. `NaN`·`Infinity` 는 encoder 오류 → 요청 `rejected`(`invalid-number`).
-  - `null`·`true`·`false`: 그대로.
-- 앞에 도메인 접두어를 붙인다: 요청 hash 는 `"op:v1\n"`, 관측 요약은 `"oh:v1\n"`.
+##### 14-3-10-1. canonical encoder `canon:v1` — 입력 도메인과 단일 함수 계약 (R2-N1·N3, R3-N3, 기술 조건 1)
+- **단일 함수:** `HelperUtils.canon(value)`(`shared/utils.js`, background·popup·editor·store 가 모두 로드하는 파일)가 유일한 구현이다. 요청 hash(`op:v1`)·관측 요약(`oh:v1`)·Excel 승인 digest(`xl:v1`)·충돌 세대(`genOf`)·업그레이드 이관(background `migrate`)·store 대기 요청 비교가 모두 이 함수를 쓴다. 다른 곳에서 `JSON.stringify` 로 같은 목적의 문자열을 만들지 않는다.
+- **입력 도메인 표**(각 값은 생략·`null`·거부 중 하나로 고정):
+
+| 입력 | 처리 | 근거 |
+|---|---|---|
+| `null`, `true`, `false` | 그대로 | — |
+| 유한 숫자 | ECMAScript `Number::toString` 표기(JSON 숫자) | V8 끼리 결정적 |
+| `-0` | `0` | 저장소 왕복(`JSON`)도 0 이 됨 |
+| `NaN`·`±Infinity` | **거부** `non-finite-number` | 저장소 왕복에서 `null` 로 바뀌어 원 의미가 사라짐 |
+| 문자열 | 그대로(**유니코드 정규화 없음** — NFC·NFD 는 다른 값), JSON 이스케이프 | 고정 op 원문 비교 |
+| 문자열 안의 짝 없는 서로게이트 | **거부** `lone-surrogate` | UTF-8 변환에서 U+FFFD 로 바뀌어 서로 다른 문자열이 같은 바이트가 됨 |
+| 평범한 객체(프로토타입이 `Object.prototype` 또는 `null`) | 키를 UTF-16 코드 단위 사전순 정렬 | — |
+| 객체 속성 값 `undefined` | **생략**(키 없음과 같음) | 저장소 왕복과 같음 |
+| 심볼 키를 가진 객체 | **거부** `symbol-key` | 직렬화에서 사라짐 |
+| 배열(조밀) | 순서 유지 | — |
+| 배열 원소 `undefined`·빈 칸(희소 배열) | **거부** `array-hole` | 생략하면 길이가, `null` 로 바꾸면 의미가 달라짐 |
+| BigInt | **거부** `bigint` | JSON 비호환 |
+| Date·Map·Set·RegExp·typed array·클래스 인스턴스 등 평범하지 않은 객체 | **거부** `non-plain-object` | producer 가 ISO 문자열 등으로 바꿔 넣어야 함(예: `extractedAt` 은 문자열) |
+| 함수·심볼 값 | **거부** `unsupported-type` | — |
+| 순환 참조 | **거부** `cycle` | — |
+| 깊이 64 초과 | **거부** `too-deep` | 스택 보호 |
+
+- **거부 시 결과 상태:**
+  - **producer 쪽(popup·editor·store `submit`):** `store.submit` 은 `draftOp` 를 쓰기 **전에** `canon` 검사를 한다. 거부되면 저장소에 아무것도 쓰지 않고 `{ status:'error', error:'invalid-payload:<code>' }` 를 돌려준다(요청은 만들어지지 않음, requestId 소비 없음). popup·editor 는 고정 안내 "요청 내용에 저장할 수 없는 값이 있어 보내지 않았습니다(<code>)." 를 보인다. popup `oh` 계산에서 거부되면 재사용하지 않고 새 op 를 만들되 그 op 도 같은 검사로 거부된다.
+  - **조정자 쪽(저장소에서 읽은 op — 구버전·외부 기록):** `rejected`, `kind:'invalid-payload'`, `e:<code>`, 1회 격리. 완료 기록은 `{ s:'rejected', e, h:null, hv:2 }` 이고 같은 requestId 재전송은 저장 결과를 돌려준다(hash 비교 없이, 재격리 없음).
+  - **업그레이드 이관(background):** 이관 대상 기록에서 거부 값이 나오면 그 기록은 이관하지 않고 원본 그대로 두며 `schema.migrationErrors` 에 키만 남긴다(사용자 데이터 무변경).
+- **동치 보장:** `{a:1,b:undefined}` ≡ `{a:1}`, `-0` ≡ `0`, 키 순서 무관. **비동치:** NFC ≠ NFD, `[null]` ≠ `[]`.
+- 앞에 도메인 접두어를 붙인다: 요청 hash `"op:v1\n"`, 관측 요약 `"oh:v1\n"`, Excel 승인 `"xl:v1\n"`, 충돌 세대 `"gen:v1\n"`.
+- **테스트:** `P2DE-N3-CANON-DOMAIN-REJECT`(배열 `undefined`·NaN·Infinity·BigInt·Date·lone surrogate·순환 → `invalid-payload:<code>`·`draftOp` 미기록), `P2DE-N3-CANON-EQUIV 대조`(`undefined` 속성·`-0` → duplicate), `P2DE-N3-CANON-NFC-DISTINCT 대조`(NFC/NFD → rejected), `P2DE-N1-HASH-COLLISION`·`P2DE-N1-CANON-KEY-ORDER`(32비트 반례·키 순서, 유지).
 
 ##### 14-3-10-2. 요청 hash `H`·hv 이관 (R2-N1)
 - **알고리즘:** `hv:2` = `H(op) = "s256:" + base64url(SHA-256(UTF-8("op:v1\n" + canon(pick(op, OP_CONTENT_FIELDS)))))`. `crypto.subtle.digest('SHA-256', …)` 를 쓴다(MV3 service worker·확장 페이지 모두 secure context 라 사용 가능, 비동기 — 조정자 처리와 store `submit` 은 이미 async). 출력 43자.
@@ -1143,12 +1223,14 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 `oh = "s256:" + base64url(SHA-256(UTF-8("oh:v1\n" + canon({ mall, rows, coverage }))))`
 
 - **행 레코드** — 추출 결과 품목(선택·미선택 모두, 배송비 행 포함) 하나마다:
-  `{ product: origin.product, variant: origin.variant, seller: origin.seller, line: origin.line, name: extracted.name, qty: extracted.quantity, qtyStatus: extracted.quantityStatus, price: extracted.totalPrice, option: optionText, selected, ship: shipping 이면 { status, amount, group: shipping.group(members 정렬) } }`.
-  - 넣지 않는 것: `id`(생성 값), `occ`(DOM 순서에서 나온 순번), `url`·`pageUrl`(파생), `extractedAt`·`requestId`·`baseSeq`·`createdAt`, `sellerEvidence`·`confidence` 같은 근거 표지(근거 변화는 coverage 로 판정).
+  `{ product: origin.product, productEvidence: origin.productEvidence, variant: origin.variant, seller: origin.seller, sellerEvidence: origin.sellerEvidence, line: origin.line, lineEvidence: origin.lineEvidence, confidence: origin.confidence, name: extracted.name, qty: extracted.quantity, qtyStatus: extracted.quantityStatus, price: extracted.totalPrice, option: optionText, selected, ship: shipping 이면 { status, amount, group: { seller, sellerEvidence, members(정렬), memberEvidence } } }`.
+  - **설계-R4(R3-N1):** 행별 판독 근거 강도 — `productEvidence`·`sellerEvidence`·`lineEvidence`·`confidence`, 배송 그룹의 `sellerEvidence`·`memberEvidence` — 를 행 레코드에 넣는다. 식별값이 같아도 근거가 바뀌면(예: `goodscode` → `url`, `high` → `low`, `attr` → `none`) 다른 행 레코드 → 다른 `oh`. 근거 필드는 추출기가 정한 문자열 그대로(강도 순서 해석 없이 값 비교).
+  - 넣지 않는 것: `id`(생성 값), `occ`(DOM 순서에서 나온 순번), `url`·`pageUrl`(파생), `extractedAt`·`requestId`·`baseSeq`·`createdAt`, `origin.v`·`origin.mall`(`mall` 은 최상위에 있음).
+  - `oh:v1` 은 아직 구현·저장된 적이 없으므로 이 정의가 `oh:v1` 이다(버전 상향 불필요).
 - **정렬·중복:** 행 레코드를 `canon` 문자열로 바꾼 뒤 그 문자열 사전순으로 정렬한다. 같은 문자열이 여러 번이면 **개수를 유지**한다(`rows = [[레코드, 개수], …]`). DOM 순서만 다른 같은 상태는 같은 `rows`, 같은 상품 행이 1개 ↔ 2개면 다른 `rows`.
 - **coverage 정규형:** `{ complete, rowEvidence, links, cards, roots, items, rowControls, rowContainers, nestedContainers, nestedCards, mergedCards, products, excluded, unread }` — 숫자·불리언은 그대로, 없는 필드는 빠짐(`undefined` 규칙). `excluded`·`unread` 같은 배열은 원소를 `canon` 문자열로 바꿔 정렬하고 개수를 유지한다(같은 사유가 2번 ↔ 1번은 다름). 위 목록에 없는 coverage 필드는 `oh:v1` 에 넣지 않는다 — 추출기가 판독 근거 필드를 추가하면 `oh:v2` 로 올리고 목록에 넣는다(조용한 의미 변화 방지).
 - **버전:** `ohv:1` 을 provenance 에 함께 남긴다. 서로 다른 `ohv` 끼리는 "같은 상태"로 보지 않는다(다른 상태로 취급 — 안전한 쪽: 새 요청).
-- **테스트:** `P2DE-N3-OH-ORDER-INSENSITIVE`(행 순서·`unread` 순서만 다른 두 추출 → 같은 `oh`, popup 이 이전 op 재사용), `P2DE-N3-OH-MULTIPLICITY 대조`(같은 상품 행 수 차이 → 새 op), `P2DE-N3-OH-COVERAGE-SENSITIVE`(`unread` 사유 하나 추가 → 새 op).
+- **테스트:** `P2DE-N3-OH-ORDER-INSENSITIVE`(행 순서·`unread` 순서만 다른 두 추출 → 같은 `oh`, popup 이 이전 op 재사용), `P2DE-N3-OH-MULTIPLICITY 대조`(같은 상품 행 수 차이 → 새 op), `P2DE-N3-OH-COVERAGE-SENSITIVE`(`unread` 사유 하나 추가 → 새 op), `P2DE-N3-OH-EVIDENCE-SENSITIVE`(식별값은 같고 `productEvidence`·`confidence` 만 약해짐 → 새 op).
 
 | 층 | 값 | 들어가는 것 | 빠지는 것 | 쓰는 곳 |
 |---|---|---|---|---|
@@ -1259,14 +1341,14 @@ L2~L5. both-added·resolve stale 전체 비교 유지(메타데이터 충돌 전
 | S3 `incomplete-confirmed` | 매 시도 재고지 + 그 시도 1회 승인(14-3-9). S1/S2 가 있으면 묻지 않고 차단 |
 | Excel 제외 품목만 있고 미해결 상태 없음 | 허용(제외 품목은 출력 안 함, 합계 따로 표시) |
 | 열린 표식만 있고 상세 없음 | 차단 |
-| (설계-R3) 위 판정은 모두 조정자 `export-begin` 이 ticket 발급과 같은 draft 에서 수행하고, 파일은 ticket snapshot 으로만 만든다(14-3-9) | — |
+| (설계-R4) 위 판정은 승인 시점·C1(생성 직전)·C2(제공 직전)에 저장소에서 직접 읽은 draft 로 다시 한다. 승인 뒤 관련 데이터가 바뀌면 파일을 제공하지 않고 재확인(14-3-9) | — |
 
 ### 14-6. 저장 키·스키마 변경 목록(구현 시)
 - 품목: `provenance { requestId, appliedSeq, extractedAt, clock, receivedAt, oh, ohv, creation{ requestId, opType, channel, createdSeq, metaSchema } }`(설계-R2: `observedAt`·`baseSeq` 제거, 설계-R3: `ohv`·`creation` 추가), `excluded { reason:'unchecked', since, requestId }`.
-- draft: `schema{ metaSchema, migratedSeq }`(설계-R2: `metaEpoch` 대체 — 증거로 쓰지 않음), `clockMark{ lastReceivedAt, rollbackSeq }`, `metaTombstone{ itemId → [ { itemBorn, deletedSeq, deletedBy, hadMeta, metaSchema, origin, extracted, group } … ] }`(자동 삭제 없음), `openIdentityReviews{ reviewId → { gen, … } }`, `openLegacyReviews`, `importStatus{ mall → { state, gen, … } }`, `importWarnings`, `done[X] = { s, e?, k?, b?, h, hv, t, x?{ h′ → { s, kind, k, hv, at } }, xn?, xl?{ h, at } }`(`h` 는 `hv:2` 면 `s256:…`), `exportTickets{ ticketId → { seq, at } }`.
+- draft: `schema{ metaSchema, migratedSeq }`(설계-R2: `metaEpoch` 대체 — 증거로 쓰지 않음), `clockMark{ lastReceivedAt, rollbackSeq }`, `metaTombstone{ itemId → [ { itemBorn, deletedSeq, deletedBy, hadMeta, metaSchema, origin, extracted, group } … ] }`(자동 삭제 없음), `openIdentityReviews{ reviewId → { gen, … } }`, `openLegacyReviews`, `importStatus{ mall → { state, gen, … } }`, `importWarnings`, `done[X] = { s, e?, k?, b?, h, hv, t, x?{ h′ → { s, kind, k, hv, at, n } }, xs?{ h′ → { at, n } }, capped?{ at, rn } }`(`h` 는 `hv:2` 면 `s256:…`, 설계-R4: `xn`·`xl`·`exportTickets` 폐기), `schema.migrationErrors?`.
 - 충돌 레코드: `v:2`, `gen`, `gen0`(이관 시 null 가능), `createdSeq`, `metaSchema`, `mig?`, 항목 `baseMeta`·`hadMeta`·`baseRev`·`metaConflict[]`.
-- 키: `draftIdentityReview:<reviewId>:<gen>`, `draftBackup:<conflictId>:<resolveRequestId>`, `draftConflictReview:<id>`(legacy kind), `draftOpRejected:<requestId>:<h>`(결정적 격리 키, requestId 당 `VARIANT_CAP` 개까지), `draftExport:<ticketId>`(export snapshot, 파생 사본).
-- 요청: `changes[].baseItem`, import `seen`·`complete`·`coverage`·`partial`·`extractedAt`, resolve `seenGen`, identity-resolve `reviewId`·`gen`, `restore-backup`, `legacy-apply`, `export-begin{ approval? }`, `export-done{ ticketId }`.
+- 키: `draftIdentityReview:<reviewId>:<gen>`, `draftBackup:<conflictId>:<resolveRequestId>`, `draftConflictReview:<id>`(legacy kind), `draftOpRejected:<requestId>:<h>`(결정적 격리 키, requestId 당 `VARIANT_CAP` 개까지). (설계-R4: `draftExport:*` 폐기 — Excel 은 저장소 키를 쓰지 않음.)
+- 요청: `changes[].baseItem`, import `seen`·`complete`·`coverage`·`partial`·`extractedAt`, resolve `seenGen`, identity-resolve `reviewId`·`gen`, `restore-backup`, `legacy-apply`. (설계-R4: `export-begin`·`export-done` 폐기.)
 - 필드·키 추가 + 14-3-13 결정적 이관(충돌 기록 `v/gen/gen0`, legacy 격리). v1.1.1 reader 는 `excluded` 를 무시하므로 Excel 에 제외 품목이 다시 포함될 수 있다(README 경고).
 
 ### 14-7. 구현 단계
@@ -1277,19 +1359,35 @@ L2~L5. both-added·resolve stale 전체 비교 유지(메타데이터 충돌 전
 | P2-2d2 | 수명주기 메타데이터: provenance(관측 순서·시계 신뢰 판정), baseItem·baseMeta, metaTombstone(세대·hadMeta·metaSchema), schema 표지, 삭제 복원 증거 모델, legacy 격리, patch 필드 rebase, 결정적 키·실패 복구 | `shared/coordinator.js`, `shared/store.js`(baseItem 송신·adopt) | `P2DE-POLICY1-*`, `P2DE-POLICY2-*`, `P2DE-POLICY4-*`, `P2DE-C4B-DEL*`, `P2DE-DER-H1-*`, `P2DE-POL3-*`, `P2DE-H4-*`, `P2DE-M4-*`, `P2DE-N5-*`, `P2DE-REBASE`, `P2DE-FAIL-*`, r `MISS-3/NEW-H3`, 실패 주입 전용 `tests/unit/p2-2d-failure.test.js`(신규 예정) |
 | P2-2d3 | reconcile(§13-6·13-15·13-16, Q4), S1 generation, S3 기록, 배송 그룹 승계 | `shared/coordinator.js`, `popup/popup.js` | p2-2-identity*, `P2DE-R2H1*`, P1 Q2 테스트(갱신 승인 후) |
 | P2-2e1 | 해결 흐름(identity-resolve, S2 필드, R2-M1), 편집기 사유 표시·legacy 검토 화면 | `shared/coordinator.js`, `editor/editor.js`, `editor/editor.html` | r2 D2·D4·R-M1, `P2DE-R2M1*`, `P2DE-EDITOR-REASON`, `P2DE-DEC4-*` |
-| P2-2e2 | Excel 판정(Q1 전체 차단·Q3 승인 토큰), 제외 상태 UI·합계, 경고 이력, backup 복구 요청 | `editor/editor.js`, `popup/popup.js`, `shared/coordinator.js` | r2 D3·D5·S-STATE, `P2DE-Q1-*`, `P2DE-Q3-EXCEL`, `P2DE-Q3-SNAPSHOT-RACE`, `P2DE-Q3-EXPORT-TICKET-*`, `P2DE-EXPORT-TICKET-*`, `P2DE-DEC3-*` |
+| P2-2e2 | Excel 판정(Q1 전체 차단·Q3 승인 토큰), 제외 상태 UI·합계, 경고 이력, backup 복구 요청 | `editor/editor.js`, `popup/popup.js`, `shared/coordinator.js` | r2 D3·D5·S-STATE, `P2DE-Q1-*`, `P2DE-Q3-EXCEL`, `P2DE-Q3-SNAPSHOT-RACE`, `P2DE-Q3-EXPORT-*`, `P2DE-EXPORT-*`, `P2DE-DEC3-*` |
 | P2-2c-R4 | G마켓 cross-selector·속성 선택자 중첩, 숨김 template(R3-H1·M1) — G0 의존 부분 표시 | `content/extractors/gmarket.js` | R4 재현(예정) |
 | P2-2f | README·점검표·G0 반영, ④ 측정 실행 | `README.md`, `tests/manual-checklist.md` | 전체 |
+
+#### 14-7-1. B 단위 구현 계획 (설계-R4 확정, Codex 설계-R3 검증 §12)
+
+R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 있다. 각 단위는 앞 단위의 테스트를 깨지 않아야 하고, **P1·P2-1 기존 테스트 전부 통과**가 모든 단위의 공통 완료 조건이다. A 였던 계약(hash·oh·variant·export)의 코드는 그것을 처음 필요로 하는 단위가 구현한다(아래 "A 계약 구현 책임").
+
+| 단위 | 수정 파일·함수 | 통과시킬 테스트 | 의존 | A 계약 구현 책임 |
+|---|---|---|---|---|
+| **B① 충돌 세대·상태 이관** | `shared/utils.js` `canon`·`sha256`(신규), `shared/coordinator.js` `hashOp`(hv:2)·`applyOne`(종결 상태·`done` 원본/변형 3단)·`applyResolve`(`gen`/`seenGen`/`gen0`)·`applyLegacyResolve`(격리)·`migrate`(v:2·gen·legacy 격리·hv 없음 보존)·`quarantine`(결정적 키)·`legacy-apply`, `shared/store.js` `submit`(canon 검사)·`contentKey`(canon)·`isTerminal`/`isApplied`·`appliedResult`·`createEditorSync.finishInflight`·`watchApplied`, `popup/popup.js` `importedMessage`, `editor/editor.js` 사유 코드 문구 | `P2DE-H1-*`, `P2DE-IDEMP-*`, `P2DE-UPG-*`, `P2DE-POLICY2-*`, `P2DE-DEC4-*`, `P2DE-DER-H1-*`, `P2DE-EDITOR-REASON`, `P2DE-REJECTED-NO-DUP-QUARANTINE`, `P2DE-M2-APPLIED-THEN-VARIANTS`, `P2DE-N1-*`, `P2DE-N3-CANON-*`, `P2DE-N4-*`, `P2DE-HASH-COVERAGE`, `P2DE-H2-SAME-ID-NEW-EXTRACTEDAT`; P1 conflict·idempotency·integrity·resolved-retention | 없음(첫 단위) | **R2-N1/R3-N3 canon·SHA-256 hv:2 전체**, **R2-N4/R3-N2 변형 3단 구조 전체** |
+| **B② 원자 기록·복구** | `shared/coordinator.js` 쓰기 단계(선기록 → draft → 정리)·결정적 백업 키 `draftBackup:<c>:<r>`·S1 generation 상세 키·orphan 정리(S1 generation 만)·`restore-backup`(meta-conflict)·stale 갱신 결정성·`creator`/`createdSeq` 기록, `shared/store.js` 대기 요청 재시도 | `P2DE-R2H1*`, `P2DE-FAIL-*`, `P2DE-M2-RESOLVE-RETRY-NODUP`, `P2DE-N5-ORPHAN-S1-CLEANUP`, `P2DE-N5-RESTORE-BACKUP-*`, `P2DE-N5-PHASE2-INTERRUPT 대조`, `P2DE-N5-DONE-1001-MIXED 대조`, `P2DE-IDEMP-STALE`; P1 resolved-retention·concurrency | B①(완료 기록 모델·hash·`genOf`) | 없음(B① 의 canon 사용) |
+| **B③ 관측 시각 전달·순서 안전 실패** | `popup/popup.js` op 에 `extractedAt` 고정·재사용 판정을 `oh` 로(비동기 `sha256`), `shared/store.js` `contentKey`, `shared/coordinator.js` `applyImport` 의 provenance 비교(`CLOCK_CONFIG`·`clockMark`)·`unchanged` 결과·S1 `observation-out-of-order` 기록(B② 의 S1 상세 키 사용) | `P2DE-M1-*`, `P2DE-H2-RECLICK-*`, `P2DE-H4-*`, `P2DE-M4-*`, `P2DE-N5-CLOCK-*`, `P2DE-N3-OH-*`; P1 concurrency·autosave | B①(canon·hv:2 의 `extractedAt` 포함), B②(S1 상세 기록) | **R2-N3/R3-N1 `oh:v1` 전체** |
+| **B④ 복원 증거·삭제 기록(무자동삭제)** | `shared/coordinator.js` patch 삭제 → `metaTombstone`(세대·`hadMeta`·`metaSchema`·`creation` 복사), 품목 생성 시 `provenance.creation`(channel 은 요청 종류로), `applyResolve` deleted-elsewhere 증거(E1~E3·E-M)·`tombstone-generation-mismatch`·`restore-base-missing`, `shared/utils.js` `mergeItems` 기준 메타(`baseMeta`) | `P2DE-POLICY1-*`, `P2DE-POLICY4-NO-EVICTION`, `P2DE-C4B-DEL*`, `P2DE-POL3-*`, `P2DE-UPG-V1-NOMETA-REFUSED`, `P2DE-REBASE`; P1 merge·conflict | B①(invalid 사유 결과 모델), B②(결정적 쓰기 단계) | 없음 |
+| (참고) P2-2e2 Excel | `editor/editor.js` `exportExcel`·`writeExcel`(14-3-9 승인 기록·C1·C2·C3·상한) | `P2DE-EXPORT-*`, `P2DE-Q3-*`, `P2DE-Q1-*` | B①(canon·sha256 — `xl:v1` digest), S1·S3 기록(B②·P2-2d3) | R3-N5(사용자 결정 ②) 구현 |
+
+- **G0 금지 범위(모든 B 단위 공통, G0 확정 전):** 장바구니 추출 결과에 상품이 없다는 사실만으로 자동 삭제·자동 Excel 제외 금지 / 원인 불확실 부재는 S1 `removal-unconfirmed` + 정상 Excel 차단 / 배송 그룹 자동 승계 금지(그룹 불확실은 S1 `shipping-group`) / 완전 판독(`complete:true`)만을 근거로 한 제거 금지. B③ 은 `applyImport` 를 건드리지만 provenance 비교와 S1 기록까지만 하고, §13 reconcile(대응·제외·제거)은 P2-2d3(부분 G0 의존)에서 한다.
+- **실패하는 재현 테스트의 단위 배정:** 위 표에 없는 설계 테스트(`P2DE-R2M1*`, `P2DE-Q3-EXCEL`, `P2DE-DEC3-*`, `P2DE-Q1-EXCLUDED-S1`)는 P2-2d3·P2-2e1·P2-2e2 단위에서 통과시킨다(14-7 표).
 
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
 - (설계-R2) 업그레이드 전 P1 기록은 무메타 증거가 될 수 없으므로, 업그레이드 전에 생긴 deleted-elsewhere 충돌의 무메타 복원은 자동으로 되지 않는다(사용자가 current 선택 또는 직접 추가). 업그레이드 뒤 생긴 삭제는 영향 없음.
 - 관측 순서 판정 불가(동률·시계 불신)가 잦으면 S1 이 늘어난다(안전 우선, 14-3-6 대안 (b) 재검토 근거).
-- (설계-R3) 같은 requestId 변형 원문은 `VARIANT_CAP`·`QUARANTINE_BUDGET` 를 넘으면 요약만 남는다. 원문이 없으므로 그 변형의 내용은 복구할 수 없다(적용된 적 없는 거부 요청에 한정).
+- (설계-R4) 같은 requestId 변형은 `VARIANT_CAP` 원문 → `VARIANT_DIGEST_CAP` digest → `capped` 종결 순으로 줄여 보관한다. `capped` 뒤의 새 변형은 같은 변형인지 구별하지 않고 수신 횟수만 센다(적용된 적 없는 거부 요청에 한정).
 - `hv` 없는 업그레이드 전 완료 기록은 32비트 약한 일치로만 비교된다(P1 과 같은 잔여 위험, 업그레이드 전 requestId 에 한정).
-- export ticket 방식에서 Excel 은 "발급 시점" 목록이다. 발급 뒤 변경은 다음 Excel 에 들어가며, 편집기는 안내만 한다(차단 아님).
-- export 가 조정자 왕복을 거치므로 Excel 버튼 반응이 조금 늦어질 수 있다. 미저장 편집이 있으면 먼저 저장을 기다린다.
+- (설계-R4, 사용자 결정 ②) Excel 은 승인 뒤 C1·C2 에서 변경이 감지되면 제공하지 않고 재확인한다. C2 읽기 이후(W1·W2) 변경은 막을 수 없어 변경 전 파일이 제공될 수 있고 C3 경고만 한다(14-3-9 표). 다른 창이 계속 저장하면 재확인 상한(3회) 뒤 Excel 이 만들어지지 않는다.
+- Excel 전에 자기 미저장 편집 저장·대기 요청 처리를 기다리므로 버튼 반응이 늦어질 수 있다.
+- canonical 입력 도메인 밖 값(NaN·배열 빈 칸 등)을 만드는 producer 결함은 요청 자체가 거부되어 사용자에게 오류로 보인다(조용한 hash 불일치 대신 드러나는 실패).
 - `oh:v1` 은 coverage 필드 목록을 고정한다. 추출기가 판독 근거 필드를 추가하면서 `oh` 버전을 올리지 않으면 근거 변화를 놓친다(구현 체크리스트 항목).
 - legacy 검토는 사용자 명시 처리 전까지 Excel 을 막는다.
 
@@ -1303,6 +1401,8 @@ L2~L5. both-added·resolve stale 전체 비교 유지(메타데이터 충돌 전
 5. **정책 결정 ②(2026-11-17, 설계-R3)** manifest `version` 은 실제 업데이트 배포가 승인될 때만 올린다. 설계·개발 단계에서는 바꾸지 않고, 무메타 증거 모델에 쓰지 않는다(14-3-1).
 6. **정책 결정 ③(2026-11-17, 설계-R3)** 직접 추가 품목은 조정자가 직접 기록한 생성 기록(`provenance.creation.channel === 'editor-add'` + 완료 기록 또는 세대 일치 tombstone, 14-3-1 E-M)으로 직접 추가 사실이 증명될 때만 "원래 장바구니 식별 정보 없음"의 증거. `source:'직접 추가'` 같은 표시·필드 부재는 불인정, 증명 불가 시 격리(자동 복원 거부).
 
+7. **사용자 결정(2026-11-17, 설계-R4) Excel 생성 중 변경: ② 변경 감지 시 취소 후 재확인.** 승인 이후 관련 데이터(Excel 행·차단 판정 근거)가 바뀌면 기존 승인으로 만든 Excel 은 제공하지 않고 바뀐 내용을 다시 확인받는다. 승인 시점의 `seq`·내용 `digest` 를 보존하고 생성 직전(C1)·제공 직전(C2)에 확인한다. C2 이후 구간은 원자 보장이 불가능하며 사후 경고만 한다(14-3-9). Q3 2차 승인도 같은 규칙(변경 시 무효·재질문).
+
 **남은 결정(확정하지 않음):**
 1. 결정 ① 측정 뒤의 삭제 기록 정리 수치(저장 크기 비율·적용 시간 허용치)와 방식.
-2. (참고, 사용자 결정 아님) `CLOCK_CONFIG`·`VARIANT_CAP`·`QUARANTINE_BUDGET` 은 named configuration 의 기술 기본값이다. 사용자 정책으로 다뤄야 한다고 판단되면 결정 목록으로 올린다.
+2. (참고, 사용자 결정 아님) `CLOCK_CONFIG`·`VARIANT_CAP`·`VARIANT_DIGEST_CAP`·`QUARANTINE_BUDGET`·`EXPORT_RECHECK_LIMIT`·`EXPORT_QUEUE_WAIT_MS` 는 named configuration 의 기술 기본값이다. 사용자 정책으로 다뤄야 한다고 판단되면 결정 목록으로 올린다.
