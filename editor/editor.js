@@ -111,7 +111,7 @@ async function resolveCurrent(choices) {
     conflictMessage = '상세 기록이 누락된 충돌은 해결할 수 없습니다. 상세 기록이 복구되면 다시 선택할 수 있습니다.';
     return renderConflictDialog();
   }
-  const result = await sync.resolve(record.id, choices);
+  const result = await sync.resolve(record.id, choices, record.gen);
   conflictMessage = result.status === 'applied' || result.status === 'duplicate' || result.status === 'missing-conflict' ? ''
     : result.status === 'already-resolved' ? '이 충돌은 이미 다른 창에서 해결되었습니다. 목록을 최신 상태로 다시 표시했습니다.'
     : result.status === 'missing-conflict' ? '충돌 기록을 찾을 수 없어 적용하지 않았습니다(해결 완료로 추정하지 않음). 목록을 다시 확인해 주세요.'

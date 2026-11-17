@@ -17,9 +17,14 @@
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const newRequestId = () => `r1-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
   const REJECTED_PREFIX = 'draftOpRejected:';
+  const REVIEW_PREFIX = 'draftConflictReview:';
   const QUEUE_STATUS_KEY = 'draftQueueStatus';
   // 적용 여부: 영속 완료 기록(done) 우선, P1-R3 형식(appliedOps)도 인정
-  const isApplied = (draft, requestId) => Boolean(draft?.done?.[requestId]) || Boolean(draft?.appliedOps?.includes(requestId));
+  //  P2-2 B①: 완료 기록에는 applied 외 종결 결과(invalid·stale·rejected)도 있으므로 상태(s)가 applied 이거나 없을 때만 적용으로 본다.
+  const isApplied = (draft, requestId) => {
+    const done = draft?.done?.[requestId];
+    return Boolean(done && (!done.s || done.s === 'applied')) || Boolean(draft?.appliedOps?.includes(requestId));
+  };
   const appliedResult = (draft, requestId) => {
     const cached = draft?.opResults?.[requestId] || {};
     const done = draft?.done?.[requestId] || {};
@@ -52,6 +57,13 @@
   //   error   : background 가 적용에 실패함(요청 기록은 남아 있어 다시 시도·재시작 시 적용됨)
   // 요청 기록 자체를 쓰지 못하면 예외를 던진다(아무것도 저장되지 않음).
   async function submit(op, { timeout = 8000, confirmWait = 300 } = {}) {
+    // P2-2 B①(§14-3-10-1): canonical 입력 도메인 밖 값이 있으면 요청을 기록하지 않고 거부한다(저장소 왕복에서 값이 바뀌기 전에 검사).
+    try {
+      globalThis.HelperUtils.canon(op);
+    } catch (error) {
+      if (error?.canonCode) return { status: 'error', error: `invalid-payload:${error.canonCode}`, requestId: op?.requestId || null };
+      throw error;
+    }
     const request = { ...clone(op), requestId: op.requestId || newRequestId(), createdAt: op.createdAt || now() };
     const existing = (await chrome.storage.local.get(OP_PREFIX + request.requestId))[OP_PREFIX + request.requestId];
     if (existing && contentKey(existing) !== contentKey(request)) {
@@ -74,9 +86,9 @@
     if (result?.status === 'error' || response?.ok === false) return { status: 'error', error: result?.error || response?.error, requestId: request.requestId };
     return { status: 'pending', requestId: request.requestId };
   }
-  // 요청 내용 비교용(재전송 때 바뀌는 createdAt 등 제외)
+  // 요청 내용 비교용(재전송 때 바뀌는 createdAt 등 제외). P2-2 B①: 조정자 요청 hash 와 같은 필드·같은 canonical 문자열.
   function contentKey(op) {
-    return JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
+    return globalThis.HelperUtils.canon(globalThis.HelperUtils.opContent(op));
   }
   // 반영 대기 중인 요청이 나중에 적용되면 알린다(창이 열려 있는 동안).
   function watchApplied(requestId, callback) {
@@ -117,6 +129,14 @@
       }
     } else {
       for (const [id, found] of records) if (!resolved[id]) list.push({ key: found.key, id: found.value.id || id, ...found.value });
+    }
+    // P2-2 B①(정책 ②): 검토 격리된 P1-R2 기록(openLegacyReviews)도 미해결로 돌려준다 — 일반 충돌과 구분되게 legacyReview 표식을 달고,
+    //  기록 내용(base/local/remote)은 그대로 보여 준다(자동 해결·덮어쓰기 없음). 미해결로 세므로 Excel 차단(Q1)이 유지된다.
+    const legacyOpen = draft.openLegacyReviews && typeof draft.openLegacyReviews === 'object' ? draft.openLegacyReviews : {};
+    for (const [id, mark] of Object.entries(legacyOpen)) {
+      const review = Object.entries(all).find(([key, value]) => key.startsWith(REVIEW_PREFIX) && value?.conflictId === id && value?.kind === 'legacy-p1r2');
+      if (review) list.push({ ...review[1].record, key: review[0], id, legacyReview: true });
+      else list.push({ key: REVIEW_PREFIX + id, id, legacyReview: true, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
     }
     // 해결할 수 있는 정상 충돌을 먼저, 상세 기록이 없는 충돌은 뒤에(오래된 순)
     return list.sort((a, b) => (Number(Boolean(a.missing)) - Number(Boolean(b.missing)))
@@ -313,11 +333,12 @@
       return refreshConflicts();
     }
     // 충돌 해결 요청. 반환: 'applied' | 'stale' | 'error' | 'invalid' | 'pending'
-    async function resolve(conflictId, choices) {
+    //  P2-2 B①: seenGen = 편집기가 표시한 기록의 세대(gen). 없으면 싣지 않는다(보정하지 않음 — 조정자가 판정).
+    async function resolve(conflictId, choices, seenGen) {
       return enqueue(async () => {
         let result;
         try {
-          result = await submit({ type: 'resolve', source: 'editor', conflictId, choices });
+          result = await submit({ type: 'resolve', source: 'editor', conflictId, choices, ...(seenGen !== undefined && seenGen !== null ? { seenGen } : {}) });
         } catch (error) {
           return { status: 'error', error: String(error?.message || error) };
         }

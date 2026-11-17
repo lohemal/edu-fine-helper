@@ -182,8 +182,12 @@
   }
 
   // 충돌 해결: 기록 이후 현재 값이 또 바뀌었으면(stale) 적용하지 않고 기록을 최신으로 갱신한다.
+  // P2-2 B①(§14-3-3): 기록에 세대(gen)가 있으면 요청이 본 세대(seenGen)가 현재 세대와 같을 때만 적용한다.
+  //  seenGen 이 없는 요청(이전 편집기·업그레이드 전 대기 요청)은 기록이 한 번도 갱신되지 않은 경우(gen === gen0)에만 적용한다.
+  //  오래된 seenGen 을 최신 세대로 보정하지 않는다 — 다르면 stale(적용 없음, 기록·품목 보존).
+  //  gen 이 없는 기록(세대를 계산하지 못한 경우)은 세대 확인 없이 기존(P1) 규칙만 쓴다.
   function applyResolve(draft, op, record, seq) {
-    if (!Array.isArray(record.items)) return applyLegacyResolve(draft, op, record, seq);
+    if (!Array.isArray(record.items)) return { invalid: LEGACY_REVIEW_MESSAGE, code: 'legacy-review-required' };
     const stale = record.items.some(entry => {
       const current = draft.items.find(item => item.id === entry.itemId) || null;
       const rev = current ? revOf(draft, entry.itemId) : null;
@@ -200,9 +204,14 @@
       };
       return { stale: true, refreshed };
     }
+    if (record.gen !== undefined) {
+      const seen = op.seenGen;
+      const seenOk = seen !== undefined && seen !== null ? seen === record.gen : Boolean(record.gen0) && record.gen0 === record.gen;
+      if (!seenOk) return { stale: true, refreshed: null };
+    }
     for (const entry of record.items) {
       const choice = op.choices?.[entry.itemId];
-      if (choice !== 'incoming' && choice !== 'current') return { invalid: '모든 충돌 품목의 선택이 필요합니다.' };
+      if (choice !== 'incoming' && choice !== 'current') return { invalid: '모든 충돌 품목의 선택이 필요합니다.', code: 'choice-missing' };
     }
     // P2CR-C4B: 변경 전에 모든 incoming 선택 품목의 메타데이터를 확인한다 — 하나라도 서로 다르면 아무것도 바꾸지 않고 거부.
     const resolvedItems = new Map();
@@ -211,7 +220,7 @@
       const current = draft.items.find(item => item.id === entry.itemId);
       if (!current) continue;
       const merged = resolveIncomingMeta(current, entry.incoming);
-      if (!merged) return { invalid: RESOLVE_META_CONFLICT };
+      if (!merged) return { invalid: RESOLVE_META_CONFLICT, code: 'meta-conflict' };
       resolvedItems.set(entry.itemId, merged);
     }
     for (const entry of record.items) {
@@ -227,14 +236,43 @@
     }
     return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: now(), requestId: op.requestId } };
   }
-  // P1-R2 형식(base/local/remote 전체 버전) 충돌 기록: 보존된 편집기 버전 전체 적용 또는 현재 유지
-  function applyLegacyResolve(draft, op, record, seq) {
-    if (op.choices?.all === 'incoming') {
-      for (const item of draft.items) forget(draft, item.id);
-      draft.items = clone(record.local?.items || []);
-      for (const item of draft.items) touch(draft, item.id, seq, true);
+  // P2-2 B①(정책 ②, §14-3-2): P1-R2 형식(base/local/remote 전체 버전) 충돌 기록은 자동 적용하지 않는다.
+  //  검토 격리(draftConflictReview:* + draft.openLegacyReviews)된 기록에 대한 해결 요청:
+  //   - all:'current'(현재 목록 유지) → 검토 완료(기록은 보존, 열린 표식만 닫음)
+  //   - 그 밖(편집기 버전 적용 등) → invalid(legacy-review-required), 데이터 무변경
+  const LEGACY_REVIEW_MESSAGE = '이전 버전에서 만들어진 충돌 기록이라 자동으로 적용하지 않고 검토 대상으로 보관했습니다.';
+  function applyLegacyReviewResolve(op) {
+    if (op.choices?.all === 'current') return { closeLegacy: true };
+    return { invalid: LEGACY_REVIEW_MESSAGE, code: 'legacy-review-required' };
+  }
+  // 결정 ④(§14-3-2): legacy 검토 품목별 명시 적용 — 사용자 편집 필드만 legacy 값으로 바꾸고 식별 메타데이터는 현재 값 유지.
+  const LEGACY_USER_FIELDS = ['name', 'option', 'optionText', 'quantity', 'totalPrice'];
+  function applyLegacyApply(draft, op, review, seq) {
+    if (!review || !draft.openLegacyReviews?.[op.reviewId]) return { invalid: '검토할 이전 버전 충돌 기록을 찾을 수 없습니다.', code: 'legacy-review-missing' };
+    const plan = [];
+    for (const [itemId, fields] of Object.entries(op.apply && typeof op.apply === 'object' ? op.apply : {})) {
+      if (!Array.isArray(fields) || !fields.length || fields.some(field => !LEGACY_USER_FIELDS.includes(field))) {
+        return { invalid: '이전 버전 기록에서는 사용자 입력 필드(품명·규격·수량·총금액)만 적용할 수 있습니다.', code: 'legacy-field-not-allowed' };
+      }
+      const index = draft.items.findIndex(item => item.id === itemId);
+      if (index < 0) return { invalid: '현재 목록에 없는 품목에는 이전 버전 값을 적용하지 않습니다.', code: 'restore-base-missing' };
+      const legacyItem = (review.record?.local?.items || []).find(item => item?.id === itemId);
+      if (!legacyItem) return { invalid: '이전 버전 기록에 해당 품목이 없습니다.', code: 'legacy-item-missing' };
+      plan.push({ index, itemId, fields, legacyItem });
     }
-    return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: now(), requestId: op.requestId } };
+    if (!plan.length) return { invalid: '적용할 품목을 선택해 주세요.', code: 'choice-missing' };
+    const before = plan.map(({ index }) => clone(draft.items[index]));
+    for (const { index, itemId, fields, legacyItem } of plan) {
+      const next = clone(draft.items[index]);
+      for (const field of fields) {
+        if (legacyItem[field] === undefined) delete next[field];
+        else next[field] = clone(legacyItem[field]);
+      }
+      draft.items[index] = next;
+      touch(draft, itemId, seq);
+    }
+    // 적용 전 현재 값은 백업에 남긴다(덮어쓴 사용자 값 복원 근거).
+    return { backupKey: `${BACKUP_PREFIX}${op.reviewId}:${op.requestId}`, backup: { legacyApply: true, reviewId: op.reviewId, apply: clone(op.apply), before, appliedAt: now(), requestId: op.requestId } };
   }
 
   // ---- P1-R4 영속 멱등성 -------------------------------------------------------------------
@@ -266,7 +304,20 @@
     const parsed = Date.parse(op?.createdAt || '');
     return Number.isFinite(parsed) ? parsed : 0;
   };
-  // 재전송 판별용 내용 해시(createdAt 등 재전송 때 바뀌는 값 제외)
+  // P2-2 B①(§14-3-10-2): 요청 hash hv:2 = SHA-256(canon:v1(요청 내용 필드)). 새 완료 기록·변형 증거는 항상 hv:2.
+  //  hv 없음·hv:1 인 기존 완료 기록은 아래 옛 hashOp(7필드 32비트)로만 비교하고 다시 쓰지 않는다(같은 requestId 의미 유지).
+  const HV = 2;
+  const hashOpV2 = op => U().canonDigest('op:v1', U().opContent(op));
+  // 충돌 세대: 기록 내용(항목별 itemId·kind·current·currentRev·incoming·baseRev)의 결정적 hash — 같은 내용이면 어느 처리 회차에서도 같다.
+  const genOf = record => U().canonDigest('gen:v1', (record.items || []).map(entry => ({
+    itemId: entry.itemId, kind: entry.kind, current: entry.current ?? null, currentRev: entry.currentRev ?? null,
+    incoming: entry.incoming ?? null, baseRev: entry.baseRev ?? null
+  })));
+  // 같은 requestId 의 다른 내용(변형) 증거 3단(§14-3-3, R3-N2): 원문 격리 x → digest 집합 xs → 종결 capped
+  const VARIANT_CAP = 8;
+  const VARIANT_DIGEST_CAP = 64;
+  const QUARANTINE_BUDGET = 200;
+  // 재전송 판별용 내용 해시(createdAt 등 재전송 때 바뀌는 값 제외) — P1·업그레이드 전 완료 기록(hv 없음) 비교 전용
   const hashOp = op => {
     const text = JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
     let hash = 5381;
@@ -341,12 +392,108 @@
       await S.set({ [key]: { op, kind, reason, at: now() } });
       return key;
     }
-    function recordDone(draft, op, result, extra = {}) {
-      draft.done[op.requestId] = { t: requestTime(op), h: hashOp(op), s: result.status, ...(result.conflictKey ? { k: result.conflictKey } : {}), ...extra };
+    function recordDone(draft, op, result, extra = {}, h = null) {
+      draft.done[op.requestId] = { t: requestTime(op), h, hv: HV, s: result.status, ...(result.conflictKey ? { k: result.conflictKey } : {}), ...extra };
       draft.appliedOps = [...draft.appliedOps.filter(id => id !== op.requestId), op.requestId].slice(-MAX_APPLIED);
       const results = { ...draft.opResults, [op.requestId]: result };
       const keys = Object.keys(results);
       draft.opResults = Object.fromEntries(keys.slice(-MAX_RESULTS).map(key => [key, results[key]]));
+    }
+    // P2-2 B①(L7, §14-3-3): applied 가 아닌 종결 결과(invalid·stale·rejected)의 완료 기록 — 효과 없음, appliedOps 에 넣지 않는다.
+    //  같은 requestId 재전송은 이 기록으로 저장 결과를 돌려준다(재평가·재격리 없음).
+    function recordTerminal(draft, op, h, result, context) {
+      draft.done[op.requestId] = { t: requestTime(op), h, hv: HV, s: result.status, ...(result.code ? { e: result.code } : {}) };
+      const results = { ...draft.opResults, [op.requestId]: result };
+      const keys = Object.keys(results);
+      draft.opResults = Object.fromEntries(keys.slice(-MAX_RESULTS).map(key => [key, results[key]]));
+      prune(draft, protectedOpsOf(context), context.conflictIds);
+    }
+    const protectedOpsOf = context => new Set([...context.pendingIds, ...[...lingering].filter(key => key.startsWith(OP_PREFIX)).map(key => key.slice(OP_PREFIX.length))]);
+    // 원본(그 requestId 로 처음 종결된 내용)과 같은 요청인가. hv 없음·hv:1 → 옛 32비트 비교, hv:2 → SHA-256 비교.
+    const sameAsOriginal = (done, op, h) => {
+      if (!done.h) return true; // 해시 없는 이전 기록(P1-R3 이관 t=0 등): 기존처럼 같은 요청으로 본다
+      if (!done.hv || done.hv === 1) return done.h === hashOp(op);
+      return done.h === h;
+    };
+    // 같은 requestId 의 다른 내용(변형) — 원본 결과는 바꾸지 않고 3단 증거로 한 번만 기록한다(§14-3-3, R3-N2).
+    async function recordVariant(draft, op, h) {
+      const id = op.requestId;
+      const done = draft.done[id];
+      const at = now();
+      const reason = '이미 처리된 요청 번호로 다른 내용이 다시 제출되어 적용하지 않고 보관했습니다.';
+      const x = done.x || {};
+      let kind;
+      if (x[h]) { x[h].n = (x[h].n || 1) + 1; kind = 'conflicting-duplicate'; }
+      else if (done.xs?.[h]) { done.xs[h].n = (done.xs[h].n || 1) + 1; kind = 'variant-limit'; }
+      else if (done.capped) { done.capped.rn = (done.capped.rn || 0) + 1; kind = 'variant-capped'; }
+      else {
+        let keepOriginal = Object.keys(x).length < VARIANT_CAP;
+        if (keepOriginal) {
+          const all = (await S.get(null)) || {};
+          keepOriginal = Object.keys(all).filter(key => key.startsWith(REJECTED_PREFIX)).length < QUARANTINE_BUDGET;
+          if (!keepOriginal) logger.warn?.('[에듀파인 품의 도우미] 격리 원문 보관 상한 도달 — 변형 요약만 기록', id);
+        }
+        if (keepOriginal) {
+          const key = `${REJECTED_PREFIX}${id}:${h}`;
+          await S.set({ [key]: { op, kind: 'conflicting-duplicate', reason, at, h } });
+          x[h] = { s: 'rejected', kind: 'conflicting-duplicate', k: key, hv: HV, at, n: 1 };
+          kind = 'conflicting-duplicate';
+        } else if (Object.keys(done.xs || {}).length < VARIANT_DIGEST_CAP) {
+          done.xs = done.xs || {};
+          done.xs[h] = { at, n: 1 };
+          kind = 'variant-limit';
+        } else {
+          done.capped = { at, rn: 1 };
+          kind = 'variant-capped';
+        }
+      }
+      if (Object.keys(x).length) done.x = x;
+      await S.set({ [KEY]: draft });
+      await safeRemove(OP_PREFIX + id);
+      return { status: 'rejected', kind, reason, requestId: id, draft };
+    }
+    // 저장소에서 읽은 요청이 canonical 입력 도메인 밖(구버전·외부 기록) → rejected(invalid-payload), 1회 격리(§14-3-10-1).
+    async function rejectInvalidPayload(draft, op, code, context) {
+      const id = op.requestId;
+      const reason = `요청 내용에 저장할 수 없는 값이 있어 적용하지 않고 보관했습니다(${code}).`;
+      const key = `${REJECTED_PREFIX}${id}:invalid-payload`;
+      if (!draft.done[id]) {
+        const existing = (await S.get(key))[key];
+        if (!existing) await S.set({ [key]: { op, kind: 'invalid-payload', reason, at: now() } });
+        recordTerminal(draft, op, null, { status: 'rejected', kind: 'invalid-payload', code: `invalid-payload:${code}`, reason, requestId: id }, context);
+        await S.set({ [KEY]: draft });
+      }
+      await safeRemove(OP_PREFIX + id);
+      return { status: 'rejected', kind: 'invalid-payload', code: `invalid-payload:${code}`, reason, requestId: id, draft };
+    }
+    // 기존 itemized 충돌 기록 이관(§14-3-13): v:2·gen, 갱신 이력(refreshedAt)이 있으면 gen0 = null(최초 세대 불명).
+    //  세대를 계산할 수 없는 기록(canonical 도메인 밖)은 그대로 두고 P1 규칙으로 처리한다(데이터 무변경).
+    async function ensureGen(conflictId, record) {
+      if (!Array.isArray(record?.items) || record.gen !== undefined) return record;
+      let gen;
+      try { gen = await genOf(record); } catch (error) { if (error?.canonCode) return record; throw error; }
+      const migrated = { ...record, v: 2, gen, gen0: record.refreshedAt ? null : gen, mig: 'p2-2d' };
+      await S.set({ [CONFLICT_PREFIX + conflictId]: migrated });
+      return migrated;
+    }
+    // 정책 ②(§14-3-2): 열린 P1-R2 형식 기록을 검토 격리 — 기록 전체를 draftConflictReview:* 에 보존하고
+    //  열린 표식을 openConflicts → openLegacyReviews 로 옮긴다(draft 쓰기는 호출자가 한 번에). 최신 품목·메타데이터는 건드리지 않는다.
+    async function isolateLegacy(draft, conflictId, record) {
+      const all = (await S.get(null)) || {};
+      const exists = Object.entries(all).some(([key, value]) => key.startsWith(REVIEW_PREFIX) && value?.conflictId === conflictId && value?.kind === 'legacy-p1r2' && JSON.stringify(value.record) === JSON.stringify(record));
+      if (!exists) {
+        let key = REVIEW_PREFIX + conflictId;
+        for (let n = 2; all[key]; n++) key = `${REVIEW_PREFIX}${conflictId}:${n}`;
+        await S.set({ [key]: { conflictId, kind: 'legacy-p1r2', record, reason: LEGACY_REVIEW_MESSAGE, at: now() } });
+      }
+      draft.openLegacyReviews = draft.openLegacyReviews || {};
+      draft.openLegacyReviews[conflictId] = { t: draft.openConflicts?.[conflictId]?.t ?? requestTime({ requestId: conflictId }), at: now() };
+      if (draft.openConflicts) delete draft.openConflicts[conflictId];
+    }
+    async function findLegacyReview(conflictId) {
+      const all = (await S.get(null)) || {};
+      const found = Object.entries(all).filter(([key, value]) => key.startsWith(REVIEW_PREFIX) && value?.conflictId === conflictId && value?.kind === 'legacy-p1r2');
+      return found.length ? found[0][1] : null;
     }
     function prune(draft, protectedOps, presentConflicts) {
       const ids = Object.keys(draft.done);
@@ -376,13 +523,19 @@
       const id = op.requestId;
       const opKey = OP_PREFIX + id;
       const draft = await readDraft();
+      let h;
+      try { h = await hashOpV2(op); }
+      catch (error) {
+        if (!error?.canonCode) throw error;
+        return rejectInvalidPayload(draft, op, error.canonCode, context);
+      }
       const done = draft.done[id];
       if (done) {
-        if (done.h && done.h !== hashOp(op)) {
-          const reason = '이미 처리된 요청 번호로 다른 내용이 다시 제출되어 적용하지 않고 보관했습니다.';
-          await quarantine(op, 'conflicting-duplicate', reason);
+        if (!sameAsOriginal(done, op, h)) return recordVariant(draft, op, h);
+        if (done.s && done.s !== 'applied') {
+          // 종결 결과(invalid·stale·rejected) 재전송 → 저장 결과(재평가 없음)
           await safeRemove(opKey);
-          return { status: 'rejected', kind: 'conflicting-duplicate', reason, requestId: id, draft };
+          return { ...(draft.opResults[id] || {}), status: done.s, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
         }
         // 이미 적용됨(정리 전 중단, 재전송) → 다시 적용하지 않고 남은 키만 정리한다.
         if (done.c && done.s === 'applied' && !draft.openConflicts?.[done.c]) await safeRemove(CONFLICT_PREFIX + done.c);
@@ -395,7 +548,7 @@
         await safeRemove(opKey);
         return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
       }
-      if (!['import', 'patch', 'resolve'].includes(op.type)) {
+      if (!['import', 'patch', 'resolve', 'legacy-apply'].includes(op.type)) {
         const reason = `알 수 없는 요청 종류: ${op.type}`;
         await quarantine(op, 'invalid', reason);
         await safeRemove(opKey);
@@ -404,47 +557,79 @@
       const seq = draft.seq + 1;
       let outcome;
       let record = null;
+      let isolatedLegacy = null;
+      const terminal = async result => {
+        recordTerminal(draft, op, h, result, context);
+        await S.set({ [KEY]: draft });
+        if (isolatedLegacy) await safeRemove(CONFLICT_PREFIX + isolatedLegacy);
+        await safeRemove(opKey);
+        return { ...result, draft };
+      };
       if (op.type === 'import') outcome = applyImport(draft, op, seq);
       else if (op.type === 'patch') outcome = applyPatch(draft, op, seq);
-      else {
+      else if (op.type === 'legacy-apply') {
+        outcome = applyLegacyApply(draft, op, await findLegacyReview(op.reviewId), seq);
+        if (outcome.invalid) return terminal({ status: 'invalid', error: outcome.invalid, code: outcome.code, requestId: id });
+      } else {
         record = (await S.get(CONFLICT_PREFIX + op.conflictId))[CONFLICT_PREFIX + op.conflictId];
         ensureOpen(draft, context);
-        if (!draft.openConflicts[op.conflictId]) {
-          // P1-R5: 열린 충돌이 아니면 해결을 적용하지 않는다(과거 선택값 재적용 금지).
-          //  해결 증거가 있으면 이미 해결된 것, 없으면 해결 여부 불명 → 기록은 검토 대상으로 격리(데이터 변경 없음).
-          await safeRemove(opKey);
-          if (resolvedEvidence(draft, op.conflictId)) {
-            if (record) await safeRemove(CONFLICT_PREFIX + op.conflictId);
-            return { status: 'already-resolved', requestId: id, draft };
+        if (draft.openLegacyReviews?.[op.conflictId]) {
+          // 검토 격리된 P1-R2 기록(정책 ②)
+          outcome = applyLegacyReviewResolve(op);
+        } else {
+          if (!draft.openConflicts[op.conflictId]) {
+            // P1-R5: 열린 충돌이 아니면 해결을 적용하지 않는다(과거 선택값 재적용 금지).
+            //  해결 증거가 있으면 이미 해결된 것, 없으면 해결 여부 불명 → 기록은 검토 대상으로 격리(데이터 변경 없음).
+            await safeRemove(opKey);
+            if (resolvedEvidence(draft, op.conflictId)) {
+              if (record) await safeRemove(CONFLICT_PREFIX + op.conflictId);
+              return { status: 'already-resolved', requestId: id, draft };
+            }
+            if (record) await isolateForReview(op.conflictId, record, '해결 여부를 확인할 수 없는 과거 충돌 기록에 대한 해결 요청');
+            return record
+              ? { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft }
+              : { status: 'missing-conflict', requestId: id, draft };
           }
-          if (record) await isolateForReview(op.conflictId, record, '해결 여부를 확인할 수 없는 과거 충돌 기록에 대한 해결 요청');
-          return record
-            ? { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft }
-            : { status: 'missing-conflict', requestId: id, draft };
+          if (!record) {
+            // 열린 충돌인데 상세 기록이 없음(R12) → 해결 성공을 추정하지 않고 열린 표식도 지우지 않는다.
+            await safeRemove(opKey);
+            return { status: 'missing-conflict', recoveryNeeded: true, requestId: id, draft };
+          }
+          if (!Array.isArray(record.items)) {
+            // 처리 시작 때 격리되지 않은 열린 P1-R2 기록 → 지금 격리하고 검토 규칙 적용(같은 draft 쓰기로 표식 이동)
+            await isolateLegacy(draft, op.conflictId, record);
+            isolatedLegacy = op.conflictId;
+            outcome = applyLegacyReviewResolve(op);
+          } else {
+            record = await ensureGen(op.conflictId, record);
+            outcome = applyResolve(draft, op, record, seq);
+            if (outcome.stale) {
+              if (outcome.refreshed) {
+                const refreshed = outcome.refreshed;
+                if (record.gen !== undefined) {
+                  try { refreshed.gen = await genOf(refreshed); } catch (error) { if (!error?.canonCode) throw error; delete refreshed.gen; }
+                }
+                await S.set({ [CONFLICT_PREFIX + op.conflictId]: refreshed });
+              }
+              return terminal({ status: 'stale', code: 'stale-version', requestId: id });
+            }
+          }
         }
-        if (!record) {
-          // 열린 충돌인데 상세 기록이 없음(R12) → 해결 성공을 추정하지 않고 열린 표식도 지우지 않는다.
-          await safeRemove(opKey);
-          return { status: 'missing-conflict', recoveryNeeded: true, requestId: id, draft };
-        }
-        outcome = applyResolve(draft, op, record, seq);
-        if (outcome.stale) {
-          await S.set({ [CONFLICT_PREFIX + op.conflictId]: outcome.refreshed });
-          await safeRemove(opKey);
-          return { status: 'stale', requestId: id, draft };
-        }
-        if (outcome.invalid) {
-          await safeRemove(opKey);
-          return { status: 'invalid', error: outcome.invalid, requestId: id, draft };
-        }
+        if (outcome.invalid) return terminal({ status: 'invalid', error: outcome.invalid, code: outcome.code, requestId: id });
       }
       const conflicts = outcome.conflicts || [];
       const conflictKey = conflicts.length ? CONFLICT_PREFIX + id : null;
       // 1) 충돌 기록·백업을 먼저 쓴다(충돌 키는 요청별로 고정, 백업은 덮어쓰지 않음)
       const extra = {};
-      if (conflictKey) extra[conflictKey] = { id, createdAt: op.createdAt || now(), source: op.source || '', requestId: id, opType: op.type, items: conflicts };
+      if (conflictKey) {
+        const created = { id, createdAt: op.createdAt || now(), source: op.source || '', requestId: id, opType: op.type, items: conflicts, v: 2, createdSeq: seq, metaSchema: 1 };
+        // P2-2 B①: 새 충돌 기록은 세대(gen = gen0)를 갖는다. 계산할 수 없으면(도메인 밖 값) 세대 없이 기존 형식으로 남긴다.
+        try { created.gen = await genOf(created); created.gen0 = created.gen; }
+        catch (error) { if (!error?.canonCode) throw error; delete created.v; }
+        extra[conflictKey] = created;
+      }
       if (outcome.backup) {
-        const backupKey = BACKUP_PREFIX + record.id;
+        const backupKey = outcome.backupKey || BACKUP_PREFIX + record.id;
         const existing = (await S.get(backupKey))[backupKey];
         extra[existing && existing.requestId !== id ? `${backupKey}:${id}` : backupKey] = outcome.backup;
       }
@@ -459,10 +644,10 @@
       if (op.type === 'resolve') {
         draft.resolved[op.conflictId] = { r: id, at: now() };
         delete draft.openConflicts[op.conflictId];
+        if (draft.openLegacyReviews) delete draft.openLegacyReviews[op.conflictId];
       }
-      recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId } : {});
-      const protectedOps = new Set([...context.pendingIds, ...[...lingering].filter(key => key.startsWith(OP_PREFIX)).map(key => key.slice(OP_PREFIX.length))]);
-      prune(draft, protectedOps, context.conflictIds);
+      recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId } : {}, h);
+      prune(draft, protectedOpsOf(context), context.conflictIds);
       await S.set({ [KEY]: draft });
       // 3) 정리 (실패해도 다음 처리 때 다시 정리, 완료 기록은 I2 로 보호)
       if (op.type === 'resolve') await safeRemove(CONFLICT_PREFIX + op.conflictId);
@@ -538,6 +723,23 @@
             await isolateForReview(conflictId, all[CONFLICT_PREFIX + conflictId], '열린 충돌 목록에 없고 해결 증거도 보관 기간이 지나 해결 여부를 확인할 수 없는 과거 충돌 기록');
           } catch (error) { /* 저장소 오류: 다음 처리 때 다시 분류 */ }
         }
+        // P2-2 B①(§14-3-13): 이관 — 열린 P1-R2 기록은 검토 격리(정책 ②), 열린 itemized 기록은 v:2·gen·gen0.
+        //  결정적이라 중간에 멈춰도 다음 처리에서 같은 결과로 이어진다. 저장소 오류는 다음 처리 때 다시 시도.
+        try {
+          const isolated = [];
+          for (const conflictId of [...context.conflictIds]) {
+            const record = all[CONFLICT_PREFIX + conflictId];
+            if (!record || !draftNow.openConflicts[conflictId]) continue;
+            if (!Array.isArray(record.items)) { await isolateLegacy(draftNow, conflictId, record); isolated.push(conflictId); }
+            else await ensureGen(conflictId, record);
+          }
+          if (isolated.length) {
+            await S.set({ [KEY]: draftNow });
+            for (const conflictId of isolated) await safeRemove(CONFLICT_PREFIX + conflictId);
+          }
+        } catch (error) {
+          if (!error?.storageError) throw error;
+        }
         const results = {};
         let blocked = null;
         for (const [index, op] of ops.entries()) {
@@ -585,11 +787,13 @@
       if (results[requestId]) return results[requestId];
       if (recent.has(requestId)) return recent.get(requestId);
       const draft = await readDraft();
-      if (draft.done[requestId]) return { ...(draft.opResults[requestId] || {}), status: 'duplicate', original: draft.done[requestId].s, requestId, draft };
+      const done = draft.done[requestId];
+      if (done && done.s && done.s !== 'applied') return { ...(draft.opResults[requestId] || {}), status: done.s, ...(done.e ? { code: done.e } : {}), requestId, draft };
+      if (done) return { ...(draft.opResults[requestId] || {}), status: 'duplicate', original: done.s, requestId, draft };
       return { status: 'missing', requestId };
     }
     return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, requestTime, hashOp, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
+  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
 })(typeof self !== 'undefined' ? self : globalThis);

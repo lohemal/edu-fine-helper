@@ -254,6 +254,108 @@
     return items;
   }
 
+  // ---- P2-2 B①: canonical encoder canon:v1 (docs/storage-design.md §14-3-10-1) -------------------------------
+  // 요청 hash·충돌 세대·이관이 같은 문자열을 만들도록 하는 유일한 구현. 입력 도메인 밖 값은 CanonError(code) 로 거부한다.
+  //  - 객체 키는 UTF-16 코드 단위 사전순, 값이 undefined 인 키는 생략, -0 → 0, 문자열은 정규화하지 않는다(NFC ≠ NFD).
+  //  - 거부: 배열 undefined·빈 칸(array-hole), NaN·Infinity(non-finite-number), BigInt(bigint), 평범하지 않은 객체(non-plain-object),
+  //    함수·심볼 값(unsupported-type), 심볼 키(symbol-key), 순환(cycle), 깊이 64 초과(too-deep, 최상위 값의 깊이 = 1),
+  //    짝 없는 서로게이트(lone-surrogate).
+  //  - 평범한 객체 = 프로토타입이 null 이거나 프로토타입의 프로토타입이 null(realm 이 달라도 같은 판정).
+  const CANON_MAX_DEPTH = 64;
+  class CanonError extends Error {
+    constructor(code) { super(`canonical encoding refused: ${code}`); this.canonCode = code; }
+  }
+  const hasLoneSurrogate = text => {
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = text.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) { index++; continue; }
+        return true;
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) return true;
+    }
+    return false;
+  };
+  function canon(value) {
+    const path = new Set();
+    const encode = (current, depth) => {
+      if (current === null) return 'null';
+      switch (typeof current) {
+        case 'boolean': return current ? 'true' : 'false';
+        case 'number':
+          if (!Number.isFinite(current)) throw new CanonError('non-finite-number');
+          return Object.is(current, -0) ? '0' : JSON.stringify(current);
+        case 'string':
+          if (hasLoneSurrogate(current)) throw new CanonError('lone-surrogate');
+          return JSON.stringify(current);
+        case 'bigint': throw new CanonError('bigint');
+        case 'object': break;
+        default: throw new CanonError('unsupported-type'); // function·symbol·undefined
+      }
+      if (depth > CANON_MAX_DEPTH) throw new CanonError('too-deep');
+      if (path.has(current)) throw new CanonError('cycle');
+      path.add(current);
+      let out;
+      if (Array.isArray(current)) {
+        const parts = [];
+        for (let index = 0; index < current.length; index++) {
+          if (!(index in current) || current[index] === undefined) throw new CanonError('array-hole');
+          parts.push(encode(current[index], depth + 1));
+        }
+        out = `[${parts.join(',')}]`;
+      } else {
+        const proto = Object.getPrototypeOf(current);
+        if (proto !== null && Object.getPrototypeOf(proto) !== null) throw new CanonError('non-plain-object');
+        if (Object.getOwnPropertySymbols(current).length) throw new CanonError('symbol-key');
+        const parts = [];
+        for (const key of Object.keys(current).sort()) {
+          if (current[key] === undefined) continue;
+          parts.push(`${JSON.stringify(key)}:${encode(current[key], depth + 1)}`);
+        }
+        out = `{${parts.join(',')}}`;
+      }
+      path.delete(current);
+      return out;
+    };
+    return encode(value, 1);
+  }
+  const utf8 = text => {
+    const bytes = [];
+    for (let index = 0; index < text.length; index++) {
+      let code = text.charCodeAt(index);
+      if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+        const next = text.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) { code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00); index++; }
+      }
+      if (code < 0x80) bytes.push(code);
+      else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
+      else if (code < 0x10000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+      else bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 63), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+    }
+    return new Uint8Array(bytes);
+  };
+  const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const base64url = bytes => {
+    let out = '';
+    for (let index = 0; index < bytes.length; index += 3) {
+      const n = (bytes[index] << 16) | ((bytes[index + 1] ?? 0) << 8) | (bytes[index + 2] ?? 0);
+      out += B64URL[(n >> 18) & 63] + B64URL[(n >> 12) & 63];
+      if (index + 1 < bytes.length) out += B64URL[(n >> 6) & 63];
+      if (index + 2 < bytes.length) out += B64URL[n & 63];
+    }
+    return out;
+  };
+  // "s256:" + base64url(SHA-256(UTF-8(prefix + "\n" + canon(value)))) — prefix 는 op:v1·gen:v1 등 도메인 구분자
+  async function canonDigest(prefix, value) {
+    const bytes = utf8(`${prefix}\n${canon(value)}`);
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    return `s256:${base64url(new Uint8Array(digest))}`;
+  }
+  // 요청 hash(hv:2)·store 대기 요청 비교에 쓰는 요청 내용 필드(§14-3-10-2, L11). requestId·createdAt 은 제외.
+  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt'];
+  const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
+
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent };
 })();
