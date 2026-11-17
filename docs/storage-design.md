@@ -750,6 +750,19 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 6. 판독 근거(coverage·seen·complete)를 포함한 팝업 서명·store `contentKey`·조정자 `hashOp` 공통화.
 7. 사용자 결정 Q1~Q4 의 설계 반영과 기존 테스트(Q2 5건, R2 #9) 정합성 정리.
 
+#### 13-21-3. P2-2c-R3 구현 기록 (P2CR2-C1-NEST 중첩 행)
+
+> 추출기(`content/extractors/elevenst.js`·`gmarket.js`)만 바꿨다. 설계 규칙 변경 없음. 테스트: `tests/unit/p2-2c-r3.test.js`.
+
+- **원인:** 11번가 coverage 가 다른 행 컨테이너를 포함하는 바깥 컨테이너를 버리고 안쪽만 세면서, 안쪽 컨테이너와 바깥 품목 영역을 같은 행으로 보았다. 정상 행 안의 로딩 행이 `cards=1`·`unread=[]`·`complete=true` 가 되었다.
+- **행 경계 판정 규칙(완전 판독 허용 조건):** 신뢰할 수 있는 행 경계가 확인될 때만 `rowEvidence: quantity-controls` 다.
+  - 11번가: 행 컨테이너(`.prd_item`)가 하나 이상이고, **서로 중첩되지 않으며**(새 필드 `nestedContainers` = 0), 모든 품목 영역이 컨테이너 안에 있고, 품목 영역 없는 컨테이너가 없으며, 모든 품목 영역에 수량 입력란이 있을 때.
+  - G마켓: 알려진 카드 클래스(ITEM_SELECTORS 의 클래스 선택자: `cart--basket_item`·`box__item-container`·`cart_item`·`cart-list__item`·`box__item`·`box__item-info`) 요소 안에 **같은 클래스 요소가 없고**(새 필드 `nestedCards` = 0), 기존 수량 입력란 조건을 만족할 때. 카드 안의 일반 `li`·`tr` 목록(혜택 목록 등)은 중첩 행으로 보지 않는다.
+  - 중첩이 있으면(중첩 행, 행 클래스가 붙은 판매자 묶음, 안쪽 로딩·품절 행) unread 에 `행 컨테이너가 중첩되어 행 경계를 확인할 수 없음`(G마켓 `상품 카드가 중첩되어 …`)을 남기고 `rowEvidence: insufficient`, `complete=false`.
+- **coverage 예시(11번가 정상 행 안 로딩 행):** `{ links:1, cards:1, roots:1, items:1, unread:[{reason:"행 컨테이너가 중첩되어 행 경계를 확인할 수 없음"}], rowEvidence:"insufficient", nestedContainers:1, complete:false }`.
+- **C1-UX 영향 없음:** 버튼형 수량 행은 이전과 같이 `rowEvidence: insufficient`(중첩 0)이다. 판독 성공 정책을 새로 정하지 않았다.
+- **한계(G0):** 운영 DOM 에서 행이 실제로 중첩 구조로 표시되는지, 판매자 묶음·옵션 목록이 행 클래스를 쓰는지 미검증. 정상 운영 행이 중첩 구조라면 항상 `complete=false` 가 되어 과잉 S3 가 될 수 있으므로 G0 에서 확인해야 한다.
+
 ## 14. P2-2d/e 사전 통합 설계 — 식별 메타데이터 생명주기
 
 > 상태: **설계(구현 전)**. 제품 코드는 바꾸지 않았다. 입력: Codex 검증 보고서 6건(`docs/verification/2026-11-16-p2-2ab*`, `2026-11-16-p2-2c-codex.md`, `2026-11-17-p2-2c-r*`)의 후속 설계·새 결함, 사용자 결정 ①~⑤·Q1~Q4.
