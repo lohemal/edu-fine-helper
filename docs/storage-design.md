@@ -739,3 +739,195 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 5. R2-H1 S1 상세 원자적 저장(generation/포인터), R2-M1 배송비 무료·유료 확인 충돌, R2-M3 실패 주입·상태 전이 테스트.
 6. 판독 근거(coverage·seen·complete)를 포함한 팝업 서명·store `contentKey`·조정자 `hashOp` 공통화.
 7. 사용자 결정 Q1~Q4 의 설계 반영과 기존 테스트(Q2 5건, R2 #9) 정합성 정리.
+
+## 14. P2-2d/e 사전 통합 설계 — 식별 메타데이터 생명주기
+
+> 상태: **설계(구현 전)**. 제품 코드는 바꾸지 않았다. 입력: Codex 검증 보고서 6건(`docs/verification/2026-11-16-p2-2ab*`, `2026-11-16-p2-2c-codex.md`, `2026-11-17-p2-2c-r*`)의 후속 설계·새 결함, 사용자 결정 ①~⑤·Q1~Q4.
+> 재현 테스트: `tests/unit/p2-2de-design.test.js`(현재 코드에서 실패가 정상인 설계 재현 + 정상 재시도·P1 보존 대조).
+> 작업 순서(사용자 지정): 이 설계 → Codex 설계 검증 → P2-2c-R3(11번가 중첩 행) → P2-2d/e 구현 승인 요청.
+
+"식별 메타데이터"는 추출기가 만드는 `origin`·`extracted`·`shipping.group`, 그리고 그것을 판단하는 근거인 `coverage`(·`seen`·`complete`)와 `occ`, 이 설계가 추가하는 출처 기록(`provenance`)·기준 스냅샷(`baseMeta`)·삭제 기록(`metaTombstone`)을 말한다.
+
+### 14-1. 공통 불변식 (L1~L12)
+
+| # | 불변식 | 기존과의 관계(약화 없음) |
+|---|---|---|
+| L1 | **생성 주체:** 식별 메타데이터는 추출기(가져오기 요청)만 만든다. 사용자·편집기·충돌 해결은 메타데이터를 만들거나 고치지 않는다. 메타데이터 변경에는 출처(`provenance = { requestId, seq }`)가 함께 기록된다. | N10·M7 구체화 |
+| L2 | **부재 ≠ 삭제:** 어떤 경로에서도 메타데이터 필드의 "없음"을 삭제 의사로 해석하지 않는다. 삭제는 명시 표현(14-3-5 tombstone)으로만 한다. | C4A·C4B A′ 규칙의 전 경로 확대 |
+| L3 | **필드 단위 3자 비교:** `origin`·`extracted`·`shipping.group` 은 서로 독립된 필드로 기준/양쪽을 비교한다. 기준이 없으면 L4 의 순서 근거가 있을 때만 판단한다. | C4A 표(§13-21-2) |
+| L4 | **상이 시 자동 선택 금지:** 같은 필드에 서로 다른 두 값이 있고 기준·순서 근거로 판별할 수 없으면 자동으로 고르지 않는다(충돌 또는 거부로 보존). 순서 근거 예외는 하나뿐이다: "편집기가 보낸 값(편집기는 메타데이터를 만들지 않으므로 더 오래된 사본)" 대 "조정자의 현재 저장값". | M2·M4·N7 |
+| L5 | **사용자 필드와 메타데이터 분리:** 사용자 편집 충돌 판정은 사용자 필드로, 메타데이터는 L3 로 따로 판정한다. 단 both-added 판정과 resolve stale 판정은 전체 비교를 유지한다(보수적, 14-3-11). | §13-21-1 C4 |
+| L6 | **원자성:** 메타데이터 변경과 그 근거(출처, 기준 스냅샷, 삭제 기록, 열린 표식, 완료 기록)는 같은 draft 쓰기에 들어간다. draft 밖 상세 키는 generation 키로 먼저 쓰고 draft 포인터로 원자 전환한다(R2-H1). | I1·I6·SI1 확장 |
+| L7 | **종결 결과의 멱등:** 데이터 효과가 없는 종결 결과(거부·낡음)도 완료 기록에 hash 와 함께 남기고, 같은 requestId 재전송은 저장된 결과를 돌려준다(재평가 금지). 새 requestId 의 정상 재시도는 막지 않는다. | I1~I3·M10 확장 |
+| L8 | **기준 보존:** 충돌 기록은 사용자 값과 함께 메타데이터 기준(`baseMeta`)을 보존하고, 삭제된 품목의 메타데이터는 삭제 기록(`metaTombstone`)으로 한도 안에서 보존한다. 기준이 없으면 메타데이터 없는 복원·교체를 자동 적용하지 않는다. | M1·M8 확장 |
+| L9 | **Excel:** 메타데이터는 Excel 열에 영향이 없다(5열). 메타데이터 관련 미해결(S1, 메타데이터 충돌, S3 미확인)은 Q1·Q3 규칙대로 Excel 을 막는다. | M9, Q1, Q3 |
+| L10 | **P1 호환:** 메타데이터가 전혀 없는 품목·기록(v1.1.1·P1)은 모든 경로에서 결과가 P1 과 같다. | I1~I8, M11 |
+| L11 | **판독 근거 서명:** `seen`·`complete`·`coverage`·`baseItem`·`partial` 은 팝업 signature·store `contentKey`·조정자 `hashOp` 에 같은 공통 목록으로 동시에 들어간다. | M10, §13-10 |
+| L12 | **복원 가능성:** 메타데이터가 사라지는 모든 경로(삭제·교체·legacy 전체 교체)는 백업 또는 삭제 기록으로 복원할 수 있어야 한다. | M1 확장 |
+
+### 14-2. 경로별 표
+
+| # | 경로 | 현재 위치 | 현재 동작 | 손실·오판 가능성 | 설계 규칙 | 재현·대조 테스트 |
+|---|---|---|---|---|---|---|
+| 1 | 추출·정규화 | `content/extractors/*.js`, `shared/utils.js` normalizeItem | origin·extracted·group·coverage 생성, normalize 보존 | 11번가 중첩 `.prd_item`(P2CR2-C1-NEST, P2-2c-R3), 버튼·고정 텍스트 수량 과잉 불완전(C1-UX), selector 밖 행(G0) | L1·L11. coverage 는 판정만, 정책은 조정자. 중첩 행은 R3 에서 안전한 쪽(false)으로 | p2-2c-*, R3 예정 |
+| 2 | 저장·재가져오기 | `coordinator.js` applyImport 89행~ | 같은 쇼핑몰 품목 교체(P1), dedupKey | SPEC-R1·DEDUP·Q4 구분 없음, coverage 미사용 | §13-6·13-15·13-16 + L2·L3(대응 품목 메타데이터 갱신은 새 추출이 출처, provenance 기록) + Q4(14-3-12) | p2-2-identity*.test.js 59건 + Q 정합 |
+| 3 | 사용자 편집·동시 편집 | `editor/editor.js`, `store.js` cmp/adopt, `coordinator.js` applyPatch 120행~ | 편집기는 normalize 전체 비교, 조정자는 rev 일치·수렴(sameUser) | 메타데이터-only rev 변경 중 편집 → 품목 충돌(보존은 됨), baseItem 없음 | patch 에 `baseItem`, 필드 rebase(§13-7), 메타데이터는 L4 순서 예외(현재값 유지), 편집기 adopt 는 조정자 결과 채택 | P2DE-REBASE |
+| 4 | 병합·충돌 기록 생성 | `utils.js` mergeItems, applyPatch conflicts.push, 충돌 레코드 | C4A 필드 3자, 충돌 레코드 = {itemId, kind, incoming, current, currentRev} | 레코드에 기준 메타데이터 없음 → 해결·복원 근거 부족 | 레코드 항목에 `baseMeta`(baseItem 의 메타데이터 또는 삭제 기록) 추가, 레코드 `v:2` | P2DE-C4B-DEL |
+| 5 | 충돌 해결 | `coordinator.js` applyResolve 185행~ | stale 검사 → 선택 검사 → C4B A′(current 존재 분기) → 대입 | invalid 종결 기록 없음(재전송 재평가), stale 재전송이 갱신된 기록에 적용될 수 있음 | L7: invalid·stale 를 완료 기록에 종결 기록. 메타데이터 L2~L4 | P2DE-IDEMP-INVALID, P2DE-IDEMP-STALE |
+| 6 | 삭제 복원 | applyResolve deleted-elsewhere/here 분기 | deleted-elsewhere incoming → incoming 그대로 push(무메타면 무메타) | P2CR2-C4B-DEL(High) | baseMeta·metaTombstone 로 필드 복원(incoming > 기준). 기준이 없고 incoming 무메타 → v2 기록이면 자동 복원 거부(invalid, 사유 안내), v1(P1) 기록이면 P1 동작 | P2DE-C4B-DEL ×2 |
+| 7 | 구형 P1-R2 충돌 기록 | applyLegacyResolve 231행~ | all=incoming → 목록 전체를 record.local.items 로 교체 | 현재 메타데이터·기록 이후 추가 품목이 백업 없이 사라짐(P2CR2-LEGACY-META) | 14-3-2: 전체 교체 전 현재 목록 백업 + ID 같은 품목은 사용자 필드만 legacy 값, 메타데이터는 현재 보존 | P2DE-LEGACY-META |
+| 8 | 요청 중복·거부·재시도 | store `contentKey`, coordinator `hashOp`·done·opResults, popup signature | applied·duplicate 만 done, invalid·stale 은 키만 정리 | 같은 requestId 재전송 재평가, coverage 가 hash 밖 | 14-3-3 상태 모델, L11 공통 목록 | P2DE-IDEMP-*, P2DE-HASH-COVERAGE |
+| 9 | 백업·복구 | draftBackup, draftOpRejected, draftConflictReview | resolve 시 충돌 기록 백업, legacy 는 목록 백업 없음 | legacy 교체·자동 삭제(Q4 상품 삭제)의 복원 근거 | L12: 사용자 입력 있는 품목 삭제·legacy 교체 전 백업, metaTombstone | P2DE-LEGACY-META(백업) |
+| 10 | Excel | `editor.js` exportExcel 341행~, utils exportRows | 열린 충돌만 차단, 경고 확인창 | S1·S3·메타 충돌 미반영, Q3 2단계 승인 없음 | 14-5 판정표 | P2DE-Q3-EXCEL, r2 D1·D2·S-STATE |
+
+### 14-3. 필수 항목
+
+#### 14-3-1. P2CR2-C4B-DEL — 삭제된 상품 복원의 메타데이터
+- **규칙:** deleted-elsewhere 해결에서 incoming 을 고르면, 사용자 필드는 incoming, 메타데이터는 필드별로 incoming 에 있으면 incoming(L2), 없으면 기준(`baseMeta` → `metaTombstone[itemId]`)에서 가져온다. 둘 다 있고 다르면 L4(거부, 충돌 유지).
+- **기준 확보:** (a) 편집기 patch 의 `baseItem`(§13-7)에서 충돌 기록 항목에 `baseMeta` 저장, (b) applyPatch·applyImport·applyResolve 가 품목을 지울 때 `draft.metaTombstone[itemId] = { origin, extracted, group, seq, requestId }`(최근 300건, 같은 draft 쓰기) — 다른 창이 먼저 지운 경우 baseItem 이 없어도 복원 가능.
+- **기준이 없을 때:** 기록이 `v:2`(P2-2d 이후 생성)인데 incoming·기준 모두 메타데이터가 없으면, 그 품목이 원래 메타데이터 없는 품목(직접 추가·v1.1.1)인지 구분할 수 없다. 이때 tombstone 에 "메타데이터 없음"이 명시되어 있으면(삭제 당시 메타데이터가 없었음) incoming 그대로 복원, 아무 기록도 없으면 자동 복원을 거부(invalid, 사유 `복원할 식별 정보 기준이 없습니다`)하고 충돌을 열어 둔다(사용자는 current 선택 = 삭제 유지, 또는 직접 추가). 기록 `v` 없음(P1 기록)은 P1 동작(L10).
+- **대안:** A) incoming 무메타 그대로 복원 + S1 legacy 처리로 다음 가져오기에서 대응 — 조용한 식별 소실이 남음. B) 항상 거부 — P1·직접 추가 품목 복원까지 막음. C) **선택:** 기준 스냅샷 + 삭제 기록, 기준 부재 시만 거부 — 손실 없이 정상 복원은 막지 않음.
+
+#### 14-3-2. P2CR2-LEGACY-META — 구형 충돌 기록
+- **대안:** A) ID 별 사용자 필드만 적용 + 현재 메타데이터 보존(기록 이후 추가 품목은 P1 의미대로 제거하되 백업), B) 구형 기록을 검토 격리(`draftConflictReview`)로만 처리하고 적용 금지, C) 현행 유지.
+- **선택: A + 백업.** 구형 기록은 P1-R3 이전 데이터에서만 생기고 사용자가 이미 "편집기 버전 적용"을 고르는 화면이 있으므로 기능을 없애지 않는다(B 는 사용 중인 해결 경로를 막음). 적용 전 현재 목록 전체를 `draftBackup:<id>:list` 에 쓰고(L12), 같은 ID 품목은 사용자 필드만 legacy 값, 메타데이터는 현재 값(L2), legacy 에만 있는 품목은 그대로 추가, 현재에만 있는 품목은 P1 의미대로 빠지되 백업에 남는다.
+
+#### 14-3-3. P2CR2-INVALID-IDEMP — 요청 결과 상태 모델
+
+| 상태 | 의미 | 데이터 효과 | 완료 기록(`done`) | 같은 requestId 재전송 | 새 requestId 재시도 |
+|---|---|---|---|---|---|
+| `applied` | 적용됨 | 있음 | `s:'applied'` + hash | `duplicate`(저장 결과) | 정상 처리 |
+| `duplicate` | 이미 적용된 요청 | 없음 | 기존 기록 | 같음 | — |
+| `invalid` | 사용자 행동이 필요한 거부(선택 누락, 메타데이터 상이, 기준 없음) — **종결** | 없음 | **`s:'invalid'`, `e:<사유 코드>`** + hash(신규) | 저장된 `invalid` 와 사유(재평가 안 함) | 정상 처리(예: current 선택) |
+| `stale` | 기록 이후 현재 값 변경 — **종결** | 충돌 기록 갱신만 | **`s:'stale'`** + hash(신규) | 저장된 `stale`(갱신된 기록에 옛 선택을 적용하지 않음) | 정상 처리 |
+| `rejected` | 영구 거부(만료·같은 id 다른 내용·형식 오류) | 없음, 요청 보관 | 기존: 보관 키(`draftOpRejected`) | 기존 동작 | 정상 처리 |
+| `missing-conflict`·`already-resolved` | 해결 대상 없음 | 없음 | 기존 | 기존 | — |
+| `error`(일시 실패) | 저장소 오류 | 없음 | 없음 | 재시도로 적용 가능 | — |
+| `pending` | 반영 확인 대기 | — | — | 같은 요청 재전송 | — |
+
+- 거부·낡음은 "성공 완료"가 아니다: `done.s` 로 구분하고, 편집기·팝업은 `s` 에 따라 표시한다. 완료 기록 보관 한도(1,000)·만료 경계(I2·I3)는 종류와 무관하게 같게 적용한다.
+- 종결 기록은 효과 없는 draft 쓰기(완료 기록·opResults 만)이며 `seq` 를 올리지 않는다. I1(효과와 완료 기록의 원자성)은 "효과 없음"이 그대로 성립한다.
+- 상태 전이: `pending → applied | invalid | stale | rejected | missing-conflict | error`, `error → (재시도) → applied | invalid | stale | rejected`, `applied|invalid|stale → (같은 id 재전송) → 저장 결과`, `invalid|stale → (새 id) → 새 처리`.
+
+#### 14-3-4. 편집기 거부 사유 안내
+- **현재:** `editor/editor.js:114-122` 는 모든 `invalid` 를 "모든 품목의 값을 선택해 주세요." 로 바꾼다.
+- **규칙(최소안):** 조정자는 `invalid` 에 사유 코드(`reason: 'choice-missing' | 'meta-conflict' | 'restore-base-missing'`)와 문장(`error`)을 함께 준다. 편집기는 코드별 고정 문구를 충돌 창 기존 메시지 영역(`#conflictSummary .conflict-message`)에 보인다. 새 UI 요소 없음.
+  - `meta-conflict`: "현재 목록 값과 저장하려던 값의 상품 식별 정보(판매자·상품·옵션 근거)가 서로 달라 자동으로 적용하지 않았습니다. '현재 목록 값'을 고르거나, 장바구니를 다시 가져와 식별 정보를 확인해 주세요. 충돌은 그대로 남아 있습니다."
+  - `restore-base-missing`: "삭제된 품목을 복원할 식별 정보 기준이 없어 자동으로 복원하지 않았습니다. '현재 목록 값'(삭제 유지)을 고르거나 품목을 직접 추가해 주세요."
+  - `choice-missing`: 기존 문구.
+- **대안:** 조정자 `error` 문장을 그대로 표시(코드 없이) — 문장 변경이 화면 문구 변경이 되어 시험·번역 관리가 어려움. 선택: 코드 + 편집기 고정 문구.
+
+#### 14-3-5. 메타데이터 부재 vs 명시적 삭제(tombstone)
+- 부재 = 의견 없음(L2). 메타데이터는 사용자가 지울 수 없으므로 **품목 메타데이터 필드의 tombstone 은 두지 않는다.** 필요한 경우는 "품목 자체가 삭제됨"뿐이며, 그때 `metaTombstone[itemId]`(14-3-1)가 메타데이터 기준을 보존한다. 표현: `{ origin|null, extracted|null, group|null, hadMeta: boolean, seq, requestId }`, 출처: 삭제한 요청, 만료: 최근 300건(같은 draft 쓰기에서 오래된 것부터 정리, 열린 충돌이 가리키는 id 는 보호 — I4 와 같은 방식).
+- 추출기가 "이 값이 이제 없다"고 판단하는 경우(예: 판매자 근거가 사라짐)는 새 추출값의 해당 필드가 `null`(값 있음, 근거 없음)로 들어오므로 부재와 구분된다.
+
+#### 14-3-6. 출처(provenance)와 기준값
+- 가져오기로 메타데이터가 바뀌면 품목에 `provenance = { requestId, seq }` 를 같은 쓰기로 갱신한다(L1). 충돌·병합에서 "어느 쪽이 최신 추출인가"는 provenance.seq 로 판단할 수 있어 L4 의 순서 근거가 명시적이 된다.
+- 기준 확보: patch `baseItem`(편집기 기준), 충돌 레코드 `baseMeta`, 삭제 `metaTombstone`.
+- 편집 중 메타데이터-only rev 변경: §13-7 필드 rebase 에서 사용자 필드는 baseItem 대비 3자, 메타데이터는 L4 예외(현재 값 유지)로 처리 → 충돌 없음(현재는 품목 충돌로 보존 — 손실은 없음).
+
+#### 14-3-7. R2-H1 — S1 상세 기록 원자 저장
+- 상세 키를 `draftIdentityReview:<reviewId>:<generation>` 으로 쓰고, draft `openIdentityReviews[reviewId] = { gen, … }` 포인터를 효과·완료 기록과 같은 쓰기로 전환한다. 갱신(SI2)은 새 generation 키를 먼저 쓰고 포인터를 옮긴다. draft 쓰기가 실패하면 포인터는 이전 generation 을 가리켜 미커밋 상세가 노출되지 않는다.
+- 해결 요청은 `reviewId + gen` 을 담고, 포인터의 gen 과 다르면 `stale`(종결 기록). 포인터가 가리키지 않는 generation 키는 orphan 으로 다음 처리에서 정리(SI7·SI8).
+
+#### 14-3-8. R2-M1 — 배송비 사용자 입력과 장바구니 확정 상태 충돌
+- 같은 배송 그룹(§13-18)에 대해 사용자 입력(`shipping.userInput`)과 새 장바구니 확정값을 비교한다.
+  - 사용자 금액 X, 장바구니 미확인 → 사용자 값 유지. 장바구니 유료 X → 그대로. 장바구니 유료 Y≠X → S2 필드 `totalPrice`.
+  - 사용자 무료 확인, 장바구니 유료 Y → S2 필드 `shipping.status`(free vs paid Y). 사용자 금액 X, 장바구니 무료 확정 → S2 필드 `shipping.status`(paid X vs free).
+- S2 해결 시 기준선(`extracted`)을 관측값으로 갱신(§13-8). 해결 전 Excel 차단(Q1). 그룹 불확실은 S1(M14).
+
+#### 14-3-9. R2-M3 — 실패 주입·상태 전이·낡은 요청
+- 쓰기 단계: (1) 충돌·S1 상세 선기록, (2) 백업, (3) draft(효과+완료 기록+표식), (4) 요청 키 정리. 각 단계 직전·직후 중단을 주입해 재시작 후 결과가 같고(멱등) 중복·소실·미커밋 노출이 없음을 확인한다.
+- 낡은 요청: stale patch(필드 rebase), stale resolve(종결 기록·재전송 무효), 오래된 import(baseSeq 이전 — born/rev 규칙), 같은 requestId 다른 내용(기존 rejected).
+
+#### 14-3-10. 판독 근거를 포함한 요청 서명·내용 키
+- 공통 상수 `OP_CONTENT_FIELDS = ['type','mall','baseSeq','items','changes','conflictId','choices','seen','complete','coverage','partial','reviewId','gen','pairs','leftovers']` 를 `shared/utils.js` 에 두고 store `contentKey`·coordinator `hashOp`·popup signature 가 같은 목록을 쓴다(L11).
+- **호환:** 기존 완료 기록의 hash 는 옛 목록으로 계산되어 있다. 완료 기록에 `hv`(hash 버전)를 함께 남기고, 비교 시 기록의 `hv` 로 재계산한다(`hv` 없음 = 옛 목록). 업그레이드 직전·직후 같은 requestId 의 의미가 바뀌지 않는다.
+- popup signature 는 `originKey + 수량 + 총금액 + selected + complete + coverage hash` 로 만들어, coverage 만 달라진 재시도가 옛 요청을 재사용하지 않게 한다.
+
+#### 14-3-11. 식별 필드 비교·병합·충돌 규칙(전 경로 공통)
+- 출발점: C4(mergeItems 사용자 필드 분리, applyPatch 수렴), C4A(필드 3자, 부재≠삭제), C4B A′(resolve 상이 시 거부).
+- 공통: L2~L5. both-added·resolve stale 은 전체 비교를 유지한다(데이터 손실보다 과잉 확인이 낫다 — Codex 의견). 완화 조건: 메타데이터 충돌 전용 해결 화면(14-3-11 아래)이 생긴 뒤에만.
+- **메타데이터 충돌의 소유권:** 가져오기 중 생긴 식별 불확실은 S1(§13-3), 저장·병합 중 생긴 메타데이터 상이는 기존 저장 충돌 레코드에 `metaConflict: ['origin', …]` 필드를 더해 구분한다(새 kind 없이). 편집기 충돌 창은 이 필드가 있으면 "식별 정보 다름"을 표시한다(14-3-4 최소안과 같은 위치).
+
+#### 14-3-12. Q1~Q4 결정과 테스트 정합성
+- §13 을 다음과 같이 고쳤다(13-0-3 변경 이력): Q4 — M13 을 "체크 해제만 Excel 제외, 완전 판독·식별 확실한 장바구니 삭제는 삭제(사용자 입력 있으면 M1 백업), 식별키 변경·원인 불확실은 S1(삭제·매칭 없음)"으로 수정, §13-15 3차 규칙을 사용자 입력과 무관하게 S1 로. Q3 — §13-19 5 를 2단계 승인으로. Q1 — §13-11 범위 문장 유지(부분 Excel 없음).
+- 정리한 P2-2 테스트(이유는 보고서): `p2-2-identity.test.js` 체크 해제 회귀(→ Excel 제외 상태로 보존), `p2-2-identity-r.test.js` #7(→ S1 order-unstable), #11(→ 장바구니 삭제 상품은 삭제), `p2-2-identity-r2.test.js` #9(→ 식별키 변경은 S1).
+- **P2-2d 에서 바꿀 P1 기존 테스트(이번에 수정하지 않음):**
+
+| 파일·테스트 | 바꿀 기대값 | 추가할 식별 테스트 데이터 |
+|---|---|---|
+| `conflict.test.js` "R10: 편집기 미저장 상태에서 팝업이 가져온 새 품목과 편집기 수정이 모두 저장된다" | `!보드마카` → 보드마카(legacy, origin 없음)는 목록에 남고 S1 `legacy-unmatched` 1건. 편집기 수정·새 품목 보존 단언 유지 | — |
+| `conflict.test.js` "R10: 팝업이 읽은 뒤 편집기가 고친 품목은 … 충돌로 보존한다" | `kind === 'import-replace'` → legacy 품목은 충돌이 아니라 S1 `legacy-unmatched` 에 보존, 수정값 보존 단언 유지 | — |
+| `concurrency.test.js` "같은 쇼핑몰을 두 팝업이 동시에 가져오면 …" | "같은 상품" 1회 유지(검증력 유지), 보드마카는 legacy 보존 + S1 | 두 팝업의 "같은 상품"에 같은 `origin`(product `goodscode:…`, variant, seller)·`extracted` 를 넣고, A·B 전용 상품은 서로 다른 origin. 이름만 같은 다른 origin 상품 1건을 추가해 합치지 않음도 확인 |
+| (P2-2 파일) `p2-2-identity.test.js` 체크 해제 회귀, R #7 | 이번에 정리함 | — |
+
+#### 14-3-13. 후속 항목 추적표
+
+| 항목 | 출처 | 처리 위치 | 상태 |
+|---|---|---|---|
+| both-added·stale 전체 비교 | §13-21-1 후속 3, Codex | 14-3-11 | 유지(완화는 메타 충돌 화면 이후) |
+| coverage hash 공통화 | §13-21-1 후속 5 | 14-3-10 | 설계, P2-2d1 |
+| 버튼·고정 텍스트 수량 근거 | C1-UX | §13-21-2, G0 | G0 의존 |
+| 11번가 행 모델(중첩) | P2CR2-C1-NEST | P2-2c-R3 | 다음 단계 |
+| 편집 중 메타-only rebase | §13-21-1 후속 1 | 14-3-6, §13-7 | 설계, P2-2d2 |
+| resolve 메타데이터 | §13-21-1 후속 2 | C4B A′ 구현 + 14-3-1·14-3-3 | 부분 구현, 나머지 설계 |
+| 메타데이터 충돌 종류 | §13-21-1 후속 4 | 14-3-11 | 설계 |
+| tombstone·provenance | §13-21-2 후속 1·2 | 14-3-5·14-3-6 | 설계 |
+| R2-H1·M1·M3 | R2 Codex | 14-3-7·8·9 | 설계 |
+| 편집기 거부 사유 | P2-2c-R2 열린 질문 | 14-3-4 | 설계(편집기 변경 승인 필요) |
+| Q1~Q4 정합 | 사용자 결정 | 14-3-12 | 이번에 정리 |
+
+### 14-4. 요청 결과 상태 전이표 (요약)
+
+| 현재 \ 사건 | 첫 처리 | 같은 requestId 재전송 | 새 requestId |
+|---|---|---|---|
+| (없음) | applied / invalid / stale / rejected / error | — | — |
+| applied | — | duplicate(저장 결과) | 새 처리 |
+| invalid(종결, 신규 기록) | — | invalid(저장 사유) | 새 처리 |
+| stale(종결, 신규 기록) | — | stale(저장 결과, 옛 선택 미적용) | 새 처리 |
+| rejected(보관) | — | 기존 보관 규칙 | 새 처리 |
+| error(일시) | — | 다시 처리 | 새 처리 |
+
+### 14-5. Excel 차단 판정표 (Q1·Q3 반영, §13-20 갱신)
+
+| 상태 | Excel |
+|---|---|
+| 활성 관련 S1(식별 불확실·legacy 미대응·배송 그룹 불확실) | 차단(Q1, 부분 Excel 없음) |
+| 활성 관련 S2·메타데이터 충돌(`metaConflict`) | 차단 |
+| S3 `incomplete`(미확인) | 차단 |
+| S3 `incomplete-confirmed`(1차 승인) | **Excel 직전 재고지 + 이번 생성 1회 승인**(매번), 경고 유지. S1/S2 가 남아 있으면 승인과 무관하게 차단(Q3) |
+| Excel 제외 품목만(체크 해제) | 허용(제외 품목은 출력 안 함, 합계 따로 표시) |
+| 열린 표식만 있고 상세 없음 | 차단 |
+
+### 14-6. 저장 키·스키마 변경 목록(구현 시)
+- 품목: `provenance {requestId, seq}`, `excluded {reason:'unchecked', since, requestId}`(Q4: 체크 해제만).
+- draft: `metaTombstone{itemId → {origin, extracted, group, hadMeta, seq, requestId}}`(300건), `openIdentityReviews{reviewId → {gen, mall, groupKeys, createdSeq}}`, `identityResolved`, `importStatus`, `importWarnings`, `done[X].s ∈ {applied, invalid, stale}`·`done[X].e`(사유 코드)·`done[X].hv`(hash 버전).
+- 충돌 레코드: `v:2`, 항목 `baseMeta`, `metaConflict[]`.
+- 키: `draftIdentityReview:<reviewId>:<gen>`, `draftBackup:<id>:list`(legacy 전체 교체 전 목록).
+- 요청: `changes[].baseItem`, import `seen`·`complete`·`coverage`·`partial`, resolve `reviewId`·`gen`.
+- 모두 필드·키 추가(마이그레이션 없음). v1.1.1 reader 는 무시하지만 `excluded` 품목이 Excel 에 다시 들어갈 수 있음(README 경고, §13-10).
+
+### 14-7. P2-2d/e 구현 단계
+
+| 단계 | 내용 | 수정 파일 | 통과시킬 테스트 |
+|---|---|---|---|
+| P2-2d1 | 상태 모델(L7 종결 기록·hv), 공통 내용 필드(L11), 사유 코드 | `shared/coordinator.js`, `shared/store.js`, `shared/utils.js`, `popup/popup.js` | P2DE-IDEMP-*, P2DE-HASH-COVERAGE, r `NEW-M3` |
+| P2-2d2 | 메타데이터 생명주기: provenance, baseItem·baseMeta, metaTombstone, deleted-elsewhere 복원, legacy 메타 보존·목록 백업, patch 필드 rebase | `shared/coordinator.js`, `shared/store.js`(baseItem·adopt), `editor/editor.js`(없음 예상) | P2DE-C4B-DEL, P2DE-LEGACY-META, P2DE-REBASE, r `MISS-3/NEW-H3` |
+| P2-2d3 | reconcile(§13-6·13-15·13-16, Q4), S1 generation(R2-H1), S3 기록, 배송 그룹 승계 | `shared/coordinator.js`, `popup/popup.js` | p2-2-identity* 59건, P2DE-R2H1, P1 Q2 테스트(기대값 갱신 승인 후) |
+| P2-2e1 | 해결 흐름: identity-resolve, S2 필드 해결, R2-M1 배송 S2, 편집기 사유 표시 | `shared/coordinator.js`, `editor/editor.js`, `editor/editor.html` | r2 D2·D4·R-M1, P2DE-R2M1, P2DE-EDITOR-REASON |
+| P2-2e2 | Excel 판정(Q1·Q3 2단계), 제외 상태 UI·합계, 경고 이력 | `editor/editor.js`, `popup/popup.js` | r2 D3·D5·S-STATE, P2DE-Q3-EXCEL |
+| P2-2f | README·점검표·G0 반영 | `README.md`, `tests/manual-checklist.md` | 전체 |
+
+### 14-8. 남는 위험
+- G0 미검증: 운영 DOM 의 식별값·행 경계·수량 표시. 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하).
+- 삭제 기록(300건) 한도를 넘은 오래된 삭제의 복원은 기준이 없어 거부된다(L8, 사용자 직접 추가 필요).
+- 같은 requestId 의 종결 결과를 보관 한도 이후 재전송하면 만료 경계 규칙(I3)으로 거부·보관된다(기존과 같음).
+- legacy 전체 교체는 P1 의미(기록 이후 추가 품목 제외)를 유지하므로 백업에서 수동 복원이 필요할 수 있다.
+- 편집기 메시지·메타데이터 충돌 표시는 편집기 변경 승인이 필요하다.
+
+### 14-9. 사용자 결정이 필요한 쟁점(확정하지 않음)
+1. **삭제 복원 기준 부재 시 처리(14-3-1):** 권장 — v2 기록에서 기준·incoming 모두 메타데이터 없고 삭제 기록에도 정보가 없으면 자동 복원 거부. 대안 — 무메타로 복원하고 다음 가져오기에서 legacy S1 로 처리.
+2. **구형 충돌 기록(14-3-2):** 권장 A+백업. 대안 B(검토 격리, 적용 금지).
+3. **편집기 거부 사유 문구·위치(14-3-4):** 권장 사유 코드 + 기존 메시지 영역 고정 문구. `editor/` 변경 승인 필요.
+4. **삭제 기록 보관 한도(14-3-5):** 권장 300건.
