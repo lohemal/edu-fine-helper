@@ -223,32 +223,66 @@ test('P2CR-C4B 필수3: 양쪽 메타데이터가 같으면 incoming 선택 시 
   assert.deepEqual(itemIn(storage).origin, meta(null));
 });
 
+// P2-2 B①(설계 L7·§14-3-3, 2026-11-17 사용자 승인 A안): 거부된 해결 요청은 그 requestId 의 완료 기록(done 1개·opResults 1개)으로 종결된다.
+//  그 두 항목만 새로 생기는 것을 허용하고, 나머지 draft(다른 requestId 의 done·opResults 포함)·충돌 상세·백업은 바이트 단위로 같아야 한다.
+const snapshotExcept = (storage, requestId) => {
+  const draft = JSON.parse(JSON.stringify(storage.data.draft));
+  if (draft.done) delete draft.done[requestId];
+  if (draft.opResults) delete draft.opResults[requestId];
+  return JSON.stringify({
+    draft,
+    conflicts: storage.keys('draftConflict:').sort().map(key => [key, storage.data[key]]),
+    backups: storage.keys('draftBackup:').sort().map(key => [key, storage.data[key]])
+  });
+};
+async function assertRefusalRecorded({ storage, DS, conflictId, itemId, before, result }) {
+  const id = result.requestId;
+  const prior = JSON.parse(before).draft;
+  assert.ok(id && !prior.done?.[id] && !prior.opResults?.[id], '전제: 거부된 요청은 새 requestId');
+  assert.ok(Object.keys(prior.done || {}).length >= 1, '전제: 다른 요청의 완료 기록이 미리 있음');
+  assert.equal(snapshotExcept(storage, id), before, '거부된 요청 자신의 완료 기록 외의 저장 내용이 바뀜(다른 완료 기록·품목·메타데이터·revs·seq·열린 충돌·충돌 상세·백업)');
+  const done = storage.data.draft.done[id];
+  assert.equal(done?.s, 'invalid', '거부 완료 기록 상태');
+  assert.equal(done?.e, 'meta-conflict', '거부 사유 코드');
+  assert.equal(storage.data.draft.opResults?.[id]?.requestId, id, '거부 결과가 그 requestId 에 연결되지 않음');
+  assert.equal(storage.data.draft.opResults[id].status, 'invalid');
+  // 같은 requestId 재전송: 저장된 거부 결과 재사용, 상태 변경·중복 기록 없음
+  const afterFirst = snapshot(storage);
+  const counts = [Object.keys(storage.data.draft.done).length, Object.keys(storage.data.draft.opResults).length];
+  const again = await DS.submit({ type: 'resolve', source: 'editor', conflictId, choices: { [itemId]: 'incoming' }, requestId: id });
+  await settle(storage);
+  assert.equal(again.status, 'invalid', `재전송 결과: ${again.status}`);
+  assert.equal(snapshot(storage), afterFirst, '같은 requestId 재전송이 저장 내용을 바꿈');
+  assert.deepEqual([Object.keys(storage.data.draft.done).length, Object.keys(storage.data.draft.opResults).length], counts, '재전송이 완료 기록을 중복 추가함');
+  assert.deepEqual(storage.keys('draftOp:'), [], '재전송 요청이 대기열에 정체');
+}
+
 test('P2CR-C4B 필수4: 양쪽에 서로 다른 메타데이터(origin)가 있으면 자동 해결 거부 — 품목·열린 충돌·충돌 상세·백업·완료 기록 무변경, 요청은 정체되지 않음', async () => {
-  const { storage, resolve, conflictId } = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: withM({ option: 'SET', origin: meta('attr:data-seller=B') }) });
+  const { storage, DS, resolve, conflictId } = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: withM({ option: 'SET', origin: meta('attr:data-seller=B') }) });
   const before = snapshot(storage);
   const result = await resolve('incoming');
   assert.equal(result.status, 'invalid', `자동 해결됨: ${result.status}`);
   assert.match(result.error || '', /식별 메타데이터/, '거부 사유 구분 불가');
-  assert.equal(snapshot(storage), before, '거부했는데 저장 내용이 부분 변경됨');
+  await assertRefusalRecorded({ storage, DS, conflictId, itemId: 'a', before, result });
   assert.ok(storage.data.draft.openConflicts?.[conflictId], '충돌이 열린 상태가 아님');
   assert.deepEqual(storage.keys('draftOp:'), [], '해결 요청이 대기열에 정체');
 });
 
 test('P2CR-C4B 필수5: 일부 필드만 다르면(origin 같고 extracted 다름) 자동 해결 거부·무변경', async () => {
-  const { storage, resolve } = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: withM({ option: 'SET', extracted: EXT2 }) });
+  const { storage, DS, resolve, conflictId } = await conflictOf({ firstItem: withM({ option: 'BOX' }), secondItem: withM({ option: 'SET', extracted: EXT2 }) });
   const before = snapshot(storage);
   const result = await resolve('incoming');
   assert.equal(result.status, 'invalid');
-  assert.equal(snapshot(storage), before);
+  await assertRefusalRecorded({ storage, DS, conflictId, itemId: 'a', before, result });
 });
 
 test('P2CR-C4B 필수5: 배송비 행의 shipping.group 만 다르면 자동 해결 거부·무변경', async () => {
   const group2 = { ...GROUP, members: ['goodscode:1|-|-', 'goodscode:2|-|-'] };
-  const { storage, resolve } = await conflictOf({ seed: ship(), firstItem: ship({ totalPrice: 2500 }), secondItem: ship({ totalPrice: 2000 }, group2) });
+  const { storage, DS, resolve, conflictId } = await conflictOf({ seed: ship(), firstItem: ship({ totalPrice: 2500 }), secondItem: ship({ totalPrice: 2000 }, group2) });
   const before = snapshot(storage);
   const result = await resolve('incoming');
   assert.equal(result.status, 'invalid');
-  assert.equal(snapshot(storage), before);
+  await assertRefusalRecorded({ storage, DS, conflictId, itemId: 's', before, result });
 });
 
 test('P2CR-C4B 필수5 대조: 배송비 행에서 incoming 에 group 이 없으면(부재) 현재 group 보존하고 해결', async () => {
