@@ -4065,3 +4065,127 @@ test('P2DE-B2-REQUEUE-INTERRUPT (D12): 재대기 중 격리 키 제거가 실패
   await settle(storage);
   assert.equal(storage.data.draft.items.filter(item => item.name === '재대기 상품').length, 1, '효과가 1회가 아님');
 });
+
+
+// ======================= B②-R: B2-N1 손상 백업 전체 거부·정상 백업 회귀 대조 (Codex B② 보고서 §7) =======================
+// 공통: 현재 목록 a(·b)와 백업 항목(entry.current = 해결 직전 값). 식별 메타(origin·extracted)는 현재와 같게 맞춰 메타 충돌이 아닌 백업 검증만 보게 한다.
+const N1_ORIGIN = meta('attr:data-seller=A');
+const n1Current = (extra = {}) => withM({ option: 'SET', origin: N1_ORIGIN, ...extra });
+const n1Backed = (fields, extra = {}) => ({ id: 'a', source: 'G마켓', url: '', origin: N1_ORIGIN, extracted: { ...EXT }, ...fields, ...extra });
+const n1Ship = (extra = {}) => ({ id: 's', name: '배송비', option: '', quantity: 1, totalPrice: 3000, source: 'G마켓', url: '', shipping: { status: 'paid', sellerKey: 'A', evidence: '' }, ...extra });
+function n1Seed({ items = [n1Current()], entries, revs = { a: 5 } } = {}) {
+  return createStorage({
+    draft: { items, updatedAt: '2026-11-17T00:00:00.000Z', seq: 6, revs, done: {}, resolved: { C1: { r: 'R1', at: 't' } }, appliedOps: [], opResults: {}, openConflicts: {} },
+    'draftBackup:C1:R1': { conflict: { id: 'C1', items: entries }, choices: Object.fromEntries(entries.map(entry => [entry?.itemId, 'incoming'])), resolvedAt: 't', requestId: 'R1' }
+  });
+}
+const n1Entry = (itemId, current, incoming = current) => ({ itemId, kind: 'both-modified', current, incoming, currentRev: 3 });
+const N1_VALID = { name: '풀', option: 'BOX', quantity: 1, totalPrice: 1000 };
+async function n1AssertRejected(storage, itemIds, label) {
+  const before = b2Snapshot(storage);
+  const backupBytes = JSON.stringify(storage.data['draftBackup:C1:R1']);
+  const DS = await storeClient(storage);
+  const requestId = DS.newRequestId();
+  const request = { type: 'restore-backup', source: 'editor', backupKey: 'draftBackup:C1:R1', itemIds, baseRevs: Object.fromEntries(itemIds.map(id => [id, storage.data.draft.revs[id] ?? 0])), backupDigest: await backupDigestOf(storage, 'draftBackup:C1:R1'), requestId };
+  const result = await DS.submit(request);
+  await settle(storage);
+  const after = b2Snapshot(storage);
+  assert.notEqual(result.status, 'applied', `${label}: 손상 백업 복구가 applied`);                         // (1)(8)
+  assert.equal(result.status, 'invalid', `${label}: 상태 ${result.status}`);
+  assert.equal(result.code, 'backup-invalid', `${label}: 사유 ${result.code}/${result.error}`);             // (2)
+  assert.deepEqual(after.items, before.items, `${label}: 품목이 바뀜(부분 적용)`);                           // (3)(7)
+  assert.deepEqual(after.revs, before.revs, `${label}: rev 가 바뀜`);                                       // (4)
+  assert.equal(after.seq, before.seq, `${label}: seq 가 바뀜`);                                             // (5)
+  assert.equal(JSON.stringify(storage.data['draftBackup:C1:R1']), backupBytes, `${label}: 백업 bytes 가 바뀜`); // (6)
+  assert.equal(storage.data.draft.done[requestId]?.s, 'invalid', `${label}: 완료 기록 ${JSON.stringify(storage.data.draft.done[requestId])}`); // (8)
+  assert.notEqual(storage.data.draft.opResults[requestId]?.status, 'applied', `${label}: opResults 가 applied`);
+  assert.ok(!storage.data.draft.appliedOps.includes(requestId), `${label}: appliedOps 에 기록됨`);
+}
+for (const [label, entries, itemIds = ['a'], items] of [
+  ['EMPTY_CURRENT', [n1Entry('a', {})]],
+  ['EMPTY_CURRENT_P1_NO_META', [n1Entry('a', {})], ['a'], [{ id: 'a', name: '원본', option: 'BOX', quantity: 3, totalPrice: 9000, source: '직접 추가', url: '' }]], // Codex B2-N1 반례 1 그대로
+  ['MISSING_NAME', [n1Entry('a', n1Backed({ option: 'BOX', quantity: 1, totalPrice: 1000 }))]],
+  ['MISSING_QUANTITY', [n1Entry('a', n1Backed({ name: '풀', option: 'BOX', totalPrice: 1000 }))]],
+  ['MISSING_TOTALPRICE', [n1Entry('a', n1Backed({ name: '풀', option: 'BOX', quantity: 1 }))]],
+  ['TYPE_NAME_NUMBER', [n1Entry('a', n1Backed({ ...N1_VALID, name: 123 }))]],
+  ['TYPE_OPTION_NUMBER', [n1Entry('a', n1Backed({ ...N1_VALID, option: 7 }))]],
+  ['TYPE_QUANTITY_STRING', [n1Entry('a', n1Backed({ ...N1_VALID, quantity: '3' }))]],
+  ['TYPE_TOTALPRICE_STRING', [n1Entry('a', n1Backed({ ...N1_VALID, totalPrice: '1000' }))]],
+  ['TYPE_OPTIONTEXT_OBJECT', [n1Entry('a', n1Backed({ ...N1_VALID, optionText: { v: 1 } }))]],
+  ['TYPE_QUANTITYSTATUS_NUMBER', [n1Entry('a', n1Backed({ ...N1_VALID, quantityStatus: 1 }))]],
+  ['NUMBER_QUANTITY_NEGATIVE', [n1Entry('a', n1Backed({ ...N1_VALID, quantity: -1 }))]],
+  ['NUMBER_QUANTITY_FRACTION', [n1Entry('a', n1Backed({ ...N1_VALID, quantity: 1.5 }))]],
+  ['NUMBER_TOTALPRICE_NEGATIVE', [n1Entry('a', n1Backed({ ...N1_VALID, totalPrice: -100 }))]],
+  ['ITEM_ID_MISMATCH', [n1Entry('a', n1Backed({ ...N1_VALID, id: 'zz' }))]],
+  ['SHIPPING_NOT_OBJECT', [n1Entry('s', { ...n1Ship(), shipping: [] })], ['s'], [n1Ship()]],
+  ['SHIPPING_STATUS_UNKNOWN_VALUE', [n1Entry('s', n1Ship({ shipping: { status: 'bogus', sellerKey: 'A', evidence: '' } }))], ['s'], [n1Ship()]],
+  ['SHIPPING_CONFIRMED_NOT_BOOLEAN', [n1Entry('s', n1Ship({ shipping: { status: 'free', sellerKey: 'A', evidence: '', confirmedByUser: 'yes' } }))], ['s'], [n1Ship()]],
+  ['SHIPPING_MISSING_STATUS', [n1Entry('s', n1Ship({ shipping: { sellerKey: 'A', evidence: '' } }))], ['s'], [n1Ship()]],
+  ['DUPLICATE_ITEMID_DIFFERENT', [n1Entry('a', n1Backed({ ...N1_VALID, option: 'FIRST' })), n1Entry('a', n1Backed({ ...N1_VALID, option: 'SECOND' }))]],
+  ['DUPLICATE_ITEMID_SAME', [n1Entry('a', n1Backed(N1_VALID)), n1Entry('a', n1Backed(N1_VALID))]],
+  ['PARTIAL_TARGETED', [n1Entry('a', n1Backed(N1_VALID)), n1Entry('b', {})], ['a', 'b'], [n1Current(), n1Current({ id: 'b' })]],
+  ['PARTIAL_UNTARGETED', [n1Entry('a', n1Backed(N1_VALID)), n1Entry('b', {})], ['a'], [n1Current(), n1Current({ id: 'b' })]]
+]) {
+  test(`P2DE-B2-RESTORE-CORRUPT-BACKUP-MATRIX-N1 [${label}] (B2-N1): 손상·불명확한 백업은 전체 backup-invalid — 품목·rev·seq·백업 bytes 불변, 부분 적용·applied 기록 없음`, async () => {
+    const revs = Object.fromEntries((items || [n1Current()]).map(item => [item.id, 5]));
+    const storage = n1Seed({ items: items || [n1Current()], entries, revs });
+    await n1AssertRejected(storage, itemIds, label);
+  });
+}
+// 정상 백업 회귀 대조: 기존 스키마가 정상으로 허용하는 값(0·빈 문자열·선택 필드 없음·quantityStatus ''·배송비 확인 false 등)은 계속 복구된다(오탐 거부 금지)
+for (const [label, backed, itemId = 'a', current, check] of [
+  ['ZERO_QUANTITY_UNKNOWN', n1Backed({ name: '풀', option: 'BOX', quantity: 0, quantityStatus: 'unknown', totalPrice: 0 }), 'a', undefined, item => item.quantity === 0 && item.quantityStatus === 'unknown' && item.totalPrice === 0],
+  ['EMPTY_STRINGS', n1Backed({ name: '', option: '', quantity: 1, totalPrice: 0 }), 'a', undefined, item => item.name === '' && item.option === ''],
+  ['OPTIONAL_FIELDS_ABSENT', n1Backed({ name: '풀', quantity: 2, totalPrice: 2000 }), 'a', undefined, item => item.quantity === 2 && !('option' in item) && !('optionText' in item)],
+  ['QUANTITYSTATUS_EMPTY_STRING', n1Backed({ ...N1_VALID, quantityStatus: '' }), 'a', undefined, item => item.quantityStatus === ''],
+  ['OPTIONTEXT_PRESENT', n1Backed({ ...N1_VALID, optionText: '80g / 2500매' }), 'a', undefined, item => item.optionText === '80g / 2500매'],
+  ['SHIPPING_UNKNOWN_CONFIRMED_FALSE', n1Ship({ totalPrice: 0, shipping: { status: 'unknown', sellerKey: 'A', evidence: '', confirmedByUser: false } }), 's', n1Ship(), item => item.shipping.status === 'unknown' && item.shipping.confirmedByUser === false && item.totalPrice === 0],
+  ['SHIPPING_FREE_CONFIRMED_TRUE', n1Ship({ totalPrice: 0, shipping: { status: 'free', sellerKey: 'A', evidence: '', confirmedByUser: true } }), 's', n1Ship(), item => item.shipping.status === 'free' && item.shipping.confirmedByUser === true],
+  ['P1_PLAIN_NO_META', { id: 'a', name: '원본', option: 'BOX', quantity: 3, totalPrice: 9000, source: '직접 추가', url: '' }, 'a', { id: 'a', name: '바뀐', option: 'SET', quantity: 1, totalPrice: 1000, source: '직접 추가', url: '' }, item => item.name === '원본' && item.quantity === 3 && item.totalPrice === 9000]
+]) {
+  test(`P2DE-B2-RESTORE-VALID-BACKUP-CONTROL [${label}] (B2-N1 대조): 기존 스키마가 허용하는 값의 백업은 계속 applied`, async () => {
+    const cur = current || n1Current();
+    const storage = n1Seed({ items: [cur], entries: [n1Entry(itemId, backed, cur)], revs: { [itemId]: 5 } });
+    const DS = await storeClient(storage);
+    const backupBytes = JSON.stringify(storage.data['draftBackup:C1:R1']);
+    const result = await DS.submit({ type: 'restore-backup', source: 'editor', backupKey: 'draftBackup:C1:R1', itemIds: [itemId], baseRevs: { [itemId]: 5 }, backupDigest: await backupDigestOf(storage, 'draftBackup:C1:R1') });
+    await settle(storage);
+    assert.equal(result.status, 'applied', `${label}: ${result.status}/${result.code}`);
+    const restored = storage.data.draft.items.find(item => item.id === itemId);
+    assert.ok(check(restored), `${label}: 복구 값 ${JSON.stringify(restored)}`);
+    assert.equal(storage.data.draft.seq, 7);
+    assert.equal(JSON.stringify(storage.data['draftBackup:C1:R1']), backupBytes);
+  });
+}
+
+// 규격(option) 복구 세 경우 구분(사용자 결정 2026-11-19 3항): 백업 원본의 option 없음 / null / 빈 문자열.
+//  §14-7-15 "원본에 없는 필드는 지운다" — 각 경우 복구 뒤 option 상태와 기존 정규화 해석(normalizeSpec: 없음·null → EA, '' → ''),
+//  Excel 규격 열, 그리고 name·quantity·totalPrice(백업 값)·origin·extracted·shipping(현재 값) 이 의도대로인지 확인한다.
+for (const [label, optionField, expectOption, expectSpec] of [
+  ['OPTION_ABSENT', {}, undefined, 'EA'],
+  ['OPTION_NULL', { option: null }, null, 'EA'],
+  ['OPTION_EMPTY_STRING', { option: '' }, '', '']
+]) {
+  test(`P2DE-B2-RESTORE-VALID-BACKUP-CONTROL [${label}] (B2-N1 대조·규격 복구): 복구 뒤 option ${expectOption === undefined ? '필드 없음' : JSON.stringify(expectOption)}, 규격 해석 ${JSON.stringify(expectSpec)}, 다른 사용자 필드·식별 메타 의도대로`, async () => {
+    const cur = n1Current();
+    const backed = n1Backed({ name: '복구 품명', quantity: 2, totalPrice: 2000, ...optionField });
+    const storage = n1Seed({ items: [cur], entries: [n1Entry('a', backed, cur)], revs: { a: 5 } });
+    const DS = await storeClient(storage);
+    const result = await DS.submit({ type: 'restore-backup', source: 'editor', backupKey: 'draftBackup:C1:R1', itemIds: ['a'], baseRevs: { a: 5 }, backupDigest: await backupDigestOf(storage, 'draftBackup:C1:R1') });
+    await settle(storage);
+    assert.equal(result.status, 'applied', `${label}: ${result.status}/${result.code}`);
+    const item = clone(itemIn(storage));
+    if (expectOption === undefined) assert.ok(!hasOwn(item, 'option'), `${label}: option 필드가 남음 ${JSON.stringify(item.option)}`);
+    else assert.equal(item.option, expectOption, `${label}: option`);
+    const U = await b2Utils();
+    assert.equal(U.normalizeItem(item).option, expectSpec, `${label}: 정규화 규격 해석`);
+    assert.equal(U.exportRows([item])[1][1], expectSpec, `${label}: Excel 규격 열`);
+    assert.equal(item.name, '복구 품명');
+    assert.equal(item.quantity, 2);
+    assert.equal(item.totalPrice, 2000);
+    assert.deepEqual(item.origin, clone(cur.origin), `${label}: origin 이 바뀜`);
+    assert.deepEqual(item.extracted, clone(cur.extracted), `${label}: extracted 가 바뀜`);
+    assert.equal(item.shipping, undefined, `${label}: shipping 이 생김`);
+    assert.equal(storage.data.draft.seq, 7);
+  });
+}
