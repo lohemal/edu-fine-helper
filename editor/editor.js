@@ -76,10 +76,47 @@ function showConflicts(list) {
   // 새 충돌이 생겼거나 처음 발견하면 확인 창을 연다.
   if (list.length > previous && !$('conflictDialog').open) $('conflictDialog').showModal();
 }
+// B①-R3(§14-7-7 R3-3): 구형(P1-R2) 기록 정리 패널 — 값 적용·자동 해결 없이, 명시 확인(체크 + 확인 문구)으로만 검토를 마친다.
+//  정합 기록만 종결되고, 정합이 아니면 확인 기록만 남고 Excel 차단이 유지된다(조정자가 다시 판정).
+const LEGACY_STATE_LABEL = { consistent: '정합', mismatch: '불일치(기록 번호가 서로 다름)', duplicate: '중복(후보 기록이 여러 개)', missing: '누락(기록 없음)', damaged: '손상(형식이 온전하지 않음)' };
+function renderLegacyPanel(record) {
+  const consistent = record.legacyState === 'consistent';
+  const created = record.createdAt || (record.markedAt ? `${record.markedAt}(검토 격리 시각)` : '알 수 없음');
+  const legacyItems = consistent ? (record.local?.items || []) : [];
+  const lines = legacyItems.slice(0, 5).map(item => `<li>구형 기록: ${escapeHtml(describeItem(item))}<br>현재 목록: ${escapeHtml(describeItem((draft?.items || []).find(current => current.id === item.id)))}</li>`);
+  $('conflictSummary').innerHTML = `<p>이전 버전 형식의 충돌 기록입니다. 구형 기록 생성 시각: ${escapeHtml(String(created))} · 후보 기록 ${record.candidateCount ?? 0}건 · 분류: ${escapeHtml(LEGACY_STATE_LABEL[record.legacyState] || '알 수 없음')}</p>`
+    + '<p><b>구형 기록의 값은 자동으로 적용되지 않습니다.</b> 현재 목록은 바뀌지 않습니다.</p>'
+    + (consistent
+      ? '<p>이 기록은 형식(구조)이 온전합니다. 다만 구조가 온전하다는 것은 기록 내용이 정확하다는 뜻이 아닙니다. 현재 목록의 데이터를 직접 확인한 뒤 유지 여부를 결정해 주세요.</p>'
+      : '<p class="conflict-message">복구 근거가 부족하여 Excel 차단을 유지합니다. 확인하더라도 확인 기록만 남고 차단은 풀리지 않습니다.</p>')
+    + (conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : '');
+  $('conflictBody').innerHTML = `<p>현재 목록 ${(draft?.items || []).length}개 품목${consistent ? ` · 구형 기록(편집기 버전) ${legacyItems.length}개 품목` : ''}</p>${lines.length ? `<ul>${lines.join('')}</ul>` : ''}
+    <label><input type="checkbox" id="legacyKeep"> 현재 목록의 데이터를 그대로 유지하며, 구형 기록의 값을 적용하지 않음을 확인했습니다.</label>
+    <label>확인 문구 「${escapeHtml(HelperUtils.LEGACY_ACK_PHRASE)}」를 입력해 주세요: <input type="text" id="legacyPhrase" autocomplete="off"></label>
+    <button type="button" id="legacyAck" class="primary">${consistent ? '값 적용 없이 검토 마치기' : '확인 기록 남기기(Excel 차단 유지)'}</button>`;
+}
+async function ackLegacy() {
+  const record = conflictList[0];
+  if (!record?.legacyReview) return;
+  const phrase = ($('legacyPhrase')?.value || '').trim();
+  if (!$('legacyKeep')?.checked || phrase !== HelperUtils.LEGACY_ACK_PHRASE) {
+    conflictMessage = `현재 데이터 유지 확인란을 선택하고 확인 문구(「${HelperUtils.LEGACY_ACK_PHRASE}」)를 정확히 입력해야 검토를 마칠 수 있습니다.`;
+    return renderConflictDialog();
+  }
+  const result = await sync.legacyAck(record.id, { digest: record.digest, gen: record.gen, confirm: { keepCurrent: true, phrase } });
+  conflictMessage = result.status === 'applied' || result.status === 'duplicate' ? ''
+    : result.code === 'legacy-unrecoverable' ? '확인 기록을 남겼습니다. 복구 근거가 부족하여 Excel 차단을 유지합니다.'
+    : result.code === 'legacy-digest-mismatch' || result.code === 'legacy-gen-mismatch' ? '표시한 뒤 구형 기록이 바뀌어 검토를 마치지 않았습니다. 다시 표시된 내용을 확인해 주세요.'
+    : `구형 기록 검토를 마치지 못했습니다(${result.error || result.reason || result.status}). Excel 차단은 유지됩니다.`;
+  renderConflictDialog();
+  if (!conflictMessage) showSyncNotice('구형 충돌 기록 검토를 값 적용 없이 마쳤습니다. 원본 기록과 확인 기록은 보관됩니다.');
+}
 function renderConflictDialog() {
   const record = conflictList[0];
   if (!record) return;
   $('conflictCount').textContent = `미해결 충돌 ${conflictList.length}건 (오래된 순서로 하나씩 확인합니다)`;
+  for (const id of ['conflictKeepCurrent', 'conflictUseIncoming', 'conflictApply']) $(id).hidden = Boolean(record.legacyReview);
+  if (record.legacyReview) return renderLegacyPanel(record);
   if (record.missing) {
     // P1-R6(R12): 열린 표식은 있는데 상세 기록이 없음 — 해결 여부·값을 알 수 없으므로 해결 처리하지 않는다.
     $('conflictSummary').innerHTML = `<p class="conflict-message">무결성 오류: 이 충돌은 미해결로 기록되어 있지만 상세 기록(${escapeHtml(record.key)})이 누락되었습니다. 어떤 값을 남길지 알 수 없어 해결 처리하지 않으며, 상세 기록이 복구될 때까지 Excel 생성을 막습니다. 백업(draftBackup:*)이나 다른 기기의 데이터로 복구가 필요합니다.</p>${conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : ''}`;
@@ -118,6 +155,7 @@ async function resolveCurrent(choices) {
     : result.status === 'rejected' && result.kind === 'not-open' ? '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다. 현재 목록은 바뀌지 않았습니다.'
     : result.status === 'rejected' ? `충돌 해결 요청이 적용되지 않고 보관되었습니다(${result.reason || '사유 미상'}).`
     : result.status === 'stale' ? '그사이 다른 창에서 이 품목이 다시 바뀌어 적용하지 않았습니다. 최신 값으로 다시 표시했으니 다시 선택해 주세요.'
+    : result.code === 'legacy-unsupported' ? '이전 버전 충돌 기록의 값은 적용하거나 자동으로 해결할 수 없습니다. 아래 정리 절차로 검토를 마쳐 주세요.'
     : result.status === 'invalid' ? '모든 품목의 값을 선택해 주세요.'
     : `충돌 해결 저장에 실패했습니다(${result.error || '반영을 확인하지 못함'}). 충돌 기록은 그대로 보존되어 있습니다. 다시 시도해 주세요.`;
   renderConflictDialog();
@@ -147,6 +185,7 @@ $('conflictApply').addEventListener('click', () => {
 $('conflictKeepCurrent').addEventListener('click', () => resolveCurrent(choicesFor('current')));
 $('conflictUseIncoming').addEventListener('click', () => resolveCurrent(choicesFor('incoming')));
 $('conflictLater').addEventListener('click', () => $('conflictDialog').close('later'));
+$('conflictBody').addEventListener('click', event => { if (event.target?.id === 'legacyAck') ackLegacy(); });
 // ---- 저장 대기열 상태 (P1-R4) ----------------------------------------------------------
 // background 가 저장소 오류로 멈췄거나(뒤 요청은 무결성을 위해 진행하지 않음), 적용하지 않고 보관한 요청이 있으면
 // 원인과 건수를 알리고 다시 시도할 수 있게 한다.

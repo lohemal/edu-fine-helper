@@ -32,31 +32,40 @@
   };
   // B①-R2(§14-7-5 C2·C4): 응답 유실 회수 — 이 페이지에서 보낸 요청의 내용 hash 와 보내기 전 상태를 기억해 두고,
   //  저장된 완료 기록이 "바로 그 내용"의 결과인지 확인한 뒤에만 돌려준다. 확인할 수 없으면 성공으로 보지 않는다.
-  const submitted = new Map(); // requestId → { h2, hLegacy, priorDone, priorRn }
+  const submitted = new Map(); // requestId → { h2, hLegacy, priorDone, priorH, priorRn }
+  const MAX_SUBMITTED = 200; // B①-R3(N7): 정확히 200건(추가 전에 비운다)
   const UNVERIFIED = '저장된 처리 결과가 이 요청의 내용과 같은지 확인할 수 없어 저장 성공으로 보지 않습니다.';
+  const unverifiedResult = requestId => ({ status: 'error', unverified: true, code: 'request-content-unverifiable', error: UNVERIFIED, requestId });
   const VARIANT_REASON = '이미 처리된 요청 번호로 다른 내용이 다시 제출되어 적용하지 않고 보관했습니다.';
   function rememberSubmitted(request, draftBefore) {
-    if (submitted.size > 200) submitted.delete(submitted.keys().next().value);
     const U = globalThis.HelperUtils;
     const done = draftBefore?.done?.[request.requestId];
-    submitted.set(request.requestId, {
+    const info = {
       h2: U.canonDigestSync('op:v1', U.opContent(request)),
       hLegacy: U.legacyOpHash(request),
       priorDone: Boolean(done),
+      priorH: done?.h || null,
       priorRn: done?.capped?.rn || 0
-    });
+    };
+    submitted.delete(request.requestId);
+    while (submitted.size >= MAX_SUBMITTED) submitted.delete(submitted.keys().next().value);
+    submitted.set(request.requestId, info);
+    return info;
   }
   // 저장된 draft 에서 requestId 의 결과를 회수한다. 반환: 종결 결과 / null(아직 이 요청의 종결 아님).
   function recoverResult(draft, requestId) {
     const done = draft?.done?.[requestId];
-    if (!done) return draft?.appliedOps?.includes(requestId) ? { status: 'error', unverified: true, error: UNVERIFIED, requestId } : null;
+    if (!done) return draft?.appliedOps?.includes(requestId) ? unverifiedResult(requestId) : null;
     const info = submitted.get(requestId);
-    if (!info || !done.h) {
-      // 내용 동일성을 검증할 수 없음: 저장 실패 종결(rejected·invalid 등)은 조정자가 같은 requestId 에 돌려줄 결과와 같으므로 그대로,
-      //  저장 성공(applied)은 성공으로 간주하지 않는다(§14-7-5 C4-5).
+    if (!done.h) {
+      // B①-R3(§14-7-7 R3-4, C4-5 단일 규칙): 내용 hash 없는 완료 기록 —
+      //  보낸 뒤 생긴 기록의 실패 종결만 그대로(그 requestId 로 대기 중인 내용은 이 요청뿐 — 다른 내용의 대기는 submit 이 거부).
+      //  보내기 전부터 있던 기록(구형)·이 페이지가 보내지 않은 요청·hash 없는 성공은 상태와 무관하게 검증 불가(옛 결과를 새 요청에 귀속하지 않음).
       const stored = appliedResult(draft, requestId);
-      return FAILED_TERMINAL.includes(stored.status) ? stored : { status: 'error', unverified: true, error: UNVERIFIED, requestId };
+      if (info && !info.priorDone && FAILED_TERMINAL.includes(stored.status)) return stored;
+      return unverifiedResult(requestId);
     }
+    if (!info) return unverifiedResult(requestId);
     const same = !done.hv || done.hv === 1 ? done.h === info.hLegacy : done.h === info.h2;
     if (same) {
       const result = appliedResult(draft, requestId);
@@ -111,7 +120,7 @@
     if (existing && contentKey(existing) !== contentKey(request)) {
       throw new Error('같은 요청 번호로 처리 대기 중인 다른 내용의 요청이 있어 덮어쓰지 않았습니다. 다시 시도해 주세요.');
     }
-    rememberSubmitted(request, before[KEY]);
+    const info = rememberSubmitted(request, before[KEY]);
     await chrome.storage.local.set({ [OP_PREFIX + request.requestId]: request });
     let response = null;
     try {
@@ -123,6 +132,9 @@
       response = null; // background 중단·연결 실패 → 저장소에서 반영 여부를 확인
     }
     const result = response?.ok ? response.result : null;
+    // B①-R3(R3-4): 보내기 전부터 hash 없는 완료 기록이 있던 requestId — 조정자는 같은 요청으로 보고 저장 결과를 돌려주지만
+    //  이 내용의 결과인지 검증할 수 없으므로 상태와 무관하게 검증 불가로 돌려준다.
+    if (result && info.priorDone && !info.priorH) return unverifiedResult(request.requestId);
     if (result && !['error', 'missing'].includes(result.status)) return { ...result, requestId: request.requestId };
     const applied = await waitApplied(request.requestId, confirmWait);
     if (applied) return applied;
@@ -135,10 +147,12 @@
   }
   // 반영 대기 중인 요청의 종결 결과를 알린다(창이 열려 있는 동안). B①-R2(§14-7-5 C5):
   //  변경 listener 를 먼저 등록하고 곧바로 저장소를 읽어 등록 전에 이미 저장된 결과도 잡는다. fired 로 정확히 1회만 통지한다.
+  //  B①-R3(N5): 해제 함수는 취소 표시를 남겨, 해제 뒤 끝난 초기 조회·변경 통지가 callback 을 부르지 않는다.
   function watchApplied(requestId, callback) {
     let fired = false;
+    let cancelled = false;
     const deliver = draft => {
-      if (fired || !draft) return;
+      if (fired || cancelled || !draft) return;
       const result = recoverResult(draft, requestId);
       if (!result) return;
       fired = true;
@@ -148,7 +162,7 @@
     const listener = (changes, area) => { if (area === 'local' && changes[KEY]) deliver(changes[KEY].newValue); };
     chrome.storage.onChanged?.addListener(listener);
     readRaw().then(deliver, () => {});
-    return () => chrome.storage.onChanged?.removeListener?.(listener);
+    return () => { cancelled = true; chrome.storage.onChanged?.removeListener?.(listener); };
   }
   // 저장소의 모든 미해결 충돌 기록(오래된 순). 메모리 상태가 아니라 항상 저장소에서 읽는다.
   //  P1-R5: 미해결 여부는 draft.openConflicts(충돌 생성·해결과 같은 쓰기로 관리)로만 판단한다.
@@ -182,10 +196,12 @@
     //  기록 내용(base/local/remote)은 그대로 보여 준다(자동 해결·덮어쓰기 없음). 미해결로 세므로 Excel 차단(Q1)이 유지된다.
     const legacyOpen = draft.openLegacyReviews && typeof draft.openLegacyReviews === 'object' ? draft.openLegacyReviews : {};
     for (const [id, mark] of Object.entries(legacyOpen)) {
-      // B①-R2(§14-7-5 C1): 조정자와 같은 유효성 판정 — 봉투만·record 손상은 상세 누락(missing)으로 보여 Q1 차단을 유지한다.
-      const review = globalThis.HelperUtils.legacyReviewOf(all, id);
-      if (review.state === 'valid') list.push({ ...review.entry.record, key: review.key, id, legacyReview: true });
-      else list.push({ key: REVIEW_PREFIX + id, id, legacyReview: true, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
+      // B①-R3(§14-7-7 R3-2): 조정자와 같은 분류(고르지 않음). 표식이 열려 있으면 분류와 무관하게 목록에 남겨 Q1 차단을 유지한다.
+      //  정합이 아니면 missing(복구 필요). digest·gen 은 정리 요청(legacy-ack)이 표시한 대상을 가리키는 근거다.
+      const cls = globalThis.HelperUtils.legacyCandidatesOf(all, id, mark);
+      const info = { id, legacyReview: true, legacyState: cls.state, candidateCount: cls.count, candidateKeys: cls.keys, digest: cls.digest, gen: cls.gen, markedAt: mark?.at || null };
+      if (cls.state === 'consistent') list.push({ ...cls.candidates[0].value.record, key: cls.keys[0], ...info });
+      else list.push({ key: cls.keys[0] || REVIEW_PREFIX + id, ...info, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
     }
     // 해결할 수 있는 정상 충돌을 먼저, 상세 기록이 없는 충돌은 뒤에(오래된 순)
     return list.sort((a, b) => (Number(Boolean(a.missing)) - Number(Boolean(b.missing)))
@@ -415,8 +431,22 @@
         return result;
       });
     }
+    // B①-R3(R3-3): 구형 기록 적용 없는 검토 종결 요청. 표시한 후보 묶음 digest·표식 gen·사용자 확인을 싣는다(조정자가 다시 판정).
+    async function legacyAck(reviewId, { digest, gen, confirm }) {
+      return enqueue(async () => {
+        let result;
+        try {
+          result = await submit({ type: 'legacy-ack', source: 'editor', reviewId, digest, gen, confirm });
+        } catch (error) {
+          return { status: 'error', error: String(error?.message || error) };
+        }
+        if (result.draft && ['applied', 'duplicate'].includes(result.status)) { adopt(result.draft); emit(); }
+        await refreshConflicts();
+        return result;
+      });
+    }
     return {
-      initialize, markDirty, flush, resolve, refreshConflicts, state,
+      initialize, markDirty, flush, resolve, legacyAck, refreshConflicts, state,
       conflicts: () => conflicts,
       hasUnsaved: () => Boolean(inflight) || Boolean(timer) || Boolean(lastError) || dirty()
     };

@@ -400,30 +400,44 @@
     for (let index = 0; index < text.length; index++) hash = ((hash * 33) ^ text.charCodeAt(index)) >>> 0;
     return hash.toString(36);
   };
-  // B①-R2(§14-7-5 C1): 검토 격리된 구형(P1-R2) 충돌 기록의 유효성 — 조정자·store 공용 단일 판정.
-  //  all: 저장소 전체 객체. 유효한 봉투가 있으면 { state:'valid', key, entry }, 없으면(키 누락·record 없음·일부 손상) { state:'missing' }.
+  // B①-R3(§14-7-7 R3-2): 검토 격리된 구형(P1-R2) 충돌 기록의 분류 — 조정자·store 공용. 후보를 고르지 않고 분류만 한다
+  //  (결과는 표시·판정에만 쓰고 값 적용에 쓰지 않는다). all: 저장소 전체 객체, marker: draft.openLegacyReviews[conflictId].
+  //  반환 { state: consistent|mismatch|duplicate|missing|damaged, count, keys, candidates:[{key,value}], digest, gen }
   const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const validItemsBox = box => isPlainObject(box) && Array.isArray(box.items) && box.items.every(item => isPlainObject(item) && typeof item.id === 'string' && item.id);
-  function legacyReviewOf(all, conflictId) {
-    const keys = Object.keys(all || {}).filter(key => key.startsWith('draftConflictReview:')).sort();
-    for (const key of keys) {
-      const entry = all[key];
-      if (!isPlainObject(entry) || entry.conflictId !== conflictId || entry.kind !== 'legacy-p1r2') continue;
-      const record = entry.record;
-      if (!isPlainObject(record) || !validItemsBox(record.local)) continue;
-      if (record.base !== undefined && !validItemsBox(record.base)) continue;
-      if (record.remote !== undefined && !validItemsBox(record.remote)) continue;
-      return { state: 'valid', key, entry };
+  const LEGACY_REVIEW_PREFIX = 'draftConflictReview:';
+  const LEGACY_ACK_PHRASE = '현재 데이터 유지';
+  const digestOrNull = (prefix, value) => { try { return canonDigestSync(prefix, value); } catch (error) { if (error?.canonCode) return null; throw error; } };
+  function legacyCandidatesOf(all, conflictId, marker) {
+    const own = LEGACY_REVIEW_PREFIX + conflictId;
+    const candidates = Object.keys(all || {}).filter(key => key.startsWith(LEGACY_REVIEW_PREFIX)).sort()
+      .filter(key => {
+        const value = all[key];
+        const related = key === own || key.startsWith(own + ':') || (isPlainObject(value) && (value.conflictId === conflictId || (isPlainObject(value.record) && value.record.id === conflictId)));
+        return related && (!isPlainObject(value) || value.kind === 'legacy-p1r2'); // 일반 검토 기록(kind 없음, Excel 비차단)은 제외
+      })
+      .map(key => ({ key, value: all[key] }));
+    const digest = digestOrNull('legacy-cand:v1', candidates.map(({ key, value }) => [key, value ?? null]));
+    const gen = marker === undefined ? null : digestOrNull('legacy-mark:v1', marker ?? null);
+    let state;
+    if (!candidates.length) state = 'missing';
+    else if (candidates.length > 1) state = 'duplicate';
+    else {
+      const entry = candidates[0].value;
+      const record = isPlainObject(entry) ? entry.record : null;
+      if (!isPlainObject(record) || !validItemsBox(record.local) || (record.base !== undefined && !validItemsBox(record.base)) || (record.remote !== undefined && !validItemsBox(record.remote)) || !digest) state = 'damaged';
+      else if (entry.conflictId !== conflictId || record.id !== conflictId) state = 'mismatch';
+      else state = 'consistent';
     }
-    return { state: 'missing' };
+    return { state, count: candidates.length, keys: candidates.map(candidate => candidate.key), candidates, digest, gen };
   }
   // 같은 requestId 변형의 격리 원문 보관 상한(저장소 전체 draftOpRejected:* 키 수, §14-3-3). 조정자는 이 수에 이르면 새 변형을
   // 원문 없이 요약만 기록하고, store 대기열 상태는 같은 기준으로 사용자에게 알린다(기존 기록은 지우지 않음).
   const QUARANTINE_BUDGET = 200;
   // 요청 hash(hv:2)·store 대기 요청 비교에 쓰는 요청 내용 필드(§14-3-10-2, L11). requestId·createdAt 은 제외.
-  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt'];
+  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm'];
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyReviewOf };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, LEGACY_ACK_PHRASE };
 })();

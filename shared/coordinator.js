@@ -12,6 +12,7 @@
   const BACKUP_PREFIX = 'draftBackup:';
   const REJECTED_PREFIX = 'draftOpRejected:';
   const REVIEW_PREFIX = 'draftConflictReview:';
+  const AUDIT_PREFIX = 'draftLegacyAudit:'; // B①-R3: 구형 기록 검토 종결·확인 감사 기록
   const MAX_APPLIED = 300;
   const MAX_RESULTS = 100;
   const RETRY_DELAYS = [100, 300, 1000, 3000];
@@ -237,42 +238,20 @@
     return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: now(), requestId: op.requestId } };
   }
   // P2-2 B①(정책 ②, §14-3-2): P1-R2 형식(base/local/remote 전체 버전) 충돌 기록은 자동 적용하지 않는다.
-  //  검토 격리(draftConflictReview:* + draft.openLegacyReviews)된 기록에 대한 해결 요청:
-  //   - all:'current'(현재 목록 유지) → 검토 완료(기록은 보존, 열린 표식만 닫음)
-  //   - 그 밖(편집기 버전 적용 등) → invalid(legacy-review-required), 데이터 무변경
+  //  B①-R3(§14-7-7 R3-1, 정책 ④ 폐기): 검토 격리된 기록에는 어떤 해결(current·incoming·품목별)·legacy-apply 도 적용하지 않는다 —
+  //  자동 후보 선택·필드 적용·자동 해결 금지. 종결 invalid(legacy-unsupported), 표식·기록·품목 무변경. 검토 종결은 legacy-ack 로만.
   const LEGACY_REVIEW_MESSAGE = '이전 버전에서 만들어진 충돌 기록이라 자동으로 적용하지 않고 검토 대상으로 보관했습니다.';
-  function applyLegacyReviewResolve(op) {
-    if (op.choices?.all === 'current') return { closeLegacy: true };
-    return { invalid: LEGACY_REVIEW_MESSAGE, code: 'legacy-review-required' };
-  }
-  // 결정 ④(§14-3-2): legacy 검토 품목별 명시 적용 — 사용자 편집 필드만 legacy 값으로 바꾸고 식별 메타데이터는 현재 값 유지.
-  const LEGACY_USER_FIELDS = ['name', 'option', 'optionText', 'quantity', 'totalPrice'];
-  function applyLegacyApply(draft, op, review, seq) {
-    if (!review || !draft.openLegacyReviews?.[op.reviewId]) return { invalid: '검토할 이전 버전 충돌 기록을 찾을 수 없습니다.', code: 'legacy-review-missing' };
-    const plan = [];
-    for (const [itemId, fields] of Object.entries(op.apply && typeof op.apply === 'object' ? op.apply : {})) {
-      if (!Array.isArray(fields) || !fields.length || fields.some(field => !LEGACY_USER_FIELDS.includes(field))) {
-        return { invalid: '이전 버전 기록에서는 사용자 입력 필드(품명·규격·수량·총금액)만 적용할 수 있습니다.', code: 'legacy-field-not-allowed' };
-      }
-      const index = draft.items.findIndex(item => item.id === itemId);
-      if (index < 0) return { invalid: '현재 목록에 없는 품목에는 이전 버전 값을 적용하지 않습니다.', code: 'restore-base-missing' };
-      const legacyItem = (review.record?.local?.items || []).find(item => item?.id === itemId);
-      if (!legacyItem) return { invalid: '이전 버전 기록에 해당 품목이 없습니다.', code: 'legacy-item-missing' };
-      plan.push({ index, itemId, fields, legacyItem });
+  const LEGACY_UNSUPPORTED = { invalid: '이전 버전 충돌 기록의 값은 적용하거나 자동으로 해결할 수 없습니다. 편집기의 정리 절차로 검토를 마쳐 주세요.', code: 'legacy-unsupported' };
+  // R3-3: 적용 없는 검토 종결(legacy-ack) 판정. cls = HelperUtils.legacyCandidatesOf 결과(조정자가 저장소에서 다시 계산).
+  //  확인·세대·digest 가 맞지 않으면 감사 기록 없이 거부. 맞으면 정합 → 종결(값 적용 없음), 비정합 → 감사만(차단 유지).
+  function legacyAckOutcome(op, cls) {
+    const confirm = op.confirm;
+    if (!confirm || confirm.keepCurrent !== true || confirm.phrase !== U().LEGACY_ACK_PHRASE) {
+      return { invalid: '현재 데이터를 유지함을 확인(체크)하고 확인 문구를 정확히 입력해야 검토를 마칠 수 있습니다.', code: 'legacy-confirm-required' };
     }
-    if (!plan.length) return { invalid: '적용할 품목을 선택해 주세요.', code: 'choice-missing' };
-    const before = plan.map(({ index }) => clone(draft.items[index]));
-    for (const { index, itemId, fields, legacyItem } of plan) {
-      const next = clone(draft.items[index]);
-      for (const field of fields) {
-        if (legacyItem[field] === undefined) delete next[field];
-        else next[field] = clone(legacyItem[field]);
-      }
-      draft.items[index] = next;
-      touch(draft, itemId, seq);
-    }
-    // 적용 전 현재 값은 백업에 남긴다(덮어쓴 사용자 값 복원 근거).
-    return { backupKey: `${BACKUP_PREFIX}${op.reviewId}:${op.requestId}`, backup: { legacyApply: true, reviewId: op.reviewId, apply: clone(op.apply), before, appliedAt: now(), requestId: op.requestId } };
+    if (!cls.gen || op.gen !== cls.gen) return { invalid: '표시한 뒤 구형 기록 검토 표식이 바뀌어 종결하지 않았습니다. 다시 확인해 주세요.', code: 'legacy-gen-mismatch' };
+    if (!cls.digest || op.digest !== cls.digest) return { invalid: '표시한 뒤 구형 기록이 바뀌어 종결하지 않았습니다. 다시 확인해 주세요.', code: 'legacy-digest-mismatch' };
+    return { audit: true, close: cls.state === 'consistent' };
   }
 
   // ---- P1-R4 영속 멱등성 -------------------------------------------------------------------
@@ -486,10 +465,16 @@
       draft.openLegacyReviews[conflictId] = { t: draft.openConflicts?.[conflictId]?.t ?? requestTime({ requestId: conflictId }), at: now() };
       if (draft.openConflicts) delete draft.openConflicts[conflictId];
     }
-    // B①-R2(§14-7-5 C1): 유효성은 store 와 같은 단일 판정(HelperUtils.legacyReviewOf) — 봉투만·record 손상도 없는 것으로 본다.
-    async function findLegacyReview(conflictId) {
-      const found = U().legacyReviewOf((await S.get(null)) || {}, conflictId);
-      return found.state === 'valid' ? found.entry : null;
+    // B①-R3(§14-7-7 R3-2): 구형 기록 분류(store 와 같은 함수). 고르지 않고 분류만 — 값 적용에 쓰지 않는다.
+    async function classifyLegacy(draft, conflictId) {
+      return U().legacyCandidatesOf((await S.get(null)) || {}, conflictId, draft.openLegacyReviews?.[conflictId]);
+    }
+    // 감사 기록 선기록(결정적 키, 이미 있으면 다시 쓰지 않음 — 재시도 멱등). 차단 해제 근거가 아니다(해제는 draft 쓰기로만).
+    async function writeLegacyAudit(op, cls, effect) {
+      const key = `${AUDIT_PREFIX}${op.reviewId}:${op.requestId}`;
+      if ((await S.get(key))[key]) return key;
+      await S.set({ [key]: { conflictId: op.reviewId, requestId: op.requestId, state: cls.state, count: cls.count, keys: cls.keys, digest: cls.digest, gen: cls.gen, confirm: clone(op.confirm), confirmedAt: op.createdAt || null, recordedAt: now(), effect } });
+      return key;
     }
     function prune(draft, protectedOps, presentConflicts) {
       const ids = Object.keys(draft.done);
@@ -544,7 +529,7 @@
         await safeRemove(opKey);
         return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
       }
-      if (!['import', 'patch', 'resolve', 'legacy-apply'].includes(op.type)) {
+      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack'].includes(op.type)) {
         const reason = `알 수 없는 요청 종류: ${op.type}`;
         await quarantine(op, 'invalid', reason);
         await safeRemove(opKey);
@@ -564,19 +549,32 @@
       if (op.type === 'import') outcome = applyImport(draft, op, seq);
       else if (op.type === 'patch') outcome = applyPatch(draft, op, seq);
       else if (op.type === 'legacy-apply') {
-        outcome = applyLegacyApply(draft, op, await findLegacyReview(op.reviewId), seq);
+        // B①-R3(R3-1): 정책 ④ 폐기 — 분류와 무관하게 확정 거부, 데이터 무변경
+        return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, requestId: id });
+      } else if (op.type === 'legacy-ack') {
+        if (!draft.openLegacyReviews?.[op.reviewId]) return terminal({ status: 'invalid', error: '열린 구형 기록 검토가 없습니다.', code: 'legacy-not-open', requestId: id });
+        const cls = await classifyLegacy(draft, op.reviewId);
+        outcome = legacyAckOutcome(op, cls);
         if (outcome.invalid) return terminal({ status: 'invalid', error: outcome.invalid, code: outcome.code, requestId: id });
+        // 감사 기록을 먼저 쓴다. 이후 draft 쓰기 전에 실패·중단되면 표식이 남아 차단 유지, 요청 키로 재시도(같은 감사 키).
+        const auditKey = await writeLegacyAudit(op, cls, outcome.close ? 'close-without-apply' : 'none-blocked');
+        if (!outcome.close) {
+          return terminal({ status: 'invalid', error: '복구 근거가 부족하여 Excel 차단을 유지합니다(확인 기록만 남겼습니다).', code: 'legacy-unrecoverable', recoveryNeeded: true, legacyState: cls.state, auditKey, requestId: id });
+        }
+        outcome = { legacyAck: true, auditKey };
       } else {
         record = (await S.get(CONFLICT_PREFIX + op.conflictId))[CONFLICT_PREFIX + op.conflictId];
         ensureOpen(draft, context);
         if (draft.openLegacyReviews?.[op.conflictId]) {
           // 검토 격리된 P1-R2 기록(정책 ②). B①-R(B1-N1): 상세 기록(draftConflictReview)이 없으면 어떤 선택(current 포함)도
           //  적용하지 않는다 — 일반 충돌의 상세 누락(R12)과 같이 missing-conflict·recoveryNeeded, 열린 표식·Q1 차단 유지, 데이터 무변경.
-          if (!(await findLegacyReview(op.conflictId))) {
+          //  B①-R3(R3-1·R3-2): 정합이 아니면(누락·손상·불일치·중복) 기존과 같이 missing-conflict, 정합이어도 legacy-unsupported — 어느 쪽도 적용·해결 없음.
+          const cls = await classifyLegacy(draft, op.conflictId);
+          if (cls.state !== 'consistent') {
             // B①-R2(N5): 응답이 유실돼도 회수할 수 있게 종결 결과로 영속(invalid + missing-conflict). 표식·데이터는 그대로.
-            return terminal({ status: 'missing-conflict', recoveryNeeded: true, legacyReview: true, code: 'missing-conflict', requestId: id }, 'invalid');
+            return terminal({ status: 'missing-conflict', recoveryNeeded: true, legacyReview: true, legacyState: cls.state, code: 'missing-conflict', requestId: id }, 'invalid');
           }
-          outcome = applyLegacyReviewResolve(op);
+          outcome = LEGACY_UNSUPPORTED;
         } else {
           if (!draft.openConflicts[op.conflictId]) {
             // P1-R5: 열린 충돌이 아니면 해결을 적용하지 않는다(과거 선택값 재적용 금지).
@@ -599,7 +597,7 @@
             // 처리 시작 때 격리되지 않은 열린 P1-R2 기록 → 지금 격리하고 검토 규칙 적용(같은 draft 쓰기로 표식 이동)
             await isolateLegacy(draft, op.conflictId, record);
             isolatedLegacy = op.conflictId;
-            outcome = applyLegacyReviewResolve(op);
+            outcome = LEGACY_UNSUPPORTED;
           } else {
             record = await ensureGen(op.conflictId, record);
             outcome = applyResolve(draft, op, record, seq);
@@ -645,6 +643,13 @@
         draft.resolved[op.conflictId] = { r: id, at: now() };
         delete draft.openConflicts[op.conflictId];
         if (draft.openLegacyReviews) delete draft.openLegacyReviews[op.conflictId];
+      }
+      if (op.type === 'legacy-ack') {
+        // B①-R3(R3-3): 차단 해제는 이 draft 쓰기로만(감사 기록은 앞에서 선기록). 원본 검토 기록은 보존.
+        draft.resolved[op.reviewId] = { r: id, at: now(), legacyAck: true };
+        delete draft.openLegacyReviews[op.reviewId];
+        result.legacyAck = true;
+        result.auditKey = outcome.auditKey;
       }
       recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId } : {}, h);
       prune(draft, protectedOpsOf(context), context.conflictIds);
@@ -795,5 +800,5 @@
     return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
+  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, AUDIT_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
 })(typeof self !== 'undefined' ? self : globalThis);

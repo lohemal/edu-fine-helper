@@ -706,8 +706,9 @@ test('P2DE-DEC3-REMOVAL-UNCONFIRMED-EXCEL: 완전 판독에서 장바구니 결�
   editor.close();
 });
 
-// ---- 결정 ④: legacy 검토의 명시 적용은 사용자 필드만 -------------------------------------------------------------------
-test('P2DE-DEC4-LEGACY-USER-FIELDS-ONLY: legacy 검토 품목 적용은 사용자 편집 필드만 바꾸고 최신 식별 메타데이터는 그대로, 메타데이터 필드 적용 요청은 거부', async () => {
+// ---- 결정 ④: legacy 검토의 명시 적용은 사용자 필드만 → B①-R3(§14-7-7 R3-1, 사용자 승인 2026-11-18): 정책 ④ 폐기 ----------------
+//  legacy-apply 는 사용자 필드도 적용하지 않는다(확정 거부 legacy-unsupported). 최신 식별 메타데이터·사용자 값·기록 보존 단언은 그대로.
+test('P2DE-DEC4-LEGACY-USER-FIELDS-ONLY: legacy 검토 품목 적용(정책 ④ 폐기)은 사용자 편집 필드도 바꾸지 않고(legacy-unsupported) 최신 식별 메타데이터는 그대로, 메타데이터 필드 적용 요청도 거부', async () => {
   const legacy = { id: 'L1', createdAt: '2026-11-01T00:00:00.000Z', source: 'editor', base: { items: [plain()] }, local: { items: [plain({ option: 'SET' })] }, remote: { items: [plain()] } };
   const current = withM({ option: 'BOX', origin: meta('attr:data-seller=A') });
   const storage = createStorage({
@@ -717,8 +718,9 @@ test('P2DE-DEC4-LEGACY-USER-FIELDS-ONLY: legacy 검토 품목 적용은 사용�
   const DS = await storeClient(storage);
   const applied = await DS.submit({ type: 'legacy-apply', source: 'editor', reviewId: 'L1', apply: { a: ['option'] } });
   await settle(storage);
-  assert.equal(applied.status, 'applied', `legacy 명시 적용 요청이 ${applied.status}`);
-  assert.equal(itemIn(storage).option, 'SET');
+  assert.equal(applied.status, 'invalid', `폐기된 legacy 명시 적용 요청이 ${applied.status}`);
+  assert.equal(applied.code, 'legacy-unsupported');
+  assert.equal(itemIn(storage).option, 'BOX', '폐기된 legacy 적용으로 사용자 값이 바뀜');
   assert.deepEqual(itemIn(storage).origin, current.origin, '최신 식별 메타데이터가 바뀜');
   assert.deepEqual(itemIn(storage).extracted, current.extracted);
   const metaApply = await DS.submit({ type: 'legacy-apply', source: 'editor', reviewId: 'L1', apply: { a: ['origin'] } });
@@ -1364,21 +1366,25 @@ test('P2DE-B1-LEGACY-INCOMING-REFUSED-EDITOR: 편집기에서 구형 기록의 "
   editor.click(editor.$('conflictUseIncoming'));
   await waitFor(() => Object.values(storage.data.draft.done || {}).some(entry => entry.s === 'invalid'), 3000);
   const done = Object.values(storage.data.draft.done).find(entry => entry.s === 'invalid');
-  assert.equal(done?.e, 'legacy-review-required', '사유 코드');
-  assert.match(editor.$('conflictSummary').textContent, /모든 품목의 값을 선택해 주세요./, '기존 고정 안내 문구가 바뀜');
+  // B①-R3(§14-7-7 R3-1): 사유 코드 legacy-review-required → legacy-unsupported, 안내는 구형 기록 전용 문구(정리 절차 안내)
+  assert.equal(done?.e, 'legacy-unsupported', '사유 코드');
+  assert.match(editor.$('conflictSummary').textContent, /값은 적용하거나 자동으로 해결할 수 없습니다/, '구형 기록 거부 안내 없음');
   assert.deepEqual(clone(itemIn(storage)), clone(current), '현재 품목·식별 메타데이터가 바뀜');
   assert.ok(storage.data['draftConflictReview:L1'], '구형 기록이 보존되지 않음');
   assert.ok(storage.data.draft.openLegacyReviews?.L1, '검토가 자동으로 닫힘');
   editor.close();
 });
-test('P2DE-B1-LEGACY-KEEP-CURRENT-CLOSES: 구형 기록의 "현재 유지"는 검토 완료 — 기록은 보존하고 열린 표식만 닫으며 품목은 그대로', async () => {
+// B①-R3(§14-7-7 R3-1): "현재 유지"(all:'current')로 구형 검토가 닫히던 동작 폐기 — 확정 거부(legacy-unsupported), 표식·Q1 차단 유지.
+//  검토 종결은 정리 패널의 명시 확인(legacy-ack, P2DE-B1R3-ACK-*)으로만. 기록·품목 보존 단언은 그대로.
+test('P2DE-B1-LEGACY-KEEP-CURRENT-CLOSES: 구형 기록의 "현재 유지"는 검토를 닫지 않는다(B①-R3 폐기) — 거부(legacy-unsupported), 기록·열린 표식·품목 그대로', async () => {
   const { storage, current } = await legacyStorage();
   const editor = await openEditor(storage);
   await waitFor(() => editor.$('conflictDialog').open, 2000);
   editor.click(editor.$('conflictKeepCurrent'));
-  assert.ok(await waitFor(() => !storage.data.draft.openLegacyReviews?.L1, 3000), '검토 완료 처리 안 됨');
+  assert.ok(await waitFor(() => Object.values(storage.data.draft.done || {}).some(entry => entry.e === 'legacy-unsupported'), 3000), '현재 유지 요청이 확정 거부되지 않음');
+  assert.ok(storage.data.draft.openLegacyReviews?.L1, '"현재 유지"로 검토가 닫힘(정책 폐기)');
   assert.deepEqual(clone(itemIn(storage)), clone(current));
-  assert.ok(storage.data['draftConflictReview:L1'], '검토 완료 뒤 기록이 지워짐');
+  assert.ok(storage.data['draftConflictReview:L1'], '기록이 지워짐');
   editor.close();
 });
 test('P2DE-B1-GEN-MISMATCH-PRESERVES: 오래된 seenGen 의 해결은 보정 없이 거부(stale) — 충돌 기록·품목 무변경, 백업 없음, 충돌 열림', async () => {
@@ -1517,7 +1523,8 @@ test('P2DE-B1R-N2-WATCH-TERMINAL-ONCE: watchApplied 는 저장소에만 남은 �
   await storage.set({ draft: { ...clone(storage.data.draft), updatedAt: 'later' } });
   await sleep(50);
   assert.equal(storage.data.draft.done?.[requestId]?.s, 'rejected', '전제: 조정자가 rejected 를 영속(객체 키 검사)');
-  assert.deepEqual(calls, ['rejected'], `watchApplied 전달: ${JSON.stringify(calls)}`);
+  // B①-R3(§14-7-7 R3-4, 사용자 결정 B1R2-N3·N4): 이 페이지가 보내지 않은 hash 없는 종결은 상태와 무관하게 검증 불가(unverified)로 1회 전달
+  assert.deepEqual(calls, ['error'], `watchApplied 전달: ${JSON.stringify(calls)}`);
 });
 test('P2DE-B1R-N2-EDITOR-INFLIGHT-TERMINAL: 편집기 저장 응답이 유실되고 나중에 종결(rejected) 결과만 저장되면 진행 중 상태가 정리되고(대기 표시 해제·오류 표시), 같은 편집을 새 요청으로 다시 보내지 않는다', async () => {
   const storage = createStorage(seedDraft([plain()]));
