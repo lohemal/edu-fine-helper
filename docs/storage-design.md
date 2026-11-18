@@ -1825,6 +1825,127 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 
 **승인된 기존 테스트 변경(E1·E2)과 원칙** — E1: P1 `resolved-retention.test.js` 의 백업 조회 헬퍼 3곳(`withHistory`·`rediscover`·`assertSettled`)을 새 키 규칙으로, 조회 실패 시 테스트가 실패하도록 존재 확인을 추가(이름·기대 결과·보존 단언 유지). E2: `P2DE-N5-RESTORE-BACKUP-META-CONFLICT`·`-RETRY` 요청 fixture 에 `baseRevs`·`backupDigest` 추가(단언·기대 유지). 그 밖 기존 테스트의 단언·기대·fixture 는 바꾸지 않는다. 기존 B② 11종을 강화하는 단언은 새 테스트로 추가한다.
 
+#### 14-7-16. B② 구현 기록 (2026-11-19, 14-7-15 계약)
+
+> **미완성 중간 단계 — P2-2e2 완료·독립 검증 전 Release·배포 금지.** 정상 S1 포인터(상세가 온전한 열린 S1)가 있어도 Excel 이 허용될 수 있다(차단은 P2-2e2 소유). 현재 제품에는 S1 을 만드는 경로가 없다(P2-2d3 가 `planIdentityGeneration` 을 연결).
+
+**구현 위치**
+- `shared/utils.js` — `OP_CONTENT_FIELDS` 끝에 `backupKey`·`itemIds`·`baseRevs`·`backupDigest` 추가. `isRegularBackup(value, c, r)`(정상 백업 판별), `parseIdentityKey`·`isRegularIdentityDetail(value, key)`(S1 키 문법: 접두 뒤 첫 `:` 앞 reviewId, 나머지 gen), `IDENTITY_PREFIX`.
+- `shared/coordinator.js`
+  - `applyResolve` 백업 `resolvedAt = op.createdAt ?? null`.
+  - 선기록: 백업 키 `draftBackup:<conflictId>:<resolveRequestId>` 하나. 없으면 `{ 백업, draftOp:<r>{…원문, phase1:{hv:2,h}} }` 를 한 set 으로. 있으면(own-property) 정상 백업 + `pendingPhase1Ok` + canonical 일치일 때만 쓰지 않고 재사용, 아니면 `rejected`(`backup-key-occupied`) — 원문 `quarantineOnce`, 메모리 draft 폐기(효과 없음), 충돌은 열린 채. 완료 기록 `done[r].b = 백업 키`.
+  - `pendingPhase1Ok(op, h)` 를 충돌 기록 재처리 확인(`phase1Matches`)과 공용으로 분리(동작 동일).
+  - `applyRestoreBackup` — 14-7-15 restore-backup 규칙 그대로(요청 검증 → 키 문법 → 구형 차단 → 백업 존재·정상·digest → 품목별 존재·해결 전 값·rev·식별 메타 → 전부 통과 시에만 사용자 필드 복구·rev 갱신). 거부는 종결 기록(재전송 시 같은 결과), 성공은 기존 2단계 draft set 하나. 백업 키는 읽기만 한다.
+  - `planIdentityGeneration({ all, draft, op, h, reviewId, body })`(정적·순수) — `gen = canonDigestSync('s1:v1', { …body, id, creator, createdSeq })`, 결과 `{ ok, reuse, key, gen, detail, pointer, writes }` 또는 `{ ok:false, code: identity-review-id-invalid | identity-plan-invalid | identity-pointer-corrupt | identity-detail-occupied }`.
+  - `cleanupOrphanIdentity` — `processPending` 에서 D-2 검사 통과 뒤, 충돌 키 분류·요청 적용 전에 그 회차 시작 스냅샷 기준으로 실행. 14-7-15 규칙 1~5 + 구현 보수 규칙: **읽을 수 없는 `draftOpRejected:*`(op.requestId 가 문자열 아님)가 하나라도 있으면 그 회차 정리를 하지 않는다**(creator 원문 여부 확정 불가 → 보존 원칙).
+  - D-2 검사 목록에 `openIdentityReviews` 추가.
+- `shared/store.js` `listConflicts` — 손상 컨테이너 목록에 `openIdentityReviews` 추가, 포인터 항목 손상·가리키는 상세 없음·상세 비정상이면 `{ id:'identity:<rid>', identityReview, recoveryNeeded, missing }` 항목(Excel 차단). 정상 S1 포인터는 세지 않는다(위 중간 단계 한계).
+- 편집기·팝업 무변경(recoveryNeeded·missing 항목은 기존 표시·차단 경로로 처리됨 — `S1-POINTER-MISSING-DETAIL` 에서 Excel 차단 확인).
+
+**계약 대조 중 정정한 구현(커밋 전)** — 처음 구현이 14-7-15 문구와 어긋난 5곳을 계약에 맞췄다: S1 키 문법(gen 의 `:` 허용), gen 산식(`s1:v1`·gen 제외 상세), `identity-pointer-corrupt`, 정상 백업의 `items` 비어 있지 않음, 포인터 항목 손상 시 그 reviewId 만 보존(처음엔 전체 중단). 계약 문구는 바꾸지 않았다.
+
+**resolvedAt 사용 조사(Q2)** — 쓰기: `coordinator.js applyResolve` 1곳. 읽기: 제품 코드(coordinator·store·utils·editor·popup·background·content) 0곳. 테스트 fixture 만 값을 가진다. 해결 증거 정리(`MAX_RESOLVED`)는 별개 필드 `draft.resolved[id].at`. 기존 백업 값은 바꾸지 않는다. 영향: 없음(새 백업의 값 의미만 "요청 생성 시각"으로 바뀜).
+
+**hash 불변 근거(Q3)** — `P2DE-B2-HASH-UNCHANGED-EXISTING-OPS`: B② 이전 코드(fe727d1)로 계산한 import·patch·resolve·legacy-ack 요청의 hv:2 고정 값 4개가 B② 뒤에도 같음 + 이전 필드 20개가 모두 그대로 포함. 새 필드는 목록 끝에 추가되고 `opContent` 는 값이 있는 필드만 넣으므로 이 필드가 없는 요청의 canonical 입력은 바이트 단위로 같다. (Codex 독립 검증 대상.)
+
+**E1·E2(사용자 승인 기존 테스트 변경)**
+- E1 `resolved-retention.test.js`: `withHistory` 반환 백업을 `draftBackup:${B}:${R}` 로 + 존재 단언, `rediscover` 의 백업 조회를 같은 키로 + 존재 단언, `assertSettled` 의 첫 백업 찾기를 `endsWith(B)` → `startsWith('draftBackup:'+B+':')` 로 + 찾음·원본 존재 단언. 테스트 이름·기대 결과·보존 단언 무변경. 수정 전 코드에서는 10건이 새 존재 단언("전제: 첫 해결 백업 … 없음")으로 실패(공허 통과 차단 확인), 구현 뒤 통과.
+- E2 `P2DE-N5-RESTORE-BACKUP-META-CONFLICT`·`-RETRY`: 요청에 `baseRevs:{a:5}`·`backupDigest`(테스트 도우미 `backupDigestOf`) 추가. 단언 무변경.
+- 옛 키 호환은 신규 `P2DE-B2-BACKUP-LEGACY-KEY-COEXIST`(옛 `draftBackup:<c>` 가 있어도 새 해결은 결정적 키에 쓰고 옛 키 bytes 불변, 옛 형식 키도 restore 로 읽힘).
+
+**고정 커밋(9d05081) 뒤 신규 테스트 변경 4곳 — 사용자 사후 승인(2026-11-19)** (c9bc913: B07·C01·C09, f782c9a: S1 계획 도우미)
+- B07 `RESTORE-CORRUPT-BACKUP-MATRIX`: `restoreSeed` 의 `backup ?? 기본값` 때문에 NULL 케이스가 정상 백업으로 바뀌던 픽스처 결함 → 손상 값을 `storage.set` 으로 직접 기록. 거부 단언 무변경. 원래 형태는 구현 위에서 5/5 "NULL: applied"(백업이 실제로 정상값이라 옳은 결과). 수정 뒤 NULL 손상 백업이 `backup-invalid` 로 거부되고 bytes 보존됨을 확인(검증력 확대).
+- C01 `S1-WRITER-POINTER-FAIL`: 1단계 writes 뒤 draft 쓰기를 계속 실패시켜 "포인터 쓰기(2단계) 전 중단 — 생성 요청 대기 중" 상태를 실제로 재현, "미커밋 상세는 Q1 무변화(listCount 0)" 단언 추가. 원래 형태는 2단계가 성공해 버려 생성 요청 종결 뒤의 정당한 정리(계측: 삭제 순간 done:true·pending:false)와 충돌, 5/5 실패. 사용자 데이터 보존 단언 유지.
+- C09 `S1-CLEANUP-CREATE-ORDER`(조건부 승인): 같은 방식으로 생성 요청을 대기 상태에 고정. 원래 형태도 5/5 실패(삭제 순간 done:true·pending:false·pointer:null — 종결 뒤의 정당한 정리). **검증 범위가 줄었다**: 현재 검증하는 것은 "orphan 정리는 회차 시작 스냅샷 기준이고, 대기 원문이 있는 creator 의 상세는 지우지 않는다"뿐이다. Codex C09 원래 반례(같은 처리 회차에서 S1 생성(새 상세·포인터)과 정리의 경쟁)는 원래 테스트도 검증하지 못했고(포인터를 만드는 주체가 없음), 현재 제품에 S1 생성 경로가 없어 검증할 수 없다. 모의 생성 로직으로 대체하지 않는다. **C09 는 미검증 — P2-2d3 에서 실제 S1 생성 경로를 연결할 때 생성·정리 경쟁 종단 테스트가 필수이며, 그 테스트 PASS 전에는 C09 전체를 해결로 판정하지 않는다.**
+- S1 계획 도우미 `s1Context`: 테스트 하네스의 모의 worker 를 계획 함수 호출 전에 멈춘다(테스트 실행 상태의 결정성 확보 한정 — 제품 `background.js` 시작 처리는 바꾸지 않음). 없으면 모의 worker 시작 처리가 대기 import 를 적용해 draft.seq 0→1 → createdSeq·gen·키가 바뀌어 C04 가 5/5 실패(제품 결함 아님, 계측 sameKey:false).
+- 세 건(B07·C01·C09)은 구현 전 코드(9d05081 제품 코드)에서 재실측해 분류 불변(C01 fail, B07 fail, C09 pass). 전후 diff: 커밋 c9bc913·f782c9a.
+- **경위와 재발 방지**: B② 지시의 "고정 커밋 뒤 기존 테스트 계약 변경은 ask" 를 기존(B② 이전) 테스트에만 해당한다고 좁게 해석해, 고정 커밋에 포함된 신규 테스트를 승인 없이 고쳐 커밋했다(c9bc913). 이후 조치: (1) 고정 커밋 이후 `tests/` 의 어떤 변경(신규 테스트·도우미·픽스처 포함)도 커밋 전 반드시 ask 로 전후 diff·사유·검증력 영향을 보고하고 승인을 받는다. (2) 모든 커밋 직전 `git diff <고정 커밋> -- tests` 로 변경이 승인 범위뿐인지 점검한다. (3) 테스트가 구현 뒤 실패하면 먼저 계측(삭제 순간 상태 등)으로 제품 결함/테스트 결함을 판별해 보고하고, 테스트를 고치지 않은 채 ask 한다.
+
+**Codex B② 반례 44건 ↔ R7-I1~I18 ↔ 테스트·분류**
+
+분류: **재현** = 수정 전 실측에서 실제 잘못된 저장 동작·차단 누락이 관측됨. **기능 부재** = 수정 전에는 기능이 없어 실패(데이터 손상 재현은 아님). **위험 가드** = 새 계약에서만 의미가 있는 이론적 시나리오(수정 전 코드는 다른 키를 써서 해당 상황이 생기지 않음). **대조** = 수정 전에도 통과(회귀 방지). **한계** = 단위 테스트로 보장 불가, 문서로 고정.
+
+| 반례 | R7-I | 테스트 | 수정 전 | 분류 |
+|---|---|---|---|---|
+| A01 | I1·I3·I7 | `PREWRITE-IO`, 기존 `FAIL-PHASE1-WRITE` | fail | 재현(비결정적 백업 키) |
+| A02 | I3·I16 | `PREWRITE-QUOTA-SNAPSHOT`, 기존 `FAIL-PHASE1-QUOTA` | fail | 재현(최종 키 비결정) |
+| A03 | I1·I2·I5·I7 | `BACKUP-BYTES-STABLE-RESTART`, 기존 `FAIL-RESTART-BETWEEN` | fail | 재현(재시작 뒤 백업 2회 기록, `resolvedAt:now()`) |
+| A04 | I2·I5·I7 | `RESOLVE-DRAFT-FAIL-BACKUP-STABLE`, 기존 `M2-RESOLVE-RETRY-NODUP` | fail | 재현(결정적 키 아님) |
+| A05 | I1·I2·I7 | `BACKUP-FALLBACK-OCCUPIED` | fail | 재현(점유 시 fallback 키로 새 백업·적용) |
+| A06 | I2·I7·I16 | `BACKUP-FALSY-MATRIX` ×4 | fail | 위험 가드 |
+| A07 | I2·I7 | `BACKUP-SAME-ID-DIFFERENT-BYTES` | fail | 위험 가드 |
+| A08 | I5·I6 | `PHASE2-INTERRUPT-SNAPSHOT`, 기존 `N5-PHASE2-INTERRUPT` | pass | 대조 |
+| A09 | I5·I6 | `CLEANUP-CONFLICT-FAIL-SNAPSHOT`, 기존 `FAIL-CLEANUP` | pass | 대조 |
+| A10 | I5·I6 | `CLEANUP-OP-FAIL-AFTER-CONFLICT` | pass | 대조 |
+| A11 | I3·I5 | `PHASE2-QUOTA-PERSISTENT` | pass | 대조 |
+| A12 | I3·I16 | `SET-ATOMIC-CONTRACT` | fail | 재현(백업 set 에 phase1 표지 없음) + 한계(실제 MV3 set 원자성 미검증) |
+| B01 | I8·I9 | 기존 `N5-RESTORE-BACKUP-RETRY` | fail | 기능 부재 |
+| B02 | I8 | `RESTORE-META-FIELD-MATRIX` ×3, 기존 `N5-RESTORE-BACKUP-META-CONFLICT` | fail | 기능 부재 |
+| B03 | I8·I9 | `RESTORE-ONCE-SNAPSHOT` | fail | 기능 부재 |
+| B04 | I8·I9 | `RESTORE-MIXED-ITEMIDS` | fail | 기능 부재 |
+| B05 | I9 | `RESTORE-DUPLICATE-ITEMID` | fail | 기능 부재 |
+| B06 | I2·I8 | `RESTORE-FOREIGN-KEY-MATRIX` | fail | 기능 부재 |
+| B07 | I2·I8 | `RESTORE-CORRUPT-BACKUP-MATRIX` | fail | 기능 부재 |
+| B08 | I8 | `RESTORE-CURRENT-EDITED` | fail | 기능 부재 |
+| B09 | I2·I8 | `RESTORE-BACKUP-RACE` | fail | 기능 부재 |
+| B10 | I5·I9·I17 | `RESTORE-LOST-RESPONSE` | fail | 기능 부재 |
+| C01 | I10·I11·I13 | `S1-WRITER-POINTER-FAIL` | fail | 기능 부재 |
+| C02 | I10·I13 | `S1-POINTER-MISSING-DETAIL` | fail | 재현(포인터→상세 없음/손상인데 Excel 허용) |
+| C03 | I1·I2·I11 | `S1-WRITER-RETRY-DETERMINISTIC-GEN` | fail | 기능 부재 |
+| C04 | I2·I11·I16 | `S1-WRITER-KEY-OCCUPIED` | fail | 기능 부재 |
+| C05 | I12 | `S1-ORPHAN-SNAPSHOT`, 기존 `N5-ORPHAN-S1-CLEANUP` | fail | 기능 부재(정리 없음 — 저장 공간 잔류, 데이터 손실 아님) |
+| C06 | I12·I15 | `S1-ORPHAN-CREATOR-STATE-MATRIX` ×6 | 2 fail / 4 pass | 기능 부재(정리 2종) + 대조(보존 4종) |
+| C07 | I12·I13 | `S1-CORRUPT-CONTAINER-MATRIX` ×3 | fail | 재현(컨테이너·항목 손상인데 Q1 0건) |
+| C08 | I10·I12 | `S1-KEY-GRAMMAR` | fail | 기능 부재 |
+| C09 | I10·I12·I18 | `S1-CLEANUP-CREATE-ORDER`(범위 축소 — 아래) | pass | **미검증 / P2-2d3 이월** — 현재 테스트는 "대기 중 creator 의 상세 보존"만 검증. 같은 처리 회차의 S1 생성·정리 경쟁은 해결로 판정하지 않음 |
+| C10 | I12·I13 | `S1-ORPHAN-Q1-SEMANTICS` | pass | 대조 |
+| D01 | I14 | `STALE-REFRESH-CRASH-SNAPSHOT`, 기존 `FAIL-STALE-REFRESH-CRASH` | pass | 대조 |
+| D02 | I14 | `STALE-REFRESH-WRITE-FAIL` | pass | 대조 |
+| D03 | I18 | (문서 14-7-15 CAS 비보장) | — | 한계 |
+| D04 | I15 | 기존 `N5-DONE-1001-MIXED` | pass | 대조 |
+| D05 | I12·I15 | `DONE-PRUNE-PROTECTS-S1-BACKUP-CREATOR` | fail | 기능 부재 |
+| D06 | I17 | `VARIANT-LOST-RESPONSE-CONTROL` | pass | 대조 |
+| D07 | I16 | B①-R6 `SAME-PAGE-SEQUENTIAL`·`PHASE1-SAME-ID-OTHER-REQUEST`(전체 실행에 포함) | pass | 대조 |
+| D08 | I13·I16 | `CORRUPT-CONTAINER-BLOCKS-ALL-CLEANUP` | pass | 대조 |
+| D09 | I8·I16 | `RESTORE-CANNOT-BYPASS-LEGACY-Q1` | fail | 기능 부재 |
+| D10 | I6·I12·I16 | `ORPHAN-CLEANUP-PREFIX-SCOPE` | pass | 대조 |
+| D11 | I5·I17 | `RESOLVE-LOST-RESPONSE-REOPEN` | pass | 대조 |
+| D12 | I5·I6 | `REQUEUE-INTERRUPT` | pass | 대조 |
+
+요약(44 = 8 + 18 + 2 + 14 + 1 + 1): 재현 8(A01~A05·A12·C02·C07) · 기능 부재 18(B01~B10·C01·C03~C06·C08·D05·D09 — C06 의 보존 4종은 대조로 통과) · 위험 가드 2(A06·A07) · 대조 14(A08~A11·C10·D01·D02·D04·D06·D07·D08·D10~D12) · **미검증 이월 1(C09 → P2-2d3)** · 한계 1(D03). 부분 한계: A12 의 실제 MV3 set 원자성. 1427행 과거 문구는 B② 계약 커밋에서 정리.
+
+**실측**
+- 전체 `npm test`(구현 2fa225a 상태와 동일한 작업 트리) 3회: 각 938 / 840 / 98, 실패 이름 집합 3회 동일. **첫 번째 실행은 무효 처리**: 직전에 중단한 이전 실행의 node 프로세스가 같은 출력 파일에 계속 써서 결과가 섞였다(C04 실패 스택 줄 번호가 s1Context 수정 전 파일 기준 3895 → 3897 이어야 함). 같은 작업 트리로 다시 실행한 결과를 1회차로 쓴다.
+- 938/840/98 은 기록이며 **공식 기준선으로 확정하지 않는다**(Codex 검토 후 확정). 98건은 모두 B①-R6 기준 106건 안에 있다(새 실패 0).
+- P1 핵심 91/91(merge·conflict·concurrency·idempotency·integrity·resolved-retention·editor-ui).
+- B② 신규 55건: 구현 전 18 pass / 37 fail → 구현 후 55/55.
+
+**기준 106 ↔ 현재 98 — 감소 8건 분류(테스트 ID 단위)**
+
+| 테스트 | 분류 | 근거 |
+|---|---|---|
+| `P2DE-M2-RESOLVE-RETRY-NODUP` | 실제 제품 수정으로 해결 | 결정적 백업 키(fallback 폐지)·백업 재사용 |
+| `P2DE-FAIL-PHASE1-WRITE` | 실제 제품 수정으로 해결 | 같음 |
+| `P2DE-FAIL-PHASE1-QUOTA` | 실제 제품 수정으로 해결 | 같음 |
+| `P2DE-FAIL-RESTART-BETWEEN` | 실제 제품 수정으로 해결 | 같음 + resolvedAt = op.createdAt, phase1 재처리 확인 |
+| `P2DE-N5-ORPHAN-S1-CLEANUP` | 실제 제품 수정으로 해결 | cleanupOrphanIdentity |
+| `P2DE-N5-RESTORE-BACKUP-META-CONFLICT` | 실제 제품 수정으로 해결(승인된 E2 요청 fixture 보강 동반) | restore-backup 구현. E2 는 요청 필드 추가만, 단언 무변경 |
+| `P2DE-N5-RESTORE-BACKUP-RETRY` | 실제 제품 수정으로 해결(승인된 E2 요청 fixture 보강 동반) | 같음 |
+| `P2DE-Q1-EXCLUDED-S1` | **의도하지 않은 PASS** | 픽스처의 S1 상세에 gen·creator·createdSeq 가 없어 B② 의 "포인터 → 비정상 상세 = recoveryNeeded" fail-closed 규칙으로 Excel 이 막힘. **정상 S1 Excel 차단의 구현 증거가 아니다.** 테스트는 바꾸지 않았다 |
+
+테스트 누락·검증력 약화로 줄어든 항목: 없음(E1 은 존재 단언 추가로 강화).
+
+**P2-2e2 필수 테스트(정상 S1 Excel 차단 — P2-2e2 완료 전까지 미완성)**: (1) 정상 S1 상세 + 유효 포인터 구성, (2) 그 상태에서 Excel 생성 차단, (3) 상세 누락·손상(B② fail-closed)과 정상 S1 차단의 구분, (4) 기존 Q1 차단 회귀 여부. `P2DE-Q1-EXCLUDED-S1` 의 현재 PASS 는 이 항목을 대신하지 않는다.
+
+**남는 한계**
+- 정상 S1 의 Excel 차단 없음(P2-2e2) — Release·배포 금지 조건.
+- S1 생성 경로 미연결(P2-2d3). `planIdentityGeneration` 은 단위 테스트로만 검증. C09(같은 회차 S1 생성·정리 경쟁) 미검증 — P2-2d3 종단 테스트 필수.
+- `P2DE-Q1-EXCLUDED-S1` 은 의도 밖 PASS — 정상 S1 Excel 차단은 미완성(P2-2e2).
+- 한 `chrome.storage.local.set` 의 키 묶음 원자성은 하네스 모의로만 확인(실제 MV3 런타임 미검증).
+- CAS 부재: 외부 변경·동시 service worker·서로 다른 페이지의 같은 요청 키 쓰기는 보장 밖(14-7-15).
+- 읽을 수 없는 격리 원문이 남아 있으면 orphan S1 정리가 계속 미뤄진다(보존 쪽 실패 — 공간만 차지).
+- restore-backup 의 편집기 UI 없음(요청 처리만). 현재 목록에 없는 품목 복구는 B④.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
