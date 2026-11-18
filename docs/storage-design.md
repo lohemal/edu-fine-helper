@@ -1636,6 +1636,24 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 
 - 기대값이 바뀌지 않는 구형 관련 테스트: `P2DE-POLICY2-LEGACY-ISOLATE`, `P2DE-UPG-LEGACY-ISOLATE`(원본 삭제를 단언하지 않음), `P2DE-DEC4-LEGACY-USER-FIELDS-ONLY`, `P2DE-B1-LEGACY-LIST-AND-BLOCK`·`-INCOMING-REFUSED-EDITOR`·`-KEEP-CURRENT-CLOSES`, `P2DE-B1R-N1-MISSING-LEGACY-*`, `P2DE-B1R-N4-QUEUE-NOTICE-LEGACY`, `P2DE-B1R2-N1-LEGACY-*`·`-APPLY-DAMAGED`·`-N5-MISSING-LEGACY-LOST`·`-N7-LEGACY-NOTICE-LIVE`, `P2DE-B1R3-CLASSIFY-*` 15건. 원래 `draftConflict` 키 삭제를 전제한 테스트는 없다(다른 파일의 충돌 키 정리 테스트는 일반 충돌 대상).
 
+#### 14-7-10. B①-R4 구현 기록 (2026-11-18, 14-7-9 계약 R4-1~R4-5)
+
+> 순서: 계약·테스트 영향 목록·폐기 표시(14-7-9) → 재현 테스트 86건(수정 전 86 실패) → 구현. 저장 형식·키 변경 없음(감사 기록 생성 중단, 기존 키 보존). manifest·content·background·popup·editor.html/css 변경 없음.
+
+| 결함·정책 | 수정(파일·함수) | 재현 테스트 |
+|---|---|---|
+| 사용자 최종 정책: 종결 경로 전면 폐기 | `coordinator.applyOne`: `legacy-apply`·`legacy-ack` → 종결 invalid `legacy-unsupported`(`recoveryNeeded`), 열린 구형 검토 `resolve`(current·incoming·품목별) → 정합 형태 `legacy-unsupported`/그 밖 `missing-conflict`(둘 다 `recoveryNeeded`), resolve 시점 첫 감지 → 격리 후 `legacy-unsupported`. `legacyAckOutcome`·`writeLegacyAudit`·`AUDIT_PREFIX`·적용 경로의 legacy-ack 블록 제거. `store.createEditorSync.legacyAck` 제거, `listConflicts` 구형 항목 `recoveryNeeded:true`(digest·gen 노출 제거) | `P2DE-B1R4-CLOSE-{CURRENT,INCOMING,CHOICES,LEGACY-APPLY,LEGACY-ACK-STORE,LEGACY-ACK-COORDINATOR} [13 상태]` 78건 |
+| B1R3-N1(High) 부분 손상 → 정합 오분류 | `utils.legacyCandidatesOf`: 봉투 `conflictId` 문자열·record `id`·`createdAt`·`source` 문자열·`base`·`local`·`remote` 세 스냅샷 필수(`validSnapshot`: 객체 품목·비어 있지 않은 문자열 id·스냅샷 내 id 중복 없음). 분류는 표시·거부 사유에만 — 종결 경로가 없어 오분류돼도 차단 해제 불가 | 위 78건 중 부분 손상 8상태, `P2DE-B1R4-N1-PARTIAL-DAMAGED-EXCEL` |
+| B1R3-N2(Medium) 원본 키 삭제 | `coordinator.processPending` 이관 뒤 `safeRemove(draftConflict:<id>)` 제거, `terminal` 의 resolve 시점 격리 원본 삭제 제거. 중복 방지: 처리 시작 분류·`ensureOpen`·`done.c` 정리가 `openLegacyReviews` id 를 건너뜀, store `listConflicts` 가 그 id 를 일반 충돌(열린 목록·이전 데이터 경로)에서 제외 | `P2DE-B1R4-ORIGINAL-ISOLATE`·`-RESTART`·`-REJECTIONS`·`-RESOLVE-TIME`, `P2DE-B1R4-COEXIST-NO-OPEN-LIST` |
+| B1R3-N3(Medium) 5개 절단·종결 조작 | `editor.renderLegacyPanel`: 정보 표시 전용 — 구형 기록 건수·분류·후보 수·Excel 차단 이유·개발 문서 안내, 정합 형태면 세 버전 전체 품목(절단 없음), 아니면 "정보가 불완전하거나 서로 맞지 않아 품목 목록을 표시할 수 없음". 체크박스·확인 문구·종결 버튼·`ackLegacy` 제거(기존 선택 버튼은 구형 항목에서 숨김 유지) | `P2DE-B1R4-PANEL-FULL-LIST`(7품목), `-PANEL-INCOMPLETE` |
+| B1R3-N4(Low) | `docs/dev-legacy-reset.md`: 원본 보존·종결 경로 없음 반영, 표식 정리 전 재읽기 비교(오래된 draft 덮어쓰기 방지), 7단계 되돌리기(복원 범위, 백업 이후 생긴 키 확인·제거, 정상 데이터 보호, 복원 후 키·값 전수 비교). 실제 실행 안 함 | — |
+| B1R3-N5(Low) | 폐기 표시: 결정 추적표 결정 ④, 14-3-2 검토 화면·결정 ④·완료 조건(Excel 문장 정정), 요청 목록 `legacy-apply`, B① 구현표 `isolateLegacy…` 행, 결정 목록 4, 14-7-7 R3-3 전체, 14-7-8 정리 패널·원자성 행 | — |
+
+- 테스트 영향 목록(14-7-9 R4-5) 14건만 기대값을 바꿨다(이름 유지). 다른 기존 테스트의 기대값 변경·삭제·skip 없음.
+- `OP_CONTENT_FIELDS` 의 `digest`·`confirm` 은 남긴다(폐기된 `legacy-ack` 요청도 같은 requestId 변형 판정이 되도록 — 기존 요청 hash 불변).
+- **잔여:** 조정자는 분류를 거부 사유 코드 선택에 쓴다(효과 없음). 이전 단계(B①-R3 개발 빌드)에서 생긴 `resolved[id].legacyAck`·`draftLegacyAudit:*` 는 지우지 않는다(개발 브랜치 전용 데이터). 표식이 개발 문서 절차로 지워진 뒤 남은 원본 키는 일반 과거 기록으로 검토 격리될 수 있다(문서에 명시). 실제 MV3 런타임·개발 문서 콘솔 절차 미검증.
+- **결과:** 전체 3회 모두 776/670/106 — B①-R3(690/584/106) 대비 실패 이름 집합 동일(106건, 다른 단위 소유 의도 실패), 신규 86건 3회 모두 통과, 예상 밖 0.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
