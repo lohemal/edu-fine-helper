@@ -234,7 +234,69 @@
         draft.items.push(clone(entry.incoming)); touch(draft, entry.itemId, seq, true);
       }
     }
-    return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: now(), requestId: op.requestId } };
+    // B②(§14-7-15): resolvedAt = 요청 생성 시각(op.createdAt) — 재처리해도 백업 bytes 가 같다(처리 시각 아님). 읽는 제품 코드 없음.
+    return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: op.createdAt ?? null, requestId: op.requestId } };
+  }
+  // B②(§14-7-15 restore-backup): 해결 전 사용자 입력 필드만 되돌린다. 식별 메타데이터(origin·extracted·shipping.group 등)는 현재 값 유지.
+  const RESTORE_FIELDS = ['name', 'option', 'optionText', 'quantity', 'quantityStatus', 'totalPrice'];
+  const RESTORE_SHIPPING_FIELDS = ['status', 'confirmedByUser'];
+  const RESTORE_MESSAGES = {
+    'restore-request-invalid': '복구 요청 형식이 올바르지 않습니다(backupKey·itemIds·baseRevs·backupDigest 필요).',
+    'backup-key-invalid': '복구할 백업 키 형식이 올바르지 않습니다.',
+    'backup-missing': '복구할 백업이 없습니다.',
+    'backup-invalid': '백업 기록이 손상되었거나 복구할 수 있는 해결 백업이 아닙니다.',
+    'restore-item-missing': '복구할 품목이 백업이나 현재 목록에 없어 아무것도 복구하지 않았습니다.',
+    'restore-base-missing': '백업에 해결 전 값이 없는 품목이 있어 아무것도 복구하지 않았습니다.'
+  };
+  const sameIdentity = (current, backed) => U().isShipping(current) === U().isShipping(backed)
+    && ['origin', 'extracted'].every(field => U().sameCanonical(current[field] ?? null, backed[field] ?? null))
+    && U().sameCanonical(current.shipping?.group ?? null, backed.shipping?.group ?? null);
+  function restoredItem(current, backed) {
+    const next = clone(current);
+    for (const field of RESTORE_FIELDS) {
+      if (U().hasKey(backed, field)) next[field] = clone(backed[field]); else delete next[field];
+    }
+    if (U().isShipping(current) && U().isShipping(backed)) {
+      for (const field of RESTORE_SHIPPING_FIELDS) {
+        if (U().hasKey(backed.shipping, field)) next.shipping[field] = clone(backed.shipping[field]); else delete next.shipping[field];
+      }
+    }
+    return next;
+  }
+  // B②(§14-7-15): S1 generation 쓰기 계획(순수 함수 — 저장소를 읽거나 쓰지 않는다). 1단계 writes = 상세 키 + 대기 원문 phase1 표지(한 set),
+  //  2단계는 호출자가 draft.openIdentityReviews[reviewId] = pointer 를 효과·완료 기록과 같은 draft set 으로 쓴다.
+  //  gen = canonDigestSync('s1:v1', gen 제외 상세{ ...body, id, creator, createdSeq }) — 같은 요청 재계획은 같은 키·bytes. 키가 이미 있으면(값과 무관, own-property)
+  //  같은 creator·같은 bytes·대기 원문 phase1 일치일 때만 다시 쓰지 않고 재사용, 그 밖은 identity-detail-occupied(쓰기 없음).
+  //  P2-2e 의 S1 생성 경로가 이 계획을 쓴다(B② 는 계획·정리·차단까지 — 정상 S1 포인터의 Excel 차단은 P2-2e2).
+  function planIdentityGeneration({ all, draft, op, h, reviewId, body }) {
+    const id = op?.requestId;
+    if (typeof reviewId !== 'string' || !reviewId || reviewId.includes(':')) return { ok: false, code: 'identity-review-id-invalid' };
+    if (typeof id !== 'string' || !id || typeof h !== 'string' || !h || !U().isPlainObject(body)) return { ok: false, code: 'identity-plan-invalid' };
+    const pointers = draft?.openIdentityReviews;
+    if (pointers !== undefined && pointers !== null && !U().isPlainObject(pointers)) return { ok: false, code: 'identity-pointer-corrupt' };
+    const createdSeq = (Number.isInteger(draft?.seq) ? draft.seq : 0) + 1;
+    const base = { ...clone(body), id: reviewId, creator: id, createdSeq };
+    delete base.gen;
+    let gen;
+    try { gen = U().canonDigestSync('s1:v1', base); }
+    catch (error) { if (error?.canonCode) return { ok: false, code: 'identity-plan-invalid' }; throw error; }
+    const key = `${U().IDENTITY_PREFIX}${reviewId}:${gen}`;
+    const detail = { ...base, gen };
+    const pointer = { gen, createdSeq, ...(typeof body.mall === 'string' ? { mall: body.mall } : {}) };
+    const opKey = OP_PREFIX + id;
+    if (U().hasKey(all, key)) {
+      const pending = U().hasKey(all, opKey) ? all[opKey] : undefined;
+      let pendingOk = false;
+      try {
+        const phase1 = pending?.phase1;
+        pendingOk = U().isPlainObject(phase1) && phase1.hv === HV && phase1.h === h && U().canonDigestSync('op:v1', U().opContent(pending)) === h;
+      } catch (error) { pendingOk = false; }
+      if (pendingOk && U().isRegularIdentityDetail(all[key], key) && all[key].creator === id && U().sameCanonical(all[key], detail)) {
+        return { ok: true, reuse: true, key, gen, detail, pointer, writes: {} };
+      }
+      return { ok: false, code: 'identity-detail-occupied', key };
+    }
+    return { ok: true, reuse: false, key, gen, detail, pointer, writes: { [key]: detail, [opKey]: { ...op, phase1: { hv: HV, h } } } };
   }
   // P2-2 B①(정책 ②, §14-3-2): P1-R2 형식(base/local/remote 전체 버전) 충돌 기록은 자동 적용하지 않는다.
   //  B①-R4(§14-7-9 R4-1, 사용자 최종 정책): 구형 기록을 닫는 경로가 없다 — 어떤 해결(current·incoming·품목별)·legacy-apply·legacy-ack 도
@@ -251,7 +313,8 @@
   //      t(X) <= doneWatermark 이면 이미 적용됐는지 증명할 수 없으므로 적용하지 않고 보관(draftOpRejected:*)한다.
   //  I4. 충돌 해결 완료는 draft.resolved[conflictId] 에 같은 쓰기로 기록한다. 이 증거가 있는 충돌 키만 정리하고,
   //      resolved[conflictId] 는 그 충돌 키가 없어진 뒤에만(그리고 상한을 넘을 때만) 지운다.
-  //  I5. 백업 키는 덮어쓰지 않는다(이미 있으면 요청 id 를 붙인 새 키).
+  //  I5. 백업 키는 덮어쓰지 않는다. B②(§14-7-15): 키는 결정적 draftBackup:<conflictId>:<해결 requestId>(대체 키 없음) — 이미 있으면
+  //      같은 요청의 1단계 재처리(phase1 표지·bytes 일치)만 재사용, 그 밖은 backup-key-occupied 거부. 옛 draftBackup:<c> 키는 읽기 전용.
   //  I6. (P1-R5) 충돌 C(= 충돌을 만든 요청 id)는 생성 요청의 draft 쓰기에서 openConflicts[C] 에 들어가고,
   //      해결 요청의 draft 쓰기에서 빠진다. 미해결 판정은 openConflicts 만으로 한다(보관 한도와 무관).
   //  I7. 해결 요청은 openConflicts 에 있는 충돌에만 적용한다. 과거 해결 요청이 다시 나타나도 과거 선택값을 적용하지 않는다.
@@ -478,20 +541,89 @@
     // B①-R6(§14-7-13 D-1 (c)) 1단계 표지 재처리 확인: 기존 충돌 기록이 정상 기록이고, 지금 대기 원문에 유효한 phase1 표지가 있으며
     //  phase1.h 가 그 원문(phase1 제외 내용)의 hv:2 와 같고, 다시 계산한 기록이 바이트까지 같을 때만 true. 하나라도 확인 불가면 false(안전 거부).
     async function phase1Matches(op, h, existing, created) {
-      const id = op.requestId;
-      if (!U().isRegularConflictRecord(existing, id)) return false;
-      const pendingKey = OP_PREFIX + id;
+      if (!U().isRegularConflictRecord(existing, op.requestId)) return false;
+      if (!(await pendingPhase1Ok(op, h))) return false;
+      try { return U().canon(existing) === U().canon(created); } catch (error) { return false; }
+    }
+    // 대기 원문(draftOp:<id>)에 유효한 phase1 표지가 있고 phase1.h·원문 hv:2 가 모두 h 와 같은가(충돌 기록·백업 공용, B②).
+    async function pendingPhase1Ok(op, h) {
+      const pendingKey = OP_PREFIX + op.requestId;
       let got;
       try { got = await S.get(pendingKey); } catch (error) { return false; }
       if (!U().hasKey(got, pendingKey)) return false;
       const pending = got[pendingKey];
       const phase1 = pending?.phase1;
       if (!U().isPlainObject(phase1) || phase1.hv !== HV || typeof phase1.h !== 'string') return false;
-      try {
-        const pendingH = await hashOpV2(pending);
-        if (pendingH !== h || phase1.h !== h) return false;
-        return U().canon(existing) === U().canon(created);
-      } catch (error) { return false; }
+      try { return phase1.h === h && (await hashOpV2(pending)) === h; } catch (error) { return false; }
+    }
+    // B②(§14-7-15 restore-backup): 검증을 모두 마친 뒤에만 품목을 바꾼다(부분 적용 없음). 백업 키는 읽기만 한다.
+    //  거부 결과는 { terminal } — 호출자가 종결 기록(재전송 시 같은 결과)으로 남긴다. 성공하면 효과는 호출자의 단일 draft set 으로.
+    async function applyRestoreBackup(draft, op, seq) {
+      const id = op.requestId;
+      const invalid = (code, extra = {}) => ({ terminal: { status: 'invalid', error: RESTORE_MESSAGES[code] || code, code, requestId: id, ...extra } });
+      const stale = code => ({ terminal: { status: 'stale', code, requestId: id } });
+      const itemIds = Array.isArray(op.itemIds) ? op.itemIds : null;
+      if (typeof op.backupKey !== 'string' || !itemIds || !itemIds.length || !itemIds.every(itemId => typeof itemId === 'string' && itemId)
+        || !U().isPlainObject(op.baseRevs) || typeof op.backupDigest !== 'string' || !op.backupDigest) return invalid('restore-request-invalid');
+      const ids = [...new Set(itemIds)];
+      if (!ids.every(itemId => Number.isFinite(op.baseRevs[itemId]))) return invalid('restore-request-invalid');
+      // 키 문법: draftBackup:<c>(옛 형식, 읽기 전용) 또는 draftBackup:<c>:<r>. 그 밖(다른 접두·빈 부분·추가 구분자)은 거부.
+      const parts = op.backupKey.startsWith(BACKUP_PREFIX) ? op.backupKey.slice(BACKUP_PREFIX.length).split(':') : [];
+      if (!parts.length || parts.length > 2 || parts.some(part => !part)) return invalid('backup-key-invalid');
+      const [conflictId, resolveId] = parts;
+      const conflictKey = CONFLICT_PREFIX + conflictId;
+      const got = await S.get([op.backupKey, conflictKey]);
+      // 구형 검토(Q1) 우회 금지: 열린 구형 표식이나 정상 일반 충돌 기록이 아닌 같은 id 원본이 있으면 복구하지 않는다.
+      if (draft.openLegacyReviews?.[conflictId] || (U().hasKey(got, conflictKey) && !U().isRegularConflictRecord(got[conflictKey], conflictId))) {
+        return invalid('legacy-unsupported', { error: LEGACY_UNSUPPORTED.invalid, recoveryNeeded: true, legacyReview: true });
+      }
+      if (!U().hasKey(got, op.backupKey)) return invalid('backup-missing');
+      const backup = got[op.backupKey];
+      if (!U().isRegularBackup(backup, conflictId, resolveId)) return invalid('backup-invalid');
+      let digest;
+      try { digest = U().canonDigestSync('backup:v1', backup); } catch (error) { if (!error?.canonCode) throw error; return invalid('backup-invalid'); }
+      if (digest !== op.backupDigest) return stale('backup-changed');
+      const plan = [];
+      for (const itemId of ids) {
+        const entry = backup.conflict.items.find(candidate => candidate.itemId === itemId);
+        const index = draft.items.findIndex(item => item.id === itemId);
+        if (!entry || index < 0) return invalid('restore-item-missing'); // 현재 목록에 없는 품목은 다시 추가하지 않는다(B④)
+        if (!U().isPlainObject(entry.current)) return invalid('restore-base-missing');
+        if (op.baseRevs[itemId] !== revOf(draft, itemId)) return stale('stale-version');
+        if (!sameIdentity(draft.items[index], entry.current)) return invalid('meta-conflict', { error: 'meta-conflict' });
+        plan.push({ index, itemId, backed: entry.current });
+      }
+      for (const { index, itemId, backed } of plan) {
+        draft.items[index] = restoredItem(draft.items[index], backed);
+        touch(draft, itemId, seq);
+      }
+      return { outcome: {} };
+    }
+    // B②(§14-7-15 orphan 정리): 포인터가 가리키지 않는 정상 S1 상세는 생성 요청 종결이 확정될 때만 지운다 —
+    //  done[creator] 가 있거나 creator 생성 시각 ≤ doneWatermark(시각을 읽을 수 없으면 보존), draftOp:<creator> 없음,
+    //  creator 원문을 담은(또는 읽을 수 없는) draftOpRejected:* 없음, 다른 포인터가 가리키지 않음. createdSeq 는 증거로 쓰지 않는다.
+    //  포인터 목록이 손상이면(D-2 로 이미 중단) 아무것도, 포인터 항목이 손상이면 그 reviewId 의 상세를 지우지 않는다.
+    //  읽을 수 없는 격리 원문이 있으면 creator 원문 여부를 확정할 수 없어 이 회차 정리를 하지 않는다. 키·값 문법이 어긋난 상세도 보존.
+    async function cleanupOrphanIdentity(all, pendingIds) {
+      const draft = all[KEY];
+      if (!U().isPlainObject(draft)) return;
+      const pointers = draft.openIdentityReviews === undefined || draft.openIdentityReviews === null ? {} : draft.openIdentityReviews;
+      if (!U().isPlainObject(pointers)) return;
+      const damaged = new Set(Object.keys(pointers).filter(reviewId => !U().isPlainObject(pointers[reviewId]) || typeof pointers[reviewId].gen !== 'string' || !pointers[reviewId].gen));
+      const rejected = Object.entries(all).filter(([key]) => key.startsWith(REJECTED_PREFIX));
+      if (rejected.some(([, value]) => typeof value?.op?.requestId !== 'string')) return; // 읽을 수 없는 보관 원문 — 생성 요청 여부 판단 불가
+      const held = new Set(rejected.map(([, value]) => value.op.requestId));
+      const done = U().isPlainObject(draft.done) ? draft.done : {};
+      const watermark = Number.isFinite(draft.doneWatermark) ? draft.doneWatermark : null;
+      for (const [key, value] of Object.entries(all)) {
+        if (!key.startsWith(U().IDENTITY_PREFIX) || !U().isRegularIdentityDetail(value, key)) continue;
+        if (damaged.has(value.id)) continue; // 포인터 항목이 손상된 reviewId 의 상세는 지우지 않는다
+        if (U().hasKey(pointers, value.id) && pointers[value.id].gen === value.gen) continue;
+        const creator = value.creator;
+        if (pendingIds.has(creator) || U().hasKey(all, OP_PREFIX + creator) || held.has(creator)) continue;
+        const finished = U().hasKey(done, creator) || (watermark !== null && /^r1-[0-9a-z]+-/.test(creator) && requestTime({ requestId: creator }) <= watermark);
+        if (finished) await safeRemove(key);
+      }
     }
     function prune(draft, protectedOps, presentConflicts) {
       const ids = Object.keys(draft.done);
@@ -551,7 +683,7 @@
         await safeRemove(opKey);
         return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
       }
-      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack'].includes(op.type)) {
+      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup'].includes(op.type)) {
         const reason = `알 수 없는 요청 종류: ${op.type}`;
         await quarantine(op, 'invalid', reason);
         await safeRemove(opKey);
@@ -571,6 +703,10 @@
       else if (op.type === 'legacy-apply' || op.type === 'legacy-ack') {
         // B①-R3(R3-1) 정책 ④ 폐기, B①-R4(R4-1) 수동 종결(legacy-ack) 폐기 — 분류·확인·표식과 무관하게 확정 거부, 데이터·표식 무변경
         return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, recoveryNeeded: true, legacyReview: true, requestId: id });
+      } else if (op.type === 'restore-backup') {
+        const restored = await applyRestoreBackup(draft, op, seq);
+        if (restored.terminal) return terminal(restored.terminal);
+        outcome = restored.outcome;
       } else {
         const recordKey = CONFLICT_PREFIX + op.conflictId;
         const gotRecord = await S.get(recordKey);
@@ -665,10 +801,28 @@
         extra[conflictKey] = created;
         extra[opKey] = { ...op, phase1: { hv: HV, h } };
       } // I4: 표지로 재처리가 확인되면 같은 충돌 키를 다시 쓰지 않는다
+      // B②(§14-7-15): 백업은 결정적 키 하나 — 백업과 phase1 표지를 같은 set 으로(함께 반영되거나 함께 없다).
+      //  키가 이미 있으면(값과 무관) 정상 백업 + 대기 원문 phase1 일치 + 다시 만든 백업 canonical 일치일 때만 다시 쓰지 않고 재사용,
+      //  그 밖은 덮어쓰지 않고 확정 거부(backup-key-occupied, 원문 격리 보관, 효과 없음).
+      let backupKey = null;
       if (outcome.backup) {
-        const backupKey = outcome.backupKey || BACKUP_PREFIX + record.id;
-        const existing = (await S.get(backupKey))[backupKey];
-        extra[existing && existing.requestId !== id ? `${backupKey}:${id}` : backupKey] = outcome.backup;
+        backupKey = `${BACKUP_PREFIX}${op.conflictId}:${id}`;
+        const got = await S.get(backupKey);
+        if (U().hasKey(got, backupKey)) {
+          const reuse = U().isRegularBackup(got[backupKey], op.conflictId, id) && U().sameCanonical(got[backupKey], outcome.backup) && await pendingPhase1Ok(op, h);
+          if (!reuse) {
+            const reason = '같은 해결 요청 번호의 기존 백업이 있어 덮어쓰지 않고, 이 해결 요청을 적용하지 않고 보관했습니다. 충돌은 열린 채로 남아 있습니다.';
+            await quarantineOnce(op, 'backup-key-occupied', reason);
+            const fresh = await readDraft(); // 적용 계산으로 바뀐 메모리 draft 는 버린다(효과 없음)
+            recordTerminal(fresh, op, h, { status: 'rejected', kind: 'backup-key-occupied', reason, code: 'backup-key-occupied', requestId: id }, context);
+            await S.set({ [KEY]: fresh });
+            await safeRemove(opKey);
+            return { ...fresh.opResults[id], draft: fresh };
+          }
+        } else {
+          extra[backupKey] = outcome.backup;
+          extra[opKey] = { ...op, phase1: { hv: HV, h } };
+        }
       }
       if (Object.keys(extra).length) await S.set(extra);
       if (conflictKey) context.conflictIds.add(id);
@@ -683,7 +837,7 @@
         delete draft.openConflicts[op.conflictId];
         if (draft.openLegacyReviews) delete draft.openLegacyReviews[op.conflictId];
       }
-      recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId } : {}, h);
+      recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId, ...(backupKey ? { b: backupKey } : {}) } : {}, h);
       prune(draft, protectedOpsOf(context), context.conflictIds);
       await S.set({ [KEY]: draft });
       // 3) 정리 (실패해도 다음 처리 때 다시 정리, 완료 기록은 I2 로 보호)
@@ -740,7 +894,8 @@
           .sort((a, b) => (requestTime(a) - requestTime(b)) || String(a.requestId).localeCompare(String(b.requestId)));
         // B①-R6(D-2): 열린 목록 컨테이너가 손상(평범한 객체 아님)이면 이 회차에 어떤 쓰기도 하지 않는다 — 원값 보존, 대기열 blocked.
         const rawDraft = all[KEY];
-        const corrupt = U().isPlainObject(rawDraft) ? ['openConflicts', 'openLegacyReviews'].filter(field => rawDraft[field] !== undefined && rawDraft[field] !== null && !U().isPlainObject(rawDraft[field])) : [];
+        //  B②(§14-7-15): openIdentityReviews(S1 포인터 목록) 손상도 같은 규칙(orphan 정리 포함 쓰기 없음).
+        const corrupt = U().isPlainObject(rawDraft) ? ['openConflicts', 'openLegacyReviews', 'openIdentityReviews'].filter(field => rawDraft[field] !== undefined && rawDraft[field] !== null && !U().isPlainObject(rawDraft[field])) : [];
         if (corrupt.length) {
           await writeStatus({ state: 'blocked', kind: 'corrupt-container', pending: ops.length, at: now(), reason: `저장 상태 목록(${corrupt.join(', ')})이 손상되어 저장을 멈췄습니다. 손상된 값은 그대로 보존되며 대기 중인 요청도 보관되어 있습니다(복구 필요).` });
           return {};
@@ -752,6 +907,8 @@
         // B①-R6(D-3): 정상 일반 충돌 기록이 아닌 키(P1-R2·판별 불능·손상 — 값이 falsy 여도 키가 있으면 포함)
         context.irregularIds = new Set([...context.conflictIds].filter(conflictId => !U().isRegularConflictRecord(all[CONFLICT_PREFIX + conflictId], conflictId)));
         activeContext = context;
+        // B②(§14-7-15): orphan S1 상세 정리 — 요청 적용 전에, 이 회차 시작 시점의 저장소 스냅샷 기준(대기 중 생성 요청의 상세는 보존).
+        await cleanupOrphanIdentity(all, context.pendingIds);
         // P1-R5 충돌 키 분류(I6~I8): 열린 충돌은 유지, 해결 증거가 있으면 정리, 생성 요청이 대기 중이면 유지,
         // 그 밖(해결 여부를 증명할 수 없음)은 데이터 변경 없이 검토 대상으로 격리한다.
         const draftNow = migrate(all[KEY]);
@@ -854,5 +1011,5 @@
     return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
+  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, planIdentityGeneration,VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
 })(typeof self !== 'undefined' ? self : globalThis);

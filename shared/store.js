@@ -240,7 +240,8 @@
     const U = globalThis.HelperUtils;
     const draft = U.isPlainObject(all[KEY]) ? all[KEY] : {};
     // B①-R6(§14-7-13 D-2·I11): 열린 목록 컨테이너가 손상되면 recoveryNeeded 항목으로 Excel 을 막는다(원값은 건드리지 않음).
-    const corrupt = ['openConflicts', 'openLegacyReviews'].filter(field => draft[field] !== undefined && draft[field] !== null && !U.isPlainObject(draft[field]));
+    //  B②(§14-7-15): openIdentityReviews(S1 포인터 목록) 손상도 같은 규칙.
+    const corrupt = ['openConflicts', 'openLegacyReviews', 'openIdentityReviews'].filter(field => draft[field] !== undefined && draft[field] !== null && !U.isPlainObject(draft[field]));
     const open = U.isPlainObject(draft.openConflicts) ? draft.openConflicts : null;
     const resolved = U.isPlainObject(draft.resolved) ? draft.resolved : {};
     // B①-R4(§14-7-9 R4-3): 구형 원본 draftConflict 키는 보존된다 — 구형 검토 표식이 있는 id 는 일반 충돌로 세지 않는다(구형 항목 하나로만).
@@ -278,6 +279,14 @@
     for (const [id, key] of traces) {
       const cls = U.legacyCandidatesOf(all, id, undefined);
       list.push({ key, id, legacyReview: true, recoveryNeeded: true, unmarked: true, missing: true, legacyState: cls.state, candidateCount: cls.count, candidateKeys: cls.keys, candidates: cls.candidates.map(U.legacyCandidateView), items: [], createdAt: '' });
+    }
+    // B②(§14-7-15, 중간 단계): S1 포인터가 손상됐거나 가리키는 상세가 없거나 손상이면 recoveryNeeded 로 Excel 을 막는다.
+    //  정상 포인터(정상 상세)는 여기서 세지 않는다 — 정상 S1 의 Excel 차단은 P2-2e2 범위(그 전에는 Release·배포 금지).
+    const identity = U.isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {};
+    for (const [reviewId, pointer] of Object.entries(identity)) {
+      const key = U.isPlainObject(pointer) && typeof pointer.gen === 'string' && pointer.gen ? `${U.IDENTITY_PREFIX}${reviewId}:${pointer.gen}` : null;
+      if (key && U.hasKey(all, key) && U.isRegularIdentityDetail(all[key], key)) continue;
+      list.push({ key: key || KEY, id: `identity:${reviewId}`, identityReview: true, recoveryNeeded: true, missing: true, items: [], createdAt: '' });
     }
     for (const field of corrupt) list.push({ key: KEY, id: `corrupt:${field}`, legacyReview: true, recoveryNeeded: true, missing: true, corruptContainer: field, legacyState: 'damaged', candidateCount: 0, candidateKeys: [], candidates: [], items: [], createdAt: '' });
     // 해결할 수 있는 정상 충돌을 먼저, 상세 기록이 없는 충돌은 뒤에(오래된 순)

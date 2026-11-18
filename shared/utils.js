@@ -473,6 +473,32 @@
     if (value.refreshedAt !== undefined && typeof value.refreshedAt !== 'string') return false;
     return true;
   }
+  // B②(§14-7-15): 정상 해결 백업 판별 — {conflict:{id, items[]}, choices, requestId, resolvedAt?}. conflictId·requestId 가 주어지면 같아야 한다
+  //  (결정적 키 draftBackup:<c>:<r> 는 둘 다, 옛 키 draftBackup:<c> 는 c 만). legacy-apply 백업·손상 값은 정상 아님(복구 대상 아님).
+  function isRegularBackup(value, conflictId, requestId) {
+    if (!isPlainObject(value) || !isPlainObject(value.conflict) || !isPlainObject(value.choices)) return false;
+    if (typeof value.conflict.id !== 'string' || !value.conflict.id || (conflictId !== undefined && value.conflict.id !== conflictId)) return false;
+    if (typeof value.requestId !== 'string' || !value.requestId || (requestId !== undefined && value.requestId !== requestId)) return false;
+    if (value.resolvedAt !== undefined && value.resolvedAt !== null && typeof value.resolvedAt !== 'string') return false;
+    if (!Array.isArray(value.conflict.items) || !value.conflict.items.length) return false;
+    return value.conflict.items.every(entry => isPlainObject(entry) && typeof entry.itemId === 'string' && Boolean(entry.itemId) && CONFLICT_ENTRY_KINDS.includes(entry.kind)
+      && optionalObject(entry.current) && optionalObject(entry.incoming));
+  }
+  // B②(§14-7-15): S1 generation 상세 키 문법 draftIdentityReview:<reviewId>:<gen> — 접두 뒤 첫 ':' 앞이 reviewId(비어 있지 않음),
+  //  나머지가 gen(비어 있지 않음, 's256:' 처럼 ':' 포함 가능). 값(id·gen 으로 다시 만든 키가 실제 키와 같음, creator 문자열,
+  //  createdSeq 정수)이 모두 맞을 때만 정상 상세. 아니면 손상(정리 대상 아님·포인터면 Q1).
+  const IDENTITY_PREFIX = 'draftIdentityReview:';
+  function parseIdentityKey(key) {
+    if (typeof key !== 'string' || !key.startsWith(IDENTITY_PREFIX)) return null;
+    const rest = key.slice(IDENTITY_PREFIX.length);
+    const cut = rest.indexOf(':');
+    return cut > 0 && cut < rest.length - 1 ? { reviewId: rest.slice(0, cut), gen: rest.slice(cut + 1) } : null;
+  }
+  function isRegularIdentityDetail(value, key) {
+    const parsed = parseIdentityKey(key);
+    return Boolean(parsed) && isPlainObject(value) && value.id === parsed.reviewId && value.gen === parsed.gen
+      && typeof value.creator === 'string' && Boolean(value.creator) && Number.isInteger(value.createdSeq);
+  }
   // canonical 동일 비교(사본 중복 확인). canonical 계산이 안 되는 값은 JSON 문자열로 비교한다.
   function sameCanonical(a, b) {
     try { return canon(a) === canon(b); } catch (error) { if (!error?.canonCode) throw error; return JSON.stringify(a) === JSON.stringify(b); }
@@ -481,9 +507,10 @@
   // 원문 없이 요약만 기록하고, store 대기열 상태는 같은 기준으로 사용자에게 알린다(기존 기록은 지우지 않음).
   const QUARANTINE_BUDGET = 200;
   // 요청 hash(hv:2)·store 대기 요청 비교에 쓰는 요청 내용 필드(§14-3-10-2, L11). requestId·createdAt 은 제외.
-  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm'];
+  //  B②(§14-7-15): restore-backup 의 backupKey·itemIds·baseRevs·backupDigest 를 끝에 추가 — 이 필드가 없는 기존 요청의 hv:2 는 그대로다(없는 필드는 opContent 에서 빠짐).
+  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest'];
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX };
 })();
