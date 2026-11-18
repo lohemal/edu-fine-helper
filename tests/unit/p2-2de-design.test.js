@@ -1937,178 +1937,163 @@ for (const state of Object.keys(R3_CASES)) {
   }
 }
 
-// ---- R3-3: legacy-ack(적용 없는 검토 종결) ------------------------------------------------------------------------
+// ---- R3-3: legacy-ack(적용 없는 검토 종결) → B①-R4(§14-7-9 R4-1, 사용자 최종 정책 2026-11-18): 수동 종결 폐기 -------------------
+//  아래 14건은 이름을 유지하고 기대값만 바꿨다(14-7-9 R4-5): 정리 패널은 정보 표시 전용(체크·문구·종결 버튼 없음),
+//  legacy-ack 는 확인·digest·gen·분류와 무관하게 legacy-unsupported 로 거부, 감사 기록 없음, 표식·Q1 차단 유지.
 const ACK_PHRASE = '현재 데이터 유지';
 async function ackRequest(DS, extra = {}) {
   const [entry] = await DS.listConflicts();
   return { type: 'legacy-ack', source: 'editor', reviewId: 'L1', digest: entry?.digest, gen: entry?.gen, confirm: { keepCurrent: true, phrase: ACK_PHRASE }, ...extra };
 }
 const auditKeys = storage => storage.keys('draftLegacyAudit:');
-test('P2DE-B1R3-ACK-CONSISTENT-EDITOR: 정합 기록 + 체크·확인 문구 입력 → 값 적용 없이 검토 종결, 감사 기록·원본 보존, Excel 해제(패널 안내 확인)', async () => {
+const assertNoLegacyControls = (editor, label) => {
+  const dialog = editor.$('conflictDialog');
+  assert.equal(dialog.querySelectorAll('input').length, 0, `${label}: 체크박스·확인 문구 입력 요소가 있음`);
+  assert.equal(dialog.querySelector('#legacyAck'), null, `${label}: 종결 버튼이 있음`);
+  for (const id of ['conflictKeepCurrent', 'conflictUseIncoming', 'conflictApply']) assert.equal(editor.$(id).hidden, true, `${label}: ${id} 가 보임`);
+};
+test('P2DE-B1R3-ACK-CONSISTENT-EDITOR: 정합 기록 패널은 정보 표시 전용(B①-R4) — 체크·문구·종결 버튼 없음, 종결·감사 없음, 원본 보존, Excel 차단 유지', async () => {
   const { storage, current } = r3Storage('consistent');
   const reviewsBefore = reviewSnapshot(storage);
   const editor = await openEditor(storage);
   await waitFor(() => editor.$('conflictDialog').open, 2000);
   const panel = editor.$('conflictDialog').textContent;
-  assert.match(panel, /자동으로 적용되지 않습니다/, '자동 미적용 안내 없음');
   assert.match(panel, /후보 기록 1건/, '후보 수 표시 없음');
   assert.match(panel, /정합/, '분류 표시 없음');
   assert.match(panel, /2026-11-01/, '구형 기록 생성 시각 표시 없음');
-  assert.match(panel, /내용이 정확하다는 뜻이 아닙니다/, '구조 정합과 내용 정확성을 구분하는 안내 없음');
-  editor.$('legacyKeep').checked = true;
-  editor.type(editor.$('legacyPhrase'), ACK_PHRASE);
-  editor.click(editor.$('legacyAck'));
-  assert.ok(await waitFor(() => !storage.data.draft.openLegacyReviews?.L1, 3000), '명시 확인 뒤에도 검토가 종결되지 않음');
-  assert.deepEqual(clone(itemIn(storage)), clone(current), '종결 때 값이 적용됨');
-  assert.deepEqual(reviewSnapshot(storage), reviewsBefore, '원본 구형 기록이 바뀌거나 지워짐');
-  assert.equal(auditKeys(storage).length, 1, '감사 기록 없음');
-  const audit = storage.data[auditKeys(storage)[0]];
-  assert.equal(audit.conflictId, 'L1');
-  assert.equal(audit.state, 'consistent');
-  assert.deepEqual(audit.keys, ['draftConflictReview:L1']);
-  assert.ok(typeof audit.digest === 'string' && audit.requestId && audit.confirmedAt, `감사 기록 필드 누락: ${JSON.stringify(audit)}`);
-  assert.equal(auditKeys(storage)[0], `draftLegacyAudit:L1:${audit.requestId}`);
-  await sleep(1600);
+  assert.match(panel, /내용의 정확성은 확인되지 않음/, '구조 정합과 내용 정확성을 구분하는 안내 없음');
+  assertNoLegacyControls(editor, '정합');
+  await sleep(300);
+  assert.ok(storage.data.draft.openLegacyReviews?.L1, '검토가 종결됨');
+  assert.deepEqual(clone(itemIn(storage)), clone(current));
+  assert.deepEqual(reviewSnapshot(storage), reviewsBefore);
+  assert.equal(auditKeys(storage).length, 0, '감사 기록이 생김');
+  if (editor.$('conflictDialog').open) editor.pressEsc(editor.$('conflictDialog'));
+  await sleep(20);
   editor.click(editor.$('exportBtn'));
   await sleep(300);
-  assert.equal(editor.calls.files.length, 1, '종결 뒤 Excel 이 해제되지 않음');
+  assert.equal(editor.calls.files.length, 0, '구형 기록이 있는데 Excel 생성');
   editor.close();
 });
-for (const [label, setup] of Object.entries({ '체크 누락': editor => { editor.type(editor.$('legacyPhrase'), ACK_PHRASE); }, '문구 누락': editor => { editor.$('legacyKeep').checked = true; }, '문구 불일치': editor => { editor.$('legacyKeep').checked = true; editor.type(editor.$('legacyPhrase'), '확인'); } })) {
-  test(`P2DE-B1R3-ACK-CONFIRM-MISSING-EDITOR [${label}]: 정합 기록이라도 확인(체크·문구)이 완전하지 않으면 버튼만으로 종결되지 않는다`, async () => {
+for (const label of ['체크 누락', '문구 누락', '문구 불일치']) {
+  test(`P2DE-B1R3-ACK-CONFIRM-MISSING-EDITOR [${label}]: 정리 패널에 확인 입력 요소·종결 버튼 자체가 없어(B①-R4) 어떤 입력으로도 종결되지 않는다`, async () => {
     const { storage } = r3Storage('consistent');
     const editor = await openEditor(storage);
     await waitFor(() => editor.$('conflictDialog').open, 2000);
-    setup(editor);
-    editor.click(editor.$('legacyAck'));
-    await sleep(400);
-    assert.ok(storage.data.draft.openLegacyReviews?.L1, '확인 없이 검토가 종결됨');
+    assertNoLegacyControls(editor, label);
+    await sleep(300);
+    assert.ok(storage.data.draft.openLegacyReviews?.L1, '검토가 종결됨');
     assert.equal(auditKeys(storage).length, 0);
-    assert.match(editor.$('conflictSummary').textContent, /확인 문구/, '확인 누락 안내 없음');
     editor.close();
   });
 }
-test('P2DE-B1R3-ACK-CONFIRM-MISSING-COORDINATOR: 확인 정보 없이 보낸 legacy-ack 는 조정자가 거부(legacy-confirm-required) — 감사 기록 없음·차단 유지', async () => {
+test('P2DE-B1R3-ACK-CONFIRM-MISSING-COORDINATOR: legacy-ack 는 확인 정보 유무와 무관하게 조정자가 거부(B①-R4 legacy-unsupported) — 감사 기록 없음·차단 유지', async () => {
   const { storage, current } = r3Storage('consistent');
   const reviewsBefore = reviewSnapshot(storage);
   const DS = await storeClient(storage);
-  for (const confirm of [undefined, { keepCurrent: true }, { keepCurrent: false, phrase: ACK_PHRASE }, { keepCurrent: true, phrase: '확인' }]) {
+  for (const confirm of [undefined, { keepCurrent: true }, { keepCurrent: false, phrase: ACK_PHRASE }, { keepCurrent: true, phrase: '확인' }, { keepCurrent: true, phrase: ACK_PHRASE }]) {
     const result = await DS.submit(await ackRequest(DS, { confirm }));
     await settle(storage);
     assert.equal(result.status, 'invalid', `확인 ${JSON.stringify(confirm)}: ${result.status}`);
-    assert.equal(result.code, 'legacy-confirm-required');
+    assert.equal(result.code, 'legacy-unsupported');
   }
-  assert.equal(auditKeys(storage).length, 0, '확인 없는 요청이 감사 기록을 남김');
-  await assertR3Blocked(storage, current, reviewsBefore, '확인 누락');
+  assert.equal(auditKeys(storage).length, 0, '감사 기록이 생김');
+  await assertR3Blocked(storage, current, reviewsBefore, '확인 유무 무관 거부');
 });
-test('P2DE-B1R3-ACK-DIGEST-MISMATCH: 표시한 후보 묶음 digest 가 저장소와 다르면 종결 거부(legacy-digest-mismatch) — 표시 뒤 후보가 늘어난 경우 포함', async () => {
+test('P2DE-B1R3-ACK-DIGEST-MISMATCH: digest 가 틀리든(위조·표시 뒤 후보 추가) 맞든 legacy-ack 는 거부(B①-R4 legacy-unsupported)', async () => {
   const { storage, current } = r3Storage('consistent');
   const DS = await storeClient(storage);
   const wrong = await DS.submit(await ackRequest(DS, { digest: 's256:0000000000000000000000000000000000000000000000000000000000000000' }));
   await settle(storage);
   assert.equal(wrong.status, 'invalid');
-  assert.equal(wrong.code, 'legacy-digest-mismatch');
-  const shown = await ackRequest(DS); // 편집기가 표시한 시점의 digest
+  assert.equal(wrong.code, 'legacy-unsupported');
+  const shown = await ackRequest(DS);
   await storage.set({ 'draftConflictReview:L1:2': r3Envelope(r3Record({ local: { items: [plain({ option: 'NEW' })] } })) });
   const raced = await DS.submit(shown);
   await settle(storage);
   assert.equal(raced.status, 'invalid', `표시 뒤 후보 변경인데 ${raced.status}`);
-  assert.equal(raced.code, 'legacy-digest-mismatch');
+  assert.equal(raced.code, 'legacy-unsupported');
   assert.equal(auditKeys(storage).length, 0);
-  await assertR3Blocked(storage, current, reviewSnapshot(storage), 'digest 불일치');
+  await assertR3Blocked(storage, current, reviewSnapshot(storage), 'digest');
 });
-test('P2DE-B1R3-ACK-GEN-MISMATCH: 표시한 표식 세대(gen)가 저장소와 다르면 종결 거부(legacy-gen-mismatch) — 표식이 다시 만들어진 경우 포함', async () => {
+test('P2DE-B1R3-ACK-GEN-MISMATCH: 표식 gen 이 틀리든(재생성·위조) 맞든 legacy-ack 는 거부(B①-R4 legacy-unsupported)', async () => {
   const { storage, current } = r3Storage('consistent');
   const reviewsBefore = reviewSnapshot(storage);
   const DS = await storeClient(storage);
   const shown = await ackRequest(DS);
   const draft = clone(storage.data.draft);
-  draft.openLegacyReviews.L1 = { t: 1, at: '2026-11-18T09:00:00.000Z' }; // 다시 격리된 표식
+  draft.openLegacyReviews.L1 = { t: 1, at: '2026-11-18T09:00:00.000Z' };
   await storage.set({ draft });
   const result = await DS.submit(shown);
   await settle(storage);
   assert.equal(result.status, 'invalid', `세대 불일치인데 ${result.status}`);
-  assert.equal(result.code, 'legacy-gen-mismatch');
+  assert.equal(result.code, 'legacy-unsupported');
   const forged = await DS.submit(await ackRequest(DS, { gen: 's256:1111111111111111111111111111111111111111111111111111111111111111' }));
   await settle(storage);
-  assert.equal(forged.code, 'legacy-gen-mismatch');
+  assert.equal(forged.code, 'legacy-unsupported');
   assert.equal(auditKeys(storage).length, 0);
-  await assertR3Blocked(storage, current, reviewsBefore, 'gen 불일치');
+  await assertR3Blocked(storage, current, reviewsBefore, 'gen');
 });
 for (const state of ['mismatch', 'duplicate', 'missing', 'damaged']) {
-  test(`P2DE-B1R3-ACK-UNRECOVERABLE-${state.toUpperCase()}: 정합이 아닌 구형 기록은 명시 확인을 해도 감사 기록만 남고 Excel 차단 유지(legacy-unrecoverable)`, async () => {
+  test(`P2DE-B1R3-ACK-UNRECOVERABLE-${state.toUpperCase()}: 정합이 아닌 구형 기록의 legacy-ack 도 거부(B①-R4 legacy-unsupported) — 감사 기록 없음·Excel 차단 유지`, async () => {
     const { storage, current } = r3Storage(state);
     const reviewsBefore = reviewSnapshot(storage);
     const DS = await storeClient(storage);
     const result = await DS.submit(await ackRequest(DS));
     await settle(storage);
     assert.equal(result.status, 'invalid', `${state}: ${result.status}`);
-    assert.equal(result.code, 'legacy-unrecoverable');
-    assert.equal(auditKeys(storage).length, 1, '확인 감사 기록 없음');
-    assert.equal(storage.data[auditKeys(storage)[0]].state, state);
-    await assertR3Blocked(storage, current, reviewsBefore, `${state} 확인`);
+    assert.equal(result.code, 'legacy-unsupported');
+    assert.equal(auditKeys(storage).length, 0, '감사 기록이 생김');
+    await assertR3Blocked(storage, current, reviewsBefore, `${state} 거부`);
   });
 }
-test('P2DE-B1R3-ACK-UNRECOVERABLE-EDITOR: 비정합 기록 패널은 "복구 근거가 부족하여 Excel 차단을 유지" 안내 — 확인해도 차단 유지', async () => {
+test('P2DE-B1R3-ACK-UNRECOVERABLE-EDITOR: 비정합 기록 패널은 후보 수·Excel 차단 이유·정보 불완전 안내만 보이고 조작 요소가 없다(B①-R4)', async () => {
   const { storage } = r3Storage('duplicate');
   const editor = await openEditor(storage);
   await waitFor(() => editor.$('conflictDialog').open, 2000);
   assert.match(editor.$('conflictDialog').textContent, /후보 기록 2건/);
-  assert.match(editor.$('conflictDialog').textContent, /복구 근거가 부족하여 Excel 차단을 유지합니다/);
-  editor.$('legacyKeep').checked = true;
-  editor.type(editor.$('legacyPhrase'), ACK_PHRASE);
-  editor.click(editor.$('legacyAck'));
-  assert.ok(await waitFor(() => auditKeys(storage).length === 1, 3000), '감사 기록 없음');
+  assert.match(editor.$('conflictDialog').textContent, /Excel 생성이 차단/);
+  assert.match(editor.$('conflictDialog').textContent, /불완전하거나 서로 맞지 않아/);
+  assertNoLegacyControls(editor, '중복');
   await sleep(200);
-  assert.ok(storage.data.draft.openLegacyReviews?.L1, '비정합 기록 차단이 해제됨');
-  assert.match(editor.$('conflictSummary').textContent, /Excel 차단을 유지/);
+  assert.ok(storage.data.draft.openLegacyReviews?.L1);
+  assert.equal(auditKeys(storage).length, 0);
   editor.close();
 });
-test('P2DE-B1R3-ACK-AUDIT-THEN-DRAFT-FAIL: 감사 선기록 뒤 draft 쓰기가 실패하면 그 사이 차단 유지, 재시도는 같은 감사 키·효과 1회', async () => {
+test('P2DE-B1R3-ACK-AUDIT-THEN-DRAFT-FAIL: legacy-ack 처리 중 draft 쓰기 실패·재시도에도 결과는 거부 종결 1회(B①-R4) — 감사 없음, 표식 유지', async () => {
   const { storage, current } = r3Storage('consistent');
   const DS = await storeClient(storage);
   const request = await ackRequest(DS, { requestId: DS.newRequestId() });
   let failures = 0;
-  let openWhileAudited = null;
-  storage.failWhen = value => {
-    if (failures < 2 && 'draft' in value && auditKeys(storage).length === 1) {
-      failures++;
-      openWhileAudited = Boolean(storage.data.draft.openLegacyReviews?.L1);
-      return true;
-    }
-    return false;
-  };
+  storage.failWhen = value => { if (failures < 2 && 'draft' in value) { failures++; return true; } return false; };
   await DS.submit(request, { timeout: 300 });
   storage.failWhen = null;
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
-  assert.ok(await waitFor(() => !storage.data.draft.openLegacyReviews?.L1, 8000), '재시도 뒤에도 종결되지 않음');
-  assert.ok(failures >= 1, '전제: 감사 기록 뒤 draft 쓰기 실패 주입');
-  assert.equal(openWhileAudited, true, '감사 기록만 있는 상태에서 차단이 해제됨');
-  assert.equal(auditKeys(storage).length, 1, '재시도가 감사 기록을 중복 생성');
-  assert.equal(storage.data.draft.done[request.requestId]?.s, 'applied');
+  assert.ok(await waitFor(() => storage.data.draft.done?.[request.requestId], 8000), '재시도 뒤에도 거부 종결이 기록되지 않음');
+  assert.ok(failures >= 1, '전제: draft 쓰기 실패 주입');
+  assert.equal(storage.data.draft.done[request.requestId].s, 'invalid');
+  assert.equal(storage.data.draft.done[request.requestId].e, 'legacy-unsupported');
+  assert.ok(storage.data.draft.openLegacyReviews?.L1, '표식이 닫힘');
+  assert.equal(auditKeys(storage).length, 0);
   assert.deepEqual(clone(itemIn(storage)), clone(current));
   const again = await DS.submit(request);
-  assert.equal(again.status, 'duplicate', `같은 요청 재전송: ${again.status}`);
-  assert.equal(auditKeys(storage).length, 1);
+  assert.equal(again.status, 'invalid', `같은 요청 재전송: ${again.status}`);
+  assert.equal(again.code, 'legacy-unsupported');
 });
-test('P2DE-B1R3-ACK-AUDIT-THEN-RESTART: 감사 선기록 직후 worker 가 중단돼도 차단 유지, 재시작 뒤 같은 요청으로 종결(감사 키 1개)', async () => {
+test('P2DE-B1R3-ACK-AUDIT-THEN-RESTART: legacy-ack 처리 전 worker 가 중단돼도 표식·요청 키 유지, 재시작 뒤 거부 종결(B①-R4) — 감사 없음', async () => {
   const { storage } = r3Storage('consistent');
-  const DS = await storeClient(storage);
+  const { DS } = await popupDropResponse(storage); // 요청 키만 기록되고 조정자에 전달되지 않음(처리 전 중단)
   const request = await ackRequest(DS, { requestId: DS.newRequestId() });
-  storage.afterSet = value => {
-    if (Object.keys(value).some(key => key.startsWith('draftLegacyAudit:'))) { storage.afterSet = null; storage.worker.kill(); }
-  };
   await DS.submit(request, { timeout: 300 });
   await sleep(100);
-  assert.equal(auditKeys(storage).length, 1, '전제: 감사 기록 뒤 중단');
   assert.ok(storage.data.draft.openLegacyReviews?.L1, '중단 시점에 차단이 해제됨');
-  assert.ok(storage.data[`draftOp:${request.requestId}`], '중단 뒤 요청 키가 사라짐(재시도 불가)');
-  // Q1 판정 원천(편집기 Excel 직전 재조회와 같은 listConflicts) — worker 를 다시 살리지 않고 확인
-  const pendingList = await DS.listConflicts();
-  assert.equal(pendingList.length, 1, '감사 기록만 있는 상태에서 Q1 차단 목록이 비었음');
+  assert.ok(storage.data[`draftOp:${request.requestId}`], '전제: 처리 전 중단(요청 키 남음)');
+  assert.equal((await DS.listConflicts()).length, 1, 'Q1 차단 목록이 비었음');
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
-  assert.ok(await waitFor(() => !storage.data.draft.openLegacyReviews?.L1, 3000), '재시작 뒤 종결되지 않음');
-  assert.equal(auditKeys(storage).length, 1);
+  assert.ok(await waitFor(() => storage.data.draft.done?.[request.requestId], 3000), '재시작 뒤 처리되지 않음');
+  assert.equal(storage.data.draft.done[request.requestId].e, 'legacy-unsupported');
+  assert.ok(storage.data.draft.openLegacyReviews?.L1, '재시작 뒤 표식이 닫힘');
+  assert.equal(auditKeys(storage).length, 0);
 });
 
 // ---- R3-4: 응답 유실 회수 C4-5 단일 규칙(B1R2-N3·N4·WEAK) ---------------------------------------------------------

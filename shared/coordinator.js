@@ -12,7 +12,6 @@
   const BACKUP_PREFIX = 'draftBackup:';
   const REJECTED_PREFIX = 'draftOpRejected:';
   const REVIEW_PREFIX = 'draftConflictReview:';
-  const AUDIT_PREFIX = 'draftLegacyAudit:'; // B①-R3: 구형 기록 검토 종결·확인 감사 기록
   const MAX_APPLIED = 300;
   const MAX_RESULTS = 100;
   const RETRY_DELAYS = [100, 300, 1000, 3000];
@@ -238,21 +237,10 @@
     return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: now(), requestId: op.requestId } };
   }
   // P2-2 B①(정책 ②, §14-3-2): P1-R2 형식(base/local/remote 전체 버전) 충돌 기록은 자동 적용하지 않는다.
-  //  B①-R3(§14-7-7 R3-1, 정책 ④ 폐기): 검토 격리된 기록에는 어떤 해결(current·incoming·품목별)·legacy-apply 도 적용하지 않는다 —
-  //  자동 후보 선택·필드 적용·자동 해결 금지. 종결 invalid(legacy-unsupported), 표식·기록·품목 무변경. 검토 종결은 legacy-ack 로만.
+  //  B①-R4(§14-7-9 R4-1, 사용자 최종 정책): 구형 기록을 닫는 경로가 없다 — 어떤 해결(current·incoming·품목별)·legacy-apply·legacy-ack 도
+  //  종결 invalid(legacy-unsupported, recoveryNeeded)로 거부하고 표식·원본·검토 사본·품목을 바꾸지 않는다(감사 기록도 만들지 않음).
   const LEGACY_REVIEW_MESSAGE = '이전 버전에서 만들어진 충돌 기록이라 자동으로 적용하지 않고 검토 대상으로 보관했습니다.';
-  const LEGACY_UNSUPPORTED = { invalid: '이전 버전 충돌 기록의 값은 적용하거나 자동으로 해결할 수 없습니다. 편집기의 정리 절차로 검토를 마쳐 주세요.', code: 'legacy-unsupported' };
-  // R3-3: 적용 없는 검토 종결(legacy-ack) 판정. cls = HelperUtils.legacyCandidatesOf 결과(조정자가 저장소에서 다시 계산).
-  //  확인·세대·digest 가 맞지 않으면 감사 기록 없이 거부. 맞으면 정합 → 종결(값 적용 없음), 비정합 → 감사만(차단 유지).
-  function legacyAckOutcome(op, cls) {
-    const confirm = op.confirm;
-    if (!confirm || confirm.keepCurrent !== true || confirm.phrase !== U().LEGACY_ACK_PHRASE) {
-      return { invalid: '현재 데이터를 유지함을 확인(체크)하고 확인 문구를 정확히 입력해야 검토를 마칠 수 있습니다.', code: 'legacy-confirm-required' };
-    }
-    if (!cls.gen || op.gen !== cls.gen) return { invalid: '표시한 뒤 구형 기록 검토 표식이 바뀌어 종결하지 않았습니다. 다시 확인해 주세요.', code: 'legacy-gen-mismatch' };
-    if (!cls.digest || op.digest !== cls.digest) return { invalid: '표시한 뒤 구형 기록이 바뀌어 종결하지 않았습니다. 다시 확인해 주세요.', code: 'legacy-digest-mismatch' };
-    return { audit: true, close: cls.state === 'consistent' };
-  }
+  const LEGACY_UNSUPPORTED = { invalid: '이전 버전 충돌 기록은 값을 적용하거나 검토를 종결할 수 없습니다(복구 필요 상태 유지, Excel 생성 차단).', code: 'legacy-unsupported' };
 
   // ---- P1-R4 영속 멱등성 -------------------------------------------------------------------
   // 불변식
@@ -345,6 +333,7 @@
       if (draft.openConflicts) return;
       draft.openConflicts = {};
       for (const conflictId of context.conflictIds) {
+        if (draft.openLegacyReviews?.[conflictId]) continue; // B①-R4(R4-3): 보존된 구형 원본 키는 구형 검토로만 센다
         if (!resolvedEvidence(draft, conflictId)) draft.openConflicts[conflictId] = { t: requestTime({ requestId: conflictId }), migrated: true };
       }
     }
@@ -465,16 +454,9 @@
       draft.openLegacyReviews[conflictId] = { t: draft.openConflicts?.[conflictId]?.t ?? requestTime({ requestId: conflictId }), at: now() };
       if (draft.openConflicts) delete draft.openConflicts[conflictId];
     }
-    // B①-R3(§14-7-7 R3-2): 구형 기록 분류(store 와 같은 함수). 고르지 않고 분류만 — 값 적용에 쓰지 않는다.
+    // B①-R3·R4: 구형 기록 분류(store 와 같은 함수) — 거부 사유 코드 선택에만 쓴다(적용·해제 판단 없음).
     async function classifyLegacy(draft, conflictId) {
       return U().legacyCandidatesOf((await S.get(null)) || {}, conflictId, draft.openLegacyReviews?.[conflictId]);
-    }
-    // 감사 기록 선기록(결정적 키, 이미 있으면 다시 쓰지 않음 — 재시도 멱등). 차단 해제 근거가 아니다(해제는 draft 쓰기로만).
-    async function writeLegacyAudit(op, cls, effect) {
-      const key = `${AUDIT_PREFIX}${op.reviewId}:${op.requestId}`;
-      if ((await S.get(key))[key]) return key;
-      await S.set({ [key]: { conflictId: op.reviewId, requestId: op.requestId, state: cls.state, count: cls.count, keys: cls.keys, digest: cls.digest, gen: cls.gen, confirm: clone(op.confirm), confirmedAt: op.createdAt || null, recordedAt: now(), effect } });
-      return key;
     }
     function prune(draft, protectedOps, presentConflicts) {
       const ids = Object.keys(draft.done);
@@ -519,7 +501,7 @@
           return { ...(draft.opResults[id] || {}), status: draft.opResults[id]?.status || done.s, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
         }
         // 이미 적용됨(정리 전 중단, 재전송) → 다시 적용하지 않고 남은 키만 정리한다.
-        if (done.c && done.s === 'applied' && !draft.openConflicts?.[done.c]) await safeRemove(CONFLICT_PREFIX + done.c);
+        if (done.c && done.s === 'applied' && !draft.openConflicts?.[done.c] && !draft.openLegacyReviews?.[done.c]) await safeRemove(CONFLICT_PREFIX + done.c);
         await safeRemove(opKey);
         return { ...(draft.opResults[id] || {}), status: 'duplicate', original: done.s, conflictKey: done.k || draft.opResults[id]?.conflictKey || null, requestId: id, draft };
       }
@@ -538,43 +520,30 @@
       const seq = draft.seq + 1;
       let outcome;
       let record = null;
-      let isolatedLegacy = null;
       const terminal = async (result, doneStatus) => {
         recordTerminal(draft, op, h, result, context, doneStatus);
         await S.set({ [KEY]: draft });
-        if (isolatedLegacy) await safeRemove(CONFLICT_PREFIX + isolatedLegacy);
         await safeRemove(opKey);
         return { ...result, draft };
       };
       if (op.type === 'import') outcome = applyImport(draft, op, seq);
       else if (op.type === 'patch') outcome = applyPatch(draft, op, seq);
-      else if (op.type === 'legacy-apply') {
-        // B①-R3(R3-1): 정책 ④ 폐기 — 분류와 무관하게 확정 거부, 데이터 무변경
-        return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, requestId: id });
-      } else if (op.type === 'legacy-ack') {
-        if (!draft.openLegacyReviews?.[op.reviewId]) return terminal({ status: 'invalid', error: '열린 구형 기록 검토가 없습니다.', code: 'legacy-not-open', requestId: id });
-        const cls = await classifyLegacy(draft, op.reviewId);
-        outcome = legacyAckOutcome(op, cls);
-        if (outcome.invalid) return terminal({ status: 'invalid', error: outcome.invalid, code: outcome.code, requestId: id });
-        // 감사 기록을 먼저 쓴다. 이후 draft 쓰기 전에 실패·중단되면 표식이 남아 차단 유지, 요청 키로 재시도(같은 감사 키).
-        const auditKey = await writeLegacyAudit(op, cls, outcome.close ? 'close-without-apply' : 'none-blocked');
-        if (!outcome.close) {
-          return terminal({ status: 'invalid', error: '복구 근거가 부족하여 Excel 차단을 유지합니다(확인 기록만 남겼습니다).', code: 'legacy-unrecoverable', recoveryNeeded: true, legacyState: cls.state, auditKey, requestId: id });
-        }
-        outcome = { legacyAck: true, auditKey };
+      else if (op.type === 'legacy-apply' || op.type === 'legacy-ack') {
+        // B①-R3(R3-1) 정책 ④ 폐기, B①-R4(R4-1) 수동 종결(legacy-ack) 폐기 — 분류·확인·표식과 무관하게 확정 거부, 데이터·표식 무변경
+        return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, recoveryNeeded: true, legacyReview: true, requestId: id });
       } else {
         record = (await S.get(CONFLICT_PREFIX + op.conflictId))[CONFLICT_PREFIX + op.conflictId];
         ensureOpen(draft, context);
         if (draft.openLegacyReviews?.[op.conflictId]) {
           // 검토 격리된 P1-R2 기록(정책 ②). B①-R(B1-N1): 상세 기록(draftConflictReview)이 없으면 어떤 선택(current 포함)도
           //  적용하지 않는다 — 일반 충돌의 상세 누락(R12)과 같이 missing-conflict·recoveryNeeded, 열린 표식·Q1 차단 유지, 데이터 무변경.
-          //  B①-R3(R3-1·R3-2): 정합이 아니면(누락·손상·불일치·중복) 기존과 같이 missing-conflict, 정합이어도 legacy-unsupported — 어느 쪽도 적용·해결 없음.
+          //  B①-R4(R4-1): 분류는 거부 사유 코드 선택에만 — 정합 형태가 아니면 missing-conflict, 정합 형태여도 legacy-unsupported. 둘 다 recoveryNeeded, 적용·해결 없음.
           const cls = await classifyLegacy(draft, op.conflictId);
           if (cls.state !== 'consistent') {
             // B①-R2(N5): 응답이 유실돼도 회수할 수 있게 종결 결과로 영속(invalid + missing-conflict). 표식·데이터는 그대로.
             return terminal({ status: 'missing-conflict', recoveryNeeded: true, legacyReview: true, legacyState: cls.state, code: 'missing-conflict', requestId: id }, 'invalid');
           }
-          outcome = LEGACY_UNSUPPORTED;
+          return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, recoveryNeeded: true, legacyReview: true, requestId: id });
         } else {
           if (!draft.openConflicts[op.conflictId]) {
             // P1-R5: 열린 충돌이 아니면 해결을 적용하지 않는다(과거 선택값 재적용 금지).
@@ -595,9 +564,9 @@
           }
           if (!Array.isArray(record.items)) {
             // 처리 시작 때 격리되지 않은 열린 P1-R2 기록 → 지금 격리하고 검토 규칙 적용(같은 draft 쓰기로 표식 이동)
+            //  B①-R4(R4-3): 원본 draftConflict 키는 지우지 않는다(검토 사본만 만들고 표식 이동).
             await isolateLegacy(draft, op.conflictId, record);
-            isolatedLegacy = op.conflictId;
-            outcome = LEGACY_UNSUPPORTED;
+            return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, recoveryNeeded: true, legacyReview: true, requestId: id });
           } else {
             record = await ensureGen(op.conflictId, record);
             outcome = applyResolve(draft, op, record, seq);
@@ -643,13 +612,6 @@
         draft.resolved[op.conflictId] = { r: id, at: now() };
         delete draft.openConflicts[op.conflictId];
         if (draft.openLegacyReviews) delete draft.openLegacyReviews[op.conflictId];
-      }
-      if (op.type === 'legacy-ack') {
-        // B①-R3(R3-3): 차단 해제는 이 draft 쓰기로만(감사 기록은 앞에서 선기록). 원본 검토 기록은 보존.
-        draft.resolved[op.reviewId] = { r: id, at: now(), legacyAck: true };
-        delete draft.openLegacyReviews[op.reviewId];
-        result.legacyAck = true;
-        result.auditKey = outcome.auditKey;
       }
       recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId } : {}, h);
       prune(draft, protectedOpsOf(context), context.conflictIds);
@@ -722,6 +684,7 @@
         if (missingRecords.length) logger.warn?.('[에듀파인 품의 도우미] 상세 기록이 없는 열린 충돌(복구 필요)', missingRecords);
         for (const conflictId of [...context.conflictIds]) {
           if (draftNow.openConflicts[conflictId]) continue;
+          if (draftNow.openLegacyReviews?.[conflictId]) continue; // B①-R4(R4-3 ①): 보존된 구형 원본 키 — 삭제·재격리하지 않는다
           if (resolvedEvidence(draftNow, conflictId)) { await safeRemove(CONFLICT_PREFIX + conflictId); continue; }
           if (context.pendingIds.has(conflictId)) continue;
           try {
@@ -729,6 +692,7 @@
           } catch (error) { /* 저장소 오류: 다음 처리 때 다시 분류 */ }
         }
         // P2-2 B①(§14-3-13): 이관 — 열린 P1-R2 기록은 검토 격리(정책 ②), 열린 itemized 기록은 v:2·gen·gen0.
+        //  B①-R4(R4-3): 구형 원본 draftConflict 키는 격리 뒤에도 지우지 않는다(검토 사본 + 표식 이동만).
         //  결정적이라 중간에 멈춰도 다음 처리에서 같은 결과로 이어진다. 저장소 오류는 다음 처리 때 다시 시도.
         try {
           const isolated = [];
@@ -738,10 +702,7 @@
             if (!Array.isArray(record.items)) { await isolateLegacy(draftNow, conflictId, record); isolated.push(conflictId); }
             else await ensureGen(conflictId, record);
           }
-          if (isolated.length) {
-            await S.set({ [KEY]: draftNow });
-            for (const conflictId of isolated) await safeRemove(CONFLICT_PREFIX + conflictId);
-          }
+          if (isolated.length) await S.set({ [KEY]: draftNow });
         } catch (error) {
           if (!error?.storageError) throw error;
         }
@@ -800,5 +761,5 @@
     return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, AUDIT_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
+  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -179,27 +179,29 @@
     const draft = all[KEY] || {};
     const open = draft.openConflicts && typeof draft.openConflicts === 'object' ? draft.openConflicts : null;
     const resolved = draft.resolved || {};
+    // B①-R4(§14-7-9 R4-3): 구형 원본 draftConflict 키는 보존된다 — 구형 검토 표식이 있는 id 는 일반 충돌로 세지 않는다(구형 항목 하나로만).
+    const legacyOpen = draft.openLegacyReviews && typeof draft.openLegacyReviews === 'object' ? draft.openLegacyReviews : {};
     const records = new Map(Object.entries(all)
       .filter(([key, value]) => key.startsWith(CONFLICT_PREFIX) && value)
       .map(([key, value]) => [key.slice(CONFLICT_PREFIX.length), { key, value }]));
     const list = [];
     if (open) {
       for (const [id, mark] of Object.entries(open)) {
+        if (legacyOpen[id]) continue;
         const found = records.get(id);
         if (found) list.push({ key: found.key, id: found.value.id || id, ...found.value });
         else list.push({ key: CONFLICT_PREFIX + id, id, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
       }
     } else {
-      for (const [id, found] of records) if (!resolved[id]) list.push({ key: found.key, id: found.value.id || id, ...found.value });
+      for (const [id, found] of records) if (!resolved[id] && !legacyOpen[id]) list.push({ key: found.key, id: found.value.id || id, ...found.value });
     }
     // P2-2 B①(정책 ②): 검토 격리된 P1-R2 기록(openLegacyReviews)도 미해결로 돌려준다 — 일반 충돌과 구분되게 legacyReview 표식을 달고,
     //  기록 내용(base/local/remote)은 그대로 보여 준다(자동 해결·덮어쓰기 없음). 미해결로 세므로 Excel 차단(Q1)이 유지된다.
-    const legacyOpen = draft.openLegacyReviews && typeof draft.openLegacyReviews === 'object' ? draft.openLegacyReviews : {};
     for (const [id, mark] of Object.entries(legacyOpen)) {
-      // B①-R3(§14-7-7 R3-2): 조정자와 같은 분류(고르지 않음). 표식이 열려 있으면 분류와 무관하게 목록에 남겨 Q1 차단을 유지한다.
-      //  정합이 아니면 missing(복구 필요). digest·gen 은 정리 요청(legacy-ack)이 표시한 대상을 가리키는 근거다.
+      // B①-R3(§14-7-7 R3-2): 조정자와 같은 분류(고르지 않음). B①-R4(R4-1·R4-2): 분류는 표시용 — 표식이 있으면 분류와 무관하게
+      //  recoveryNeeded 로 목록에 남겨 Q1 차단을 유지한다(닫는 경로 없음). 정합 형태가 아니면 missing(정보 불완전).
       const cls = globalThis.HelperUtils.legacyCandidatesOf(all, id, mark);
-      const info = { id, legacyReview: true, legacyState: cls.state, candidateCount: cls.count, candidateKeys: cls.keys, digest: cls.digest, gen: cls.gen, markedAt: mark?.at || null };
+      const info = { id, legacyReview: true, recoveryNeeded: true, legacyState: cls.state, candidateCount: cls.count, candidateKeys: cls.keys, markedAt: mark?.at || null };
       if (cls.state === 'consistent') list.push({ ...cls.candidates[0].value.record, key: cls.keys[0], ...info });
       else list.push({ key: cls.keys[0] || REVIEW_PREFIX + id, ...info, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
     }
@@ -431,22 +433,8 @@
         return result;
       });
     }
-    // B①-R3(R3-3): 구형 기록 적용 없는 검토 종결 요청. 표시한 후보 묶음 digest·표식 gen·사용자 확인을 싣는다(조정자가 다시 판정).
-    async function legacyAck(reviewId, { digest, gen, confirm }) {
-      return enqueue(async () => {
-        let result;
-        try {
-          result = await submit({ type: 'legacy-ack', source: 'editor', reviewId, digest, gen, confirm });
-        } catch (error) {
-          return { status: 'error', error: String(error?.message || error) };
-        }
-        if (result.draft && ['applied', 'duplicate'].includes(result.status)) { adopt(result.draft); emit(); }
-        await refreshConflicts();
-        return result;
-      });
-    }
     return {
-      initialize, markDirty, flush, resolve, legacyAck, refreshConflicts, state,
+      initialize, markDirty, flush, resolve, refreshConflicts, state,
       conflicts: () => conflicts,
       hasUnsaved: () => Boolean(inflight) || Boolean(timer) || Boolean(lastError) || dirty()
     };

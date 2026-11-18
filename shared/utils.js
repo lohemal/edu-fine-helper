@@ -400,13 +400,16 @@
     for (let index = 0; index < text.length; index++) hash = ((hash * 33) ^ text.charCodeAt(index)) >>> 0;
     return hash.toString(36);
   };
-  // B①-R3(§14-7-7 R3-2): 검토 격리된 구형(P1-R2) 충돌 기록의 분류 — 조정자·store 공용. 후보를 고르지 않고 분류만 한다
-  //  (결과는 표시·판정에만 쓰고 값 적용에 쓰지 않는다). all: 저장소 전체 객체, marker: draft.openLegacyReviews[conflictId].
+  // B①-R3(§14-7-7 R3-2): 검토 격리된 구형(P1-R2) 충돌 기록의 분류 — 조정자·store 공용. 후보를 고르지 않고 분류만 한다.
+  //  B①-R4(§14-7-9 R4-2): 분류는 정보 표시·거부 사유 코드에만 쓴다(데이터 적용·차단 해제 판단에 쓰지 않음 — 구형 기록을 닫는 경로가 없다).
+  //  all: 저장소 전체 객체, marker: draft.openLegacyReviews[conflictId].
   //  반환 { state: consistent|mismatch|duplicate|missing|damaged, count, keys, candidates:[{key,value}], digest, gen }
   const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-  const validItemsBox = box => isPlainObject(box) && Array.isArray(box.items) && box.items.every(item => isPlainObject(item) && typeof item.id === 'string' && item.id);
+  // 스냅샷(base·local·remote): items 배열, 각 품목은 객체 + 비어 있지 않은 문자열 id, 스냅샷 안에서 id 중복 없음
+  const validSnapshot = box => isPlainObject(box) && Array.isArray(box.items)
+    && box.items.every(item => isPlainObject(item) && typeof item.id === 'string' && item.id)
+    && new Set(box.items.map(item => item.id)).size === box.items.length;
   const LEGACY_REVIEW_PREFIX = 'draftConflictReview:';
-  const LEGACY_ACK_PHRASE = '현재 데이터 유지';
   const digestOrNull = (prefix, value) => { try { return canonDigestSync(prefix, value); } catch (error) { if (error?.canonCode) return null; throw error; } };
   function legacyCandidatesOf(all, conflictId, marker) {
     const own = LEGACY_REVIEW_PREFIX + conflictId;
@@ -425,7 +428,11 @@
     else {
       const entry = candidates[0].value;
       const record = isPlainObject(entry) ? entry.record : null;
-      if (!isPlainObject(record) || !validItemsBox(record.local) || (record.base !== undefined && !validItemsBox(record.base)) || (record.remote !== undefined && !validItemsBox(record.remote)) || !digest) state = 'damaged';
+      // B①-R4(R4-2, B1R3-N1): P1-R2 는 base·local·remote 전체 버전 기록 — 봉투·record 필수 필드와 세 스냅샷이 모두 온전해야 정합 형태
+      const intact = isPlainObject(entry) && typeof entry.conflictId === 'string' && isPlainObject(record)
+        && typeof record.id === 'string' && typeof record.createdAt === 'string' && typeof record.source === 'string'
+        && ['base', 'local', 'remote'].every(name => validSnapshot(record[name])) && Boolean(digest);
+      if (!intact) state = 'damaged';
       else if (entry.conflictId !== conflictId || record.id !== conflictId) state = 'mismatch';
       else state = 'consistent';
     }
@@ -439,5 +446,5 @@
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, LEGACY_ACK_PHRASE };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf };
 })();
