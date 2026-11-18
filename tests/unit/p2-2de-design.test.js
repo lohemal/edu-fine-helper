@@ -1862,3 +1862,362 @@ test('P2DE-B1R2-N8-EDITOR-MISSING-MESSAGE: 편집기가 표시한 충돌의 상�
   assert.ok(storage.data.draft.openConflicts?.[conflictId], '표식이 사라짐');
   editor.close();
 });
+
+// ======================= B①-R3 (Codex B①-R2 검증 B1R2-N1~N7·WEAK, 사용자 승인 설계 2026-11-18, 계약 §14-7-7) =======================
+// ---- R3-1·R3-2: 구형 기록 분류 매트릭스 × 요청(current·incoming·legacy-apply) — 모두 적용 없음·표식·Q1 유지 ----------------
+const r3Record = (extra = {}) => ({ id: 'L1', createdAt: '2026-11-01T00:00:00.000Z', source: 'editor', base: { items: [plain()] }, local: { items: [plain({ option: 'SET' })] }, remote: { items: [plain()] }, ...extra });
+const r3Envelope = (record = r3Record(), extra = {}) => ({ conflictId: 'L1', kind: 'legacy-p1r2', record, reason: '이전 버전 기록', at: '2026-11-14T00:00:00.000Z', ...extra });
+const R3_CASES = {
+  consistent: { 'draftConflictReview:L1': r3Envelope() },
+  mismatch: { 'draftConflictReview:L1': r3Envelope(r3Record({ id: 'OTHER' })) },
+  duplicate: { 'draftConflictReview:L1': r3Envelope(r3Record({ local: { items: [plain({ option: 'OLD' })] } })), 'draftConflictReview:L1:2': r3Envelope(r3Record({ local: { items: [plain({ option: 'NEW' })] } })) },
+  missing: {},
+  damaged: { 'draftConflictReview:L1': r3Envelope(null) }
+};
+function r3Storage(state) {
+  const current = withM({ option: 'BOX', origin: meta('attr:data-seller=A') });
+  const storage = createStorage({
+    draft: { items: [current], updatedAt: '2026-11-18T00:00:00.000Z', seq: 3, revs: { a: 3 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openLegacyReviews: { L1: { t: 1, at: '2026-11-14T00:00:00.000Z' } } },
+    ...clone(R3_CASES[state])
+  });
+  return { storage, current };
+}
+const reviewSnapshot = storage => clone(Object.fromEntries(storage.keys('draftConflictReview:').map(key => [key, storage.data[key]])));
+async function assertR3Blocked(storage, current, reviewsBefore, label) {
+  assert.ok(storage.data.draft.openLegacyReviews?.L1, `${label}: 검토 표식이 닫힘`);
+  assert.equal(storage.data.draft.resolved?.L1, undefined, `${label}: 해결 증거가 남음`);
+  assert.deepEqual(clone(itemIn(storage)), clone(current), `${label}: 품목·식별 메타데이터가 바뀜`);
+  assert.deepEqual(reviewSnapshot(storage), reviewsBefore, `${label}: 원본 구형 기록이 바뀌거나 지워짐`);
+  assert.deepEqual(storage.keys('draftBackup:'), [], `${label}: 적용 백업이 생김(값 적용)`);
+  const editor = await openEditor(storage);
+  if (editor.$('conflictDialog').open) editor.pressEsc(editor.$('conflictDialog'));
+  await sleep(20);
+  editor.click(editor.$('exportBtn'));
+  await sleep(300);
+  assert.equal(editor.calls.files.length, 0, `${label}: Excel 생성(Q1 우회)`);
+  editor.close();
+}
+const R3_REQUESTS = {
+  current: { type: 'resolve', source: 'editor', conflictId: 'L1', choices: { all: 'current' } },
+  incoming: { type: 'resolve', source: 'editor', conflictId: 'L1', choices: { all: 'incoming' } },
+  'legacy-apply': { type: 'legacy-apply', source: 'editor', reviewId: 'L1', apply: { a: ['option'] } }
+};
+for (const state of Object.keys(R3_CASES)) {
+  for (const [name, request] of Object.entries(R3_REQUESTS)) {
+    test(`P2DE-B1R3-CLASSIFY-${state.toUpperCase()}-${name.toUpperCase()}: 구형 기록 분류 ${state} 는 목록에 그대로 분류되고, ${name} 요청은 적용·해결 없이 거부 — 표식·원본·품목·Q1 차단 유지`, async () => {
+      const { storage, current } = r3Storage(state);
+      const reviewsBefore = reviewSnapshot(storage);
+      const DS = await storeClient(storage);
+      const list = await DS.listConflicts();
+      assert.equal(list.length, 1, '미해결 목록에서 사라짐');
+      assert.equal(list[0].legacyReview, true);
+      assert.equal(list[0].legacyState, state, `분류: ${list[0].legacyState}`);
+      assert.equal(list[0].candidateCount, { consistent: 1, mismatch: 1, duplicate: 2, missing: 0, damaged: 1 }[state], '후보 수');
+      assert.equal(Boolean(list[0].missing), state !== 'consistent', '정합이 아닌데 복구 필요로 표시되지 않음(또는 그 반대)');
+      const result = await DS.submit(clone(request));
+      await settle(storage);
+      assert.ok(!['applied', 'duplicate'].includes(result.status), `${state}·${name}: ${result.status}`);
+      if (name === 'legacy-apply' || state === 'consistent') {
+        assert.equal(result.status, 'invalid');
+        assert.equal(result.code, 'legacy-unsupported', `사유 코드: ${result.code}`);
+      } else {
+        assert.equal(result.status, 'missing-conflict');
+        assert.equal(result.recoveryNeeded, true);
+      }
+      assert.equal(storage.data.draft.done?.[result.requestId]?.s, 'invalid', '확정된 거부(종결)로 기록되지 않음');
+      await assertR3Blocked(storage, current, reviewsBefore, `${state}·${name}`);
+    });
+  }
+}
+
+// ---- R3-3: legacy-ack(적용 없는 검토 종결) ------------------------------------------------------------------------
+const ACK_PHRASE = '현재 데이터 유지';
+async function ackRequest(DS, extra = {}) {
+  const [entry] = await DS.listConflicts();
+  return { type: 'legacy-ack', source: 'editor', reviewId: 'L1', digest: entry?.digest, gen: entry?.gen, confirm: { keepCurrent: true, phrase: ACK_PHRASE }, ...extra };
+}
+const auditKeys = storage => storage.keys('draftLegacyAudit:');
+test('P2DE-B1R3-ACK-CONSISTENT-EDITOR: 정합 기록 + 체크·확인 문구 입력 → 값 적용 없이 검토 종결, 감사 기록·원본 보존, Excel 해제(패널 안내 확인)', async () => {
+  const { storage, current } = r3Storage('consistent');
+  const reviewsBefore = reviewSnapshot(storage);
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.$('conflictDialog').open, 2000);
+  const panel = editor.$('conflictDialog').textContent;
+  assert.match(panel, /자동으로 적용되지 않습니다/, '자동 미적용 안내 없음');
+  assert.match(panel, /후보 기록 1건/, '후보 수 표시 없음');
+  assert.match(panel, /정합/, '분류 표시 없음');
+  assert.match(panel, /2026-11-01/, '구형 기록 생성 시각 표시 없음');
+  assert.match(panel, /내용이 정확하다는 뜻이 아닙니다/, '구조 정합과 내용 정확성을 구분하는 안내 없음');
+  editor.$('legacyKeep').checked = true;
+  editor.type(editor.$('legacyPhrase'), ACK_PHRASE);
+  editor.click(editor.$('legacyAck'));
+  assert.ok(await waitFor(() => !storage.data.draft.openLegacyReviews?.L1, 3000), '명시 확인 뒤에도 검토가 종결되지 않음');
+  assert.deepEqual(clone(itemIn(storage)), clone(current), '종결 때 값이 적용됨');
+  assert.deepEqual(reviewSnapshot(storage), reviewsBefore, '원본 구형 기록이 바뀌거나 지워짐');
+  assert.equal(auditKeys(storage).length, 1, '감사 기록 없음');
+  const audit = storage.data[auditKeys(storage)[0]];
+  assert.equal(audit.conflictId, 'L1');
+  assert.equal(audit.state, 'consistent');
+  assert.deepEqual(audit.keys, ['draftConflictReview:L1']);
+  assert.ok(typeof audit.digest === 'string' && audit.requestId && audit.confirmedAt, `감사 기록 필드 누락: ${JSON.stringify(audit)}`);
+  assert.equal(auditKeys(storage)[0], `draftLegacyAudit:L1:${audit.requestId}`);
+  await sleep(1600);
+  editor.click(editor.$('exportBtn'));
+  await sleep(300);
+  assert.equal(editor.calls.files.length, 1, '종결 뒤 Excel 이 해제되지 않음');
+  editor.close();
+});
+for (const [label, setup] of Object.entries({ '체크 누락': editor => { editor.type(editor.$('legacyPhrase'), ACK_PHRASE); }, '문구 누락': editor => { editor.$('legacyKeep').checked = true; }, '문구 불일치': editor => { editor.$('legacyKeep').checked = true; editor.type(editor.$('legacyPhrase'), '확인'); } })) {
+  test(`P2DE-B1R3-ACK-CONFIRM-MISSING-EDITOR [${label}]: 정합 기록이라도 확인(체크·문구)이 완전하지 않으면 버튼만으로 종결되지 않는다`, async () => {
+    const { storage } = r3Storage('consistent');
+    const editor = await openEditor(storage);
+    await waitFor(() => editor.$('conflictDialog').open, 2000);
+    setup(editor);
+    editor.click(editor.$('legacyAck'));
+    await sleep(400);
+    assert.ok(storage.data.draft.openLegacyReviews?.L1, '확인 없이 검토가 종결됨');
+    assert.equal(auditKeys(storage).length, 0);
+    assert.match(editor.$('conflictSummary').textContent, /확인 문구/, '확인 누락 안내 없음');
+    editor.close();
+  });
+}
+test('P2DE-B1R3-ACK-CONFIRM-MISSING-COORDINATOR: 확인 정보 없이 보낸 legacy-ack 는 조정자가 거부(legacy-confirm-required) — 감사 기록 없음·차단 유지', async () => {
+  const { storage, current } = r3Storage('consistent');
+  const reviewsBefore = reviewSnapshot(storage);
+  const DS = await storeClient(storage);
+  for (const confirm of [undefined, { keepCurrent: true }, { keepCurrent: false, phrase: ACK_PHRASE }, { keepCurrent: true, phrase: '확인' }]) {
+    const result = await DS.submit(await ackRequest(DS, { confirm }));
+    await settle(storage);
+    assert.equal(result.status, 'invalid', `확인 ${JSON.stringify(confirm)}: ${result.status}`);
+    assert.equal(result.code, 'legacy-confirm-required');
+  }
+  assert.equal(auditKeys(storage).length, 0, '확인 없는 요청이 감사 기록을 남김');
+  await assertR3Blocked(storage, current, reviewsBefore, '확인 누락');
+});
+test('P2DE-B1R3-ACK-DIGEST-MISMATCH: 표시한 후보 묶음 digest 가 저장소와 다르면 종결 거부(legacy-digest-mismatch) — 표시 뒤 후보가 늘어난 경우 포함', async () => {
+  const { storage, current } = r3Storage('consistent');
+  const DS = await storeClient(storage);
+  const wrong = await DS.submit(await ackRequest(DS, { digest: 's256:0000000000000000000000000000000000000000000000000000000000000000' }));
+  await settle(storage);
+  assert.equal(wrong.status, 'invalid');
+  assert.equal(wrong.code, 'legacy-digest-mismatch');
+  const shown = await ackRequest(DS); // 편집기가 표시한 시점의 digest
+  await storage.set({ 'draftConflictReview:L1:2': r3Envelope(r3Record({ local: { items: [plain({ option: 'NEW' })] } })) });
+  const raced = await DS.submit(shown);
+  await settle(storage);
+  assert.equal(raced.status, 'invalid', `표시 뒤 후보 변경인데 ${raced.status}`);
+  assert.equal(raced.code, 'legacy-digest-mismatch');
+  assert.equal(auditKeys(storage).length, 0);
+  await assertR3Blocked(storage, current, reviewSnapshot(storage), 'digest 불일치');
+});
+test('P2DE-B1R3-ACK-GEN-MISMATCH: 표시한 표식 세대(gen)가 저장소와 다르면 종결 거부(legacy-gen-mismatch) — 표식이 다시 만들어진 경우 포함', async () => {
+  const { storage, current } = r3Storage('consistent');
+  const reviewsBefore = reviewSnapshot(storage);
+  const DS = await storeClient(storage);
+  const shown = await ackRequest(DS);
+  const draft = clone(storage.data.draft);
+  draft.openLegacyReviews.L1 = { t: 1, at: '2026-11-18T09:00:00.000Z' }; // 다시 격리된 표식
+  await storage.set({ draft });
+  const result = await DS.submit(shown);
+  await settle(storage);
+  assert.equal(result.status, 'invalid', `세대 불일치인데 ${result.status}`);
+  assert.equal(result.code, 'legacy-gen-mismatch');
+  const forged = await DS.submit(await ackRequest(DS, { gen: 's256:1111111111111111111111111111111111111111111111111111111111111111' }));
+  await settle(storage);
+  assert.equal(forged.code, 'legacy-gen-mismatch');
+  assert.equal(auditKeys(storage).length, 0);
+  await assertR3Blocked(storage, current, reviewsBefore, 'gen 불일치');
+});
+for (const state of ['mismatch', 'duplicate', 'missing', 'damaged']) {
+  test(`P2DE-B1R3-ACK-UNRECOVERABLE-${state.toUpperCase()}: 정합이 아닌 구형 기록은 명시 확인을 해도 감사 기록만 남고 Excel 차단 유지(legacy-unrecoverable)`, async () => {
+    const { storage, current } = r3Storage(state);
+    const reviewsBefore = reviewSnapshot(storage);
+    const DS = await storeClient(storage);
+    const result = await DS.submit(await ackRequest(DS));
+    await settle(storage);
+    assert.equal(result.status, 'invalid', `${state}: ${result.status}`);
+    assert.equal(result.code, 'legacy-unrecoverable');
+    assert.equal(auditKeys(storage).length, 1, '확인 감사 기록 없음');
+    assert.equal(storage.data[auditKeys(storage)[0]].state, state);
+    await assertR3Blocked(storage, current, reviewsBefore, `${state} 확인`);
+  });
+}
+test('P2DE-B1R3-ACK-UNRECOVERABLE-EDITOR: 비정합 기록 패널은 "복구 근거가 부족하여 Excel 차단을 유지" 안내 — 확인해도 차단 유지', async () => {
+  const { storage } = r3Storage('duplicate');
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.$('conflictDialog').open, 2000);
+  assert.match(editor.$('conflictDialog').textContent, /후보 기록 2건/);
+  assert.match(editor.$('conflictDialog').textContent, /복구 근거가 부족하여 Excel 차단을 유지합니다/);
+  editor.$('legacyKeep').checked = true;
+  editor.type(editor.$('legacyPhrase'), ACK_PHRASE);
+  editor.click(editor.$('legacyAck'));
+  assert.ok(await waitFor(() => auditKeys(storage).length === 1, 3000), '감사 기록 없음');
+  await sleep(200);
+  assert.ok(storage.data.draft.openLegacyReviews?.L1, '비정합 기록 차단이 해제됨');
+  assert.match(editor.$('conflictSummary').textContent, /Excel 차단을 유지/);
+  editor.close();
+});
+test('P2DE-B1R3-ACK-AUDIT-THEN-DRAFT-FAIL: 감사 선기록 뒤 draft 쓰기가 실패하면 그 사이 차단 유지, 재시도는 같은 감사 키·효과 1회', async () => {
+  const { storage, current } = r3Storage('consistent');
+  const DS = await storeClient(storage);
+  const request = await ackRequest(DS, { requestId: DS.newRequestId() });
+  let failures = 0;
+  let openWhileAudited = null;
+  storage.failWhen = value => {
+    if (failures < 2 && 'draft' in value && auditKeys(storage).length === 1) {
+      failures++;
+      openWhileAudited = Boolean(storage.data.draft.openLegacyReviews?.L1);
+      return true;
+    }
+    return false;
+  };
+  await DS.submit(request, { timeout: 300 });
+  storage.failWhen = null;
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  assert.ok(await waitFor(() => !storage.data.draft.openLegacyReviews?.L1, 8000), '재시도 뒤에도 종결되지 않음');
+  assert.ok(failures >= 1, '전제: 감사 기록 뒤 draft 쓰기 실패 주입');
+  assert.equal(openWhileAudited, true, '감사 기록만 있는 상태에서 차단이 해제됨');
+  assert.equal(auditKeys(storage).length, 1, '재시도가 감사 기록을 중복 생성');
+  assert.equal(storage.data.draft.done[request.requestId]?.s, 'applied');
+  assert.deepEqual(clone(itemIn(storage)), clone(current));
+  const again = await DS.submit(request);
+  assert.equal(again.status, 'duplicate', `같은 요청 재전송: ${again.status}`);
+  assert.equal(auditKeys(storage).length, 1);
+});
+test('P2DE-B1R3-ACK-AUDIT-THEN-RESTART: 감사 선기록 직후 worker 가 중단돼도 차단 유지, 재시작 뒤 같은 요청으로 종결(감사 키 1개)', async () => {
+  const { storage } = r3Storage('consistent');
+  const DS = await storeClient(storage);
+  const request = await ackRequest(DS, { requestId: DS.newRequestId() });
+  storage.afterSet = value => {
+    if (Object.keys(value).some(key => key.startsWith('draftLegacyAudit:'))) { storage.afterSet = null; storage.worker.kill(); }
+  };
+  await DS.submit(request, { timeout: 300 });
+  await sleep(100);
+  assert.equal(auditKeys(storage).length, 1, '전제: 감사 기록 뒤 중단');
+  assert.ok(storage.data.draft.openLegacyReviews?.L1, '중단 시점에 차단이 해제됨');
+  assert.ok(storage.data[`draftOp:${request.requestId}`], '중단 뒤 요청 키가 사라짐(재시도 불가)');
+  // Q1 판정 원천(편집기 Excel 직전 재조회와 같은 listConflicts) — worker 를 다시 살리지 않고 확인
+  const pendingList = await DS.listConflicts();
+  assert.equal(pendingList.length, 1, '감사 기록만 있는 상태에서 Q1 차단 목록이 비었음');
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  assert.ok(await waitFor(() => !storage.data.draft.openLegacyReviews?.L1, 3000), '재시작 뒤 종결되지 않음');
+  assert.equal(auditKeys(storage).length, 1);
+});
+
+// ---- R3-4: 응답 유실 회수 C4-5 단일 규칙(B1R2-N3·N4·WEAK) ---------------------------------------------------------
+function hashlessStorage(requestId, entry) {
+  return createStorage({ draft: { items: [], updatedAt: '2026-11-18T00:00:00.000Z', seq: 1, revs: {}, done: { [requestId]: { t: 0, h: null, ...entry } }, resolved: {}, appliedOps: entry.s === 'applied' ? [requestId] : [], opResults: entry.s === 'applied' ? {} : { [requestId]: { status: entry.s, error: '옛 요청 오류', code: entry.e, requestId } }, openConflicts: {} } });
+}
+test('P2DE-B1R3-N3-HASHLESS-FAILURE-LOST: hash 없는 구형 실패 기록에 다른 내용을 같은 requestId 로 보내고 응답이 유실되면 옛 실패가 아니라 unverified', async () => {
+  const requestId = `r1-${Date.now().toString(36)}-hashless-fail`;
+  const storage = hashlessStorage(requestId, { s: 'invalid', e: 'old-reason' });
+  const { DS } = await popupWithLostResponse(storage);
+  const result = await DS.submit(collideOp(requestId, '새 내용'));
+  assert.equal(result.status, 'error', `옛 실패를 새 요청 결과로 귀속: ${result.status}/${result.code}`);
+  assert.equal(result.unverified, true);
+  assert.notEqual(result.code, 'old-reason');
+  assert.deepEqual(storage.data.draft.items, [], '새 내용이 적용됨');
+});
+test('P2DE-B1R3-N3-HASHLESS-FAILURE-DIRECT: hash 없는 구형 실패 기록에 대한 직접 응답도 unverified 로 바꾼다(옛 실패 사유 귀속 금지)', async () => {
+  const requestId = `r1-${Date.now().toString(36)}-hashless-direct`;
+  const storage = hashlessStorage(requestId, { s: 'invalid', e: 'old-reason' });
+  const DS = await storeClient(storage);
+  const result = await DS.submit(collideOp(requestId, '새 내용'));
+  assert.equal(result.status, 'error', `직접 응답: ${result.status}/${result.code}`);
+  assert.equal(result.unverified, true);
+});
+test('P2DE-B1R3-WEAK-POPUP-HASHLESS-APPLIED-DIRECT: hash 없는 적용 기록(h:null,s:applied)과 같은 requestId 의 popup 가져오기 직접 응답은 저장 성공으로 표시하지 않는다', async () => {
+  const requestId = `r1-${Date.now().toString(36)}-hashless-popup`;
+  const storage = hashlessStorage(requestId, { s: 'applied' });
+  const popup = await openPopup(storage, { ok: true, ...extract(sellerCart('A', '3,000원')) });
+  popup.window.DraftStore.newRequestId = () => requestId;
+  await popup.importCart();
+  assert.ok(!/저장했습니다/.test(popup.message()), `검증 불가를 성공으로 표시: ${popup.message()}`);
+  assert.match(popup.message(), /확인하지 못했습니다/);
+  popup.close();
+});
+test('P2DE-B1R3-WEAK-POPUP-HASHLESS-APPLIED-DELAYED: 지연 수신한 hash 없는 적용 기록(h:null,s:applied)도 popup 은 저장 성공으로 표시하지 않는다', async () => {
+  const storage = createStorage();
+  const popup = await openPopup(storage, { ok: true, ...extract(sellerCart('A', '3,000원')) });
+  popup.window.chrome.runtime.sendMessage = async () => null;
+  storage.afterSet = value => {
+    for (const [key, op] of Object.entries(value)) {
+      if (!key.startsWith('draftOp:')) continue;
+      storage.afterSet = null;
+      setTimeout(async () => {
+        const draft = clone(storage.data.draft || { items: [] });
+        draft.done = { ...(draft.done || {}), [op.requestId]: { t: Date.now(), h: null, s: 'applied' } };
+        draft.appliedOps = [...(draft.appliedOps || []), op.requestId];
+        draft.opResults = { ...(draft.opResults || {}), [op.requestId]: { status: 'applied', requestId: op.requestId, added: 1, skipped: 0 } };
+        await storage.remove(key);
+        await storage.set({ draft });
+      }, 400);
+    }
+  };
+  await popup.importCart();
+  assert.ok(await waitFor(() => !/아직 처리되지 않았습니다/.test(popup.message()), 3000), '지연 결과를 받지 못함');
+  assert.ok(!/저장했습니다/.test(popup.message()), `검증 불가를 성공으로 표시: ${popup.message()}`);
+  assert.match(popup.message(), /확인하지 못했습니다/);
+  popup.close();
+});
+
+// ---- R3-5: watchApplied 해제 뒤 callback 없음(B1R2-N5)·보낸 요청 기억 상한 200(B1R2-N7) --------------------------
+test('P2DE-B1R3-N5-WATCH-UNSUBSCRIBE: watchApplied 해제 뒤 끝난 초기 조회는 callback 을 부르지 않는다', async () => {
+  const { DS, w, requestId, process } = await pendingInvalidResolve();
+  await process();
+  const realGet = w.chrome.storage.local.get;
+  w.chrome.storage.local.get = async key => { await sleep(100); return realGet(key); };
+  const calls = [];
+  const stop = DS.watchApplied(requestId, result => calls.push(result.status));
+  stop();
+  await sleep(300);
+  w.chrome.storage.local.get = realGet;
+  assert.deepEqual(calls, [], `해제 뒤 callback 호출: ${JSON.stringify(calls)}`);
+});
+test('P2DE-B1R3-N7-SUBMITTED-BOUND-200: 보낸 요청 기억은 정확히 200건 — 201번째를 보내면 가장 오래된 1건만 잊는다(잊은 요청은 unverified)', async () => {
+  const storage = createStorage();
+  const popup = await openPopup(storage, { ok: true, mall: 'G마켓', items: [] });
+  const w = popup.window;
+  w.chrome.runtime.sendMessage = async () => null;
+  const DS = w.DraftStore;
+  const ops = [];
+  for (let n = 0; n < 201; n++) {
+    const op = collideOp(DS.newRequestId(), `기억 ${n}`);
+    ops.push(op);
+    assert.equal((await DS.submit(op, { timeout: 0, confirmWait: 0 })).status, 'pending');
+  }
+  const U = w.HelperUtils;
+  const draft = clone(storage.data.draft || { items: [], seq: 0, revs: {}, done: {}, resolved: {}, appliedOps: [], opResults: {} });
+  draft.done = draft.done || {};
+  draft.opResults = draft.opResults || {};
+  for (const op of [ops[0], ops[1]]) {
+    draft.done[op.requestId] = { t: Date.now(), h: U.canonDigestSync('op:v1', U.opContent(op)), hv: 2, s: 'applied' };
+    draft.opResults[op.requestId] = { status: 'applied', requestId: op.requestId, added: 1, skipped: 0 };
+  }
+  await storage.set({ draft });
+  const seen = {};
+  DS.watchApplied(ops[0].requestId, result => { seen.first = result; });
+  DS.watchApplied(ops[1].requestId, result => { seen.second = result; });
+  await sleep(200);
+  assert.equal(seen.second?.status, 'applied', `200번째 이내 요청을 잊음: ${seen.second?.status}`);
+  assert.equal(seen.first?.status, 'error', `201번째 제출 뒤에도 가장 오래된 요청을 기억(상한 201): ${seen.first?.status}`);
+  assert.equal(seen.first?.unverified, true);
+  popup.close();
+});
+
+// ---- R3-6: popup 재실행은 실제 저장 상태를 새로 읽고 과거 성공 안내를 보여 주지 않는다(B1R2-N6 — 한계 기록의 근거) -------
+test('P2DE-B1R3-N6-POPUP-REOPEN-FRESH: 가져오기 성공 뒤 popup 을 닫고 저장소가 바뀐 다음 다시 열면 현재 품목 수를 새로 읽고 이전 "저장했습니다" 안내는 없다', async () => {
+  const storage = createStorage();
+  const first = await openPopup(storage, { ok: true, ...extract(sellerCart('A', '3,000원')) });
+  await first.importCart();
+  assert.match(first.message(), /저장했습니다/, '전제: 가져오기 성공');
+  first.close();
+  const draft = clone(storage.data.draft);
+  draft.items = [];
+  await storage.set({ draft });
+  const again = await openPopup(storage, { ok: true, mall: 'G마켓', items: [] });
+  await sleep(50);
+  assert.ok(!/저장했습니다/.test(again.message()), `다시 연 popup 이 과거 성공 안내를 표시: ${again.message()}`);
+  assert.equal(again.$('itemCount').textContent, '0개', '다시 연 popup 이 현재 저장 상태를 읽지 않음');
+  again.close();
+});
