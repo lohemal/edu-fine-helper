@@ -142,7 +142,7 @@ test('R10: 충돌 창을 닫거나 Esc 를 눌러도 기록은 남고, 해결 �
 // ---- R10-2: 복수 충돌 기록 ----------------------------------------------------------
 const item = (id, name, extra = {}) => ({ id, selected: true, name, option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '', ...extra });
 const record = (id, createdAt, itemId, incomingName, currentName, currentRev) => ({
-  id, createdAt, source: 'editor', requestId: id,
+  id, createdAt, source: 'editor', requestId: id, opType: 'patch',
   items: [{ itemId, kind: 'both-modified', incoming: item(itemId, incomingName), current: item(itemId, currentName), currentRev }]
 });
 function twoConflictStorage() {

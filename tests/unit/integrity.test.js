@@ -6,7 +6,7 @@ const { createStorage, openEditor, openPopup, extraction, P1_ITEMS, sleep, waitF
 
 const ITEMS = () => P1_ITEMS().filter(item => !item.shipping); // 배송비 경고 없이 바로 내보낼 수 있는 품목
 const record = (id, name, itemId = 'p2') => ({
-  id, createdAt: '2026-11-14T01:00:00.000Z', source: 'editor', requestId: id,
+  id, createdAt: '2026-11-14T01:00:00.000Z', source: 'editor', requestId: id, opType: 'patch',
   items: [{ itemId, kind: 'both-modified', incoming: { ...ITEMS().find(item => item.id === itemId), name }, current: ITEMS().find(item => item.id === itemId), currentRev: 0 }]
 });
 const draftWith = extra => ({ items: ITEMS(), updatedAt: '2026-11-14T00:00:00.000Z', seq: 5, revs: {}, done: {}, resolved: {}, appliedOps: [], opResults: {}, ...extra });

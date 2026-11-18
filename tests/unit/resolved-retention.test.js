@@ -135,7 +135,7 @@ test('R10-4: 해결 이력 1000건 뒤 편집기 Excel 은 과거 충돌 재등�
 });
 
 // ---- 직접 구성한 저장 상태 -------------------------------------------------------------------
-const record = (id, name) => ({ id, createdAt: '2026-01-01T00:00:00.000Z', source: 'editor', requestId: id, items: [{ itemId: 'p2', kind: 'both-modified', incoming: { ...P2(), name }, current: P2(), currentRev: 0 }] });
+const record = (id, name) => ({ id, createdAt: '2026-01-01T00:00:00.000Z', source: 'editor', requestId: id, opType: 'patch', items: [{ itemId: 'p2', kind: 'both-modified', incoming: { ...P2(), name }, current: P2(), currentRev: 0 }] });
 const draftWith = extra => ({ items: P1_ITEMS(), updatedAt: '2026-11-14T00:00:00.000Z', seq: 2000, revs: {}, done: {}, resolved: {}, appliedOps: [], opResults: {}, ...extra });
 
 test('R10-4: 완료 기록(done)에 해결 증거가 있고 resolved 캐시만 없어진 충돌 키는 해결된 것으로 정리한다', async () => {

@@ -208,7 +208,7 @@ test('R10-4: 해결 후 충돌 키·요청 키 삭제가 실패해도 해결 완
 test('R10-4: 해결 완료 증거가 없는 충돌 키는 기록이 남아 있는 한 지우지 않는다', async () => {
   const storage = createStorage({
     ...seedDraft(P1_ITEMS()),
-    'draftConflict:orphan': { id: 'orphan', createdAt: '2026-11-14T00:00:00.000Z', source: 'editor', items: [{ itemId: 'p2', kind: 'both-modified', incoming: { ...P1_ITEMS()[2], name: '보존된 값' }, current: P1_ITEMS()[2], currentRev: 0 }] }
+    'draftConflict:orphan': { id: 'orphan', createdAt: '2026-11-14T00:00:00.000Z', source: 'editor', requestId: 'orphan', opType: 'patch', items: [{ itemId: 'p2', kind: 'both-modified', incoming: { ...P1_ITEMS()[2], name: '보존된 값' }, current: P1_ITEMS()[2], currentRev: 0 }] }
   });
   const DS = await client(storage);
   addFillers(storage, 120, Date.now() + 1);
