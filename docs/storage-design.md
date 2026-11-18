@@ -1574,6 +1574,27 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 
 - 확인했지만 기대값이 바뀌지 않는 구형 관련 테스트: `P2DE-POLICY2-LEGACY-ISOLATE`(적용 안 됨만 단언), `P2DE-UPG-LEGACY-ISOLATE`, `P2DE-B1-LEGACY-LIST-AND-BLOCK`(정합 기록은 record 내용을 그대로 펼쳐 목록에 둠), `P2DE-B1R-N1-MISSING-LEGACY-CURRENT`·`-INCOMING`·`-APPLY 대조`, `P2DE-B1R-N4-QUEUE-NOTICE-LEGACY`, `P2DE-B1R2-N1-LEGACY-*` 12건(전부 비정합 → missing-conflict 유지), `P2DE-B1R2-N1-LEGACY-APPLY-DAMAGED`(적용 안 됨만 단언), `P2DE-B1R2-N5-MISSING-LEGACY-LOST`(누락 → missing-conflict 유지), `P2DE-B1R2-N7-LEGACY-NOTICE-LIVE`, `P2DE-B1R-N2-EDITOR-INFLIGHT-TERMINAL`·`P2DE-B1R2-N4-POPUP-DELAYED-UNVERIFIED`(보낸 뒤 생긴 hash 없는 실패 → R3-4(b) 그대로). 다른 테스트 파일(P1·P2-1·identity)에는 구형 P1-R2 기록 처리를 다루는 테스트가 없다.
 
+#### 14-7-8. B①-R3 구현 기록 (2026-11-18, 14-7-7 계약 R3-1~R3-7)
+
+> 순서: 계약·테스트 영향 목록(14-7-7) → 재현 테스트 36건(수정 전 34 실패) → 구현. 저장 형식(`done`·`opResults` 구조, hv, 일반 충돌 기록 형식) 변경 없음. 새 저장 키는 감사 기록 `draftLegacyAudit:<conflictId>:<requestId>` 하나. manifest·content·background·popup 변경 없음.
+
+| 결함·결정 | 수정(파일·함수) | 재현 테스트 |
+|---|---|---|
+| B1R2-N1·N2(High) 봉투·record id 불일치 / 같은 id 의 복수 후보 임의 선택 | `utils.legacyCandidatesOf`(신설, `legacyReviewOf` 제거) — 후보를 고르지 않고 5분류(consistent·mismatch·duplicate·missing·damaged)·digest·gen. `coordinator.classifyLegacy`·`store.listConflicts` 공용. 정합이 아니면 `missing:true`, 표식이 열려 있으면 분류와 무관하게 목록 유지(Q1) | `P2DE-B1R3-CLASSIFY-{5분류}-{CURRENT·INCOMING·LEGACY-APPLY}` 15건 |
+| 정책 ④ 폐기(사용자 승인) | `coordinator.applyOne`: `legacy-apply` → 종결 invalid `legacy-unsupported`(분류 무관). 열린 구형 검토의 `resolve` → 정합이면 `legacy-unsupported`, 아니면 `missing-conflict`. `applyLegacyApply`·`applyLegacyReviewResolve`·`LEGACY_USER_FIELDS` 제거 | 위 15건, 영향 목록 3건 |
+| 정리 패널·legacy-ack(조건부 승인) | `coordinator.legacyAckOutcome`·`writeLegacyAudit`·적용 경로(`resolved[id].legacyAck`, 표식 제거), `store.createEditorSync.legacyAck`, `editor.renderLegacyPanel`·`ackLegacy`(구형 기록일 때 기존 선택 버튼 숨김, 패널은 기존 `conflictSummary`·`conflictBody` 영역 — html·css 변경 없음). `utils.LEGACY_ACK_PHRASE`, `OP_CONTENT_FIELDS` 에 `digest`·`confirm` 추가(새 요청 종류만 사용 — 기존 요청 hash 불변) | `P2DE-B1R3-ACK-CONSISTENT-EDITOR`, `-ACK-CONFIRM-MISSING-EDITOR`×3, `-ACK-CONFIRM-MISSING-COORDINATOR`, `-ACK-DIGEST-MISMATCH`, `-ACK-GEN-MISMATCH`, `-ACK-UNRECOVERABLE-{4분류}`, `-ACK-UNRECOVERABLE-EDITOR` |
+| 감사·차단 해제 원자성 | 감사 선기록(결정적 키, 있으면 재기록 안 함) → draft 쓰기(표식 제거)로만 해제. 실패·중단 시 요청 키가 남아 재시도 | `-ACK-AUDIT-THEN-DRAFT-FAIL`(draft 쓰기 2회 실패 주입: 실패 중 표식 열림, 재시도 뒤 종결, 감사 키 1개, 재전송 duplicate), `-ACK-AUDIT-THEN-RESTART`(감사 직후 worker 중단: 표식·요청 키 유지, Q1 목록 1건, 재시작 뒤 종결, 감사 키 1개) |
+| B1R2-N3·N4 C4-5 단일 규칙 | `store.recoverResult`: h 없음 → 보낸 뒤 생긴 실패만 그대로, 그 밖(구형·남의 요청·h 없는 성공)은 `unverifiedResult`(code `request-content-unverifiable`). h 있음 + 이 페이지가 보내지 않음 → unverified. `submit` 직접 응답: 보내기 전부터 h 없는 완료 기록이 있었으면 unverified. 조정자 응답 규칙은 바꾸지 않음(P1 호환) — store 가 유일한 요청자 API | `P2DE-B1R3-N3-HASHLESS-FAILURE-LOST`·`-DIRECT` |
+| WEAK popup h 없는 적용 | (위 규칙) popup 직접·지연 모두 "확인하지 못했습니다" | `P2DE-B1R3-WEAK-POPUP-HASHLESS-APPLIED-DIRECT`·`-DELAYED` |
+| B1R2-N5 | `store.watchApplied`: 해제 시 `cancelled` 표시 | `P2DE-B1R3-N5-WATCH-UNSUBSCRIBE` |
+| B1R2-N7 | `store.rememberSubmitted`: `MAX_SUBMITTED=200`, 추가 전에 비움(같은 id 는 갱신) | `P2DE-B1R3-N7-SUBMITTED-BOUND-200` |
+| B1R2-N6(범위 제외) | 코드 변경 없음 — 한계는 14-7-7 R3-6 에 기록 | `P2DE-B1R3-N6-POPUP-REOPEN-FRESH`(현재 동작 근거, 수정 전부터 통과) |
+
+- 테스트 영향 목록(14-7-7 R3-7)의 4건만 기대값을 바꿨다: `P2DE-DEC4-LEGACY-USER-FIELDS-ONLY`, `P2DE-B1-LEGACY-KEEP-CURRENT-CLOSES`, `P2DE-B1-LEGACY-INCOMING-REFUSED-EDITOR`, `P2DE-B1R-N2-WATCH-TERMINAL-ONCE`. 나머지 구형 관련 테스트는 기대값 그대로 통과.
+- 개발·테스트 환경 정리 절차: `docs/dev-legacy-reset.md`(제품 코드 아님, 표식만 정리·원본/감사/백업/품목 보존·사전 백업·사후 검증).
+- **잔여:** 조정자 직접 응답은 h 없는 완료 기록을 여전히 같은 요청으로 본다(store 가 검증 불가로 바꿈 — 확장 밖 요청자는 없음). 정리 패널은 정합 기록의 편집기 버전 품목만 요약하고(최대 5개), 기반(base)·원격(remote) 버전은 보여 주지 않는다. 실제 MV3 확장 페이지·service worker 동작은 미검증.
+- **결과:** 전체 3회 모두 690/584/106 — B①-R2(654/548/106) 대비 실패 이름 집합 동일(106건, 모두 다른 단위 소유 의도 실패), 신규 36건 3회 모두 통과, 예상 밖 0.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
