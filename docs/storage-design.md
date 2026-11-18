@@ -1697,6 +1697,56 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - **남는 구간(14-7-11 R5-1):** 확장 밖 직접 저장소 수정, 동시 service worker 인스턴스(MV3 계약상 없음, 실제 런타임 미검증).
 - **결과:** 전체 3회 모두 795/689/106 — B①-R4(776/670/106) 대비 실패 이름 집합 동일(106건), 신규 19건 3회 모두 통과, 예상 밖 0.
 
+#### 14-7-13. B①-R6 저장 계약 — 키 존재·정상 기록 판별·구형 흔적 fail-closed (2026-11-18, 사용자 결정 D-1~D-4, Codex B①-R5 검증 B1R5-N1·N2·T1, 반례 45건)
+
+> 저장 형식 변경 없음(새 키·필드·마이그레이션 없음). 기존 `draftConflict:<id>`·`draftConflictReview:*`·`draft.openConflicts`·`draft.openLegacyReviews`·`done`·`opResults`·`draftOpRejected:*` 를 그대로 쓴다.
+
+**불변식**
+
+| ID | 계약 |
+|---|---|
+| I1 키 존재 우선 | 저장소 조회 결과에 `draftConflict:<id>` **키가 있으면**(값이 null·false·0·''·손상이어도) 점유다. 값의 truthy 로 판단하지 않는다(`Object.prototype.hasOwnProperty`). |
+| I2 쓰기 금지 기본값 | 점유 키에는 새 값을 쓰거나 지우지 않는다. 예외는 아래 "정상 일반 충돌 기록"에 대한 기존 P1·B① 경로(해결 뒤 정리, 해결 증거·고아 일반 검토 격리, 세대 이관 `ensureGen`, stale 갱신)뿐이다. |
+| I3 재처리 동일성 확인(D-1) | 아래 I3 조건이 모두 맞을 때만 기존 충돌 키를 "같은 요청의 앞선 선기록"으로 보고 재처리를 계속한다. 이것은 **생성자 소유권의 증명이 아니라 재처리 동일성 확인**이다. |
+| I4 동일 기록 무재작성 | I3 이 맞아도 충돌 키를 다시 쓰지 않고 draft 쓰기(2단계)만 한다. |
+| I5 원본 보존 | 정상 일반 충돌 기록이 아닌 `draftConflict:` 값(P1-R2 형식·판별 불능·손상)은 해결 증거·완료 기록·표식·대기 요청과 무관하게 삭제·덮어쓰지 않는다. |
+| I6 구형 흔적 폐쇄성 | 판별 불능 원본 키, `kind:'legacy-p1r2'` 검토 사본, `openLegacyReviews` 표식 중 하나라도 있으면 recoveryNeeded·Q1 차단. 표식이 빠졌으면 조정자가 표식을 복구하고, 복구 전에도 store 가 차단한다. |
+| I7 원자 격리 | 구형 검토 사본과 표식(갱신 draft)은 **한 번의 `chrome.storage.local.set`** 으로 쓴다. 원본은 쓰기·지우기 대상이 아니다. |
+| I8 반복 멱등 | 같은 원본의 반복 감지·재시작은 사본 1개·표식 1개·Q1 1건. 사본 중복 확인은 canonical 비교(계산 불가면 JSON 문자열 비교). 감사 기록 없음. |
+| I9 거부 입력 보존 | 점유 거부 전에 요청 원문을 `draftOpRejected:*` 에 1회 보관. 보관 실패면 저장소 오류로 요청 키를 남기고 대기열 blocked. |
+| I10 데이터 영역 분리 | 구형 기록·일반 충돌 기록·현재 품목·메타데이터를 병합·대체하지 않는다. 점유 거부는 적용 계산한 메모리 draft 를 버린다. |
+| I11 Q1 fail-closed | 표식 컨테이너 손상·사본만·원본만·중간 실패·조회 실패 모두 Excel 차단. |
+| I12 완료 증거보다 구형 우선 | `resolved`·`done[*].c` 는 정상 일반 충돌 기록 정리 근거일 뿐, 구형·판별 불능 원본 삭제 권한이 아니다. |
+| I13 단일 writer 범위 | 직렬화는 한 service worker 인스턴스의 조정자 `enqueue` 체인 안 제품 요청에만 성립한다. chrome.storage 에는 비교·교환(CAS)이 없어 외부 저장소 변경(개발자 콘솔·복구 도구)과 동시 service worker 의 쓰기는 막지 못한다. 쓰기 뒤 재읽기는 탐지만 한다(되돌리지 못함). |
+
+**D-3 정상 일반 충돌 기록(`HelperUtils.isRegularConflictRecord(value, id)`) — 엄격 판별.** 근거: P1-R3 첫 조정자(9859a40)부터 충돌 기록을 쓰는 유일한 생성 경로(`applyOne` 선기록)는 `{ id: op.requestId, createdAt, source, requestId: op.requestId, opType: op.type, items }` 를 쓰고, B①(649fc0d)부터 `v:2·createdSeq·metaSchema:1·gen·gen0` 를 더한다(gen 계산 불가면 v·gen·gen0 없음). 기존 기록의 세대 이관(`ensureGen`)은 `v:2·gen·gen0·mig` 를, stale 갱신은 `refreshedAt`·`gen` 을 더하며 둘 다 기존 필드를 그대로 펼친다(`{...record}`) → **모든 경로에서 `id === requestId === 키 id`** 가 보장된다(업그레이드 fixture C1·C2·D1 도 같음). 필수:
+1. 평범한 객체
+2. `id` = 키 id(비어 있지 않은 문자열), `requestId` = 키 id
+3. `createdAt`·`source` 문자열
+4. `opType` ∈ {`patch`, `import`}(충돌을 만드는 요청 종류)
+5. `items` 비어 있지 않은 배열, 각 항목은 평범한 객체 + `itemId` 비어 있지 않은 문자열 + `kind` ∈ {`both-modified`, `deleted-elsewhere`, `deleted-here`, `both-added`, `import-replace`} + `current`·`incoming` 은 없거나 null·평범한 객체 + `currentRev`·`baseRev` 는 없거나 null·유한 수
+6. B① 추가 필드는 있으면 형식 검사: `v === 2`, `gen` 문자열, `gen0` 문자열 또는 null, `createdSeq` 정수, `metaSchema === 1`, `mig` 문자열, `refreshedAt` 문자열
+- 하나라도 어긋나면 **구형·판별 불능**: 원본 보존(I5), 구형 원자 격리(I7, 사본 kind 는 기존 `legacy-p1r2` — "정상 기록이 아닌 격리 대상" 의미), recoveryNeeded·Q1(I6). 해결·적용 불가(B①-R4 정책).
+- 적용 위치: 처리 시작 분류(고아 기록), 열린 목록 없는 이전 데이터(`ensureOpen`), 해결 요청(열린·열리지 않은 충돌 모두), `done.c` 정리, 해결 증거 정리, 세대 이관, 새 충돌 키 재처리(I3), store 목록.
+
+**D-1 I3 재처리 동일성 확인 조건(모두 필요, 하나라도 확인 불가면 안전 거부 `conflict-key-occupied`)**
+1. 기존 값이 D-3 정상 일반 충돌 기록
+2. 같은 id 의 `openLegacyReviews`·`openConflicts`·`resolved` 표식 없음
+3. 대기 요청 키 `draftOp:<id>` 가 있고 그 원문의 hv:2 가 지금 처리 중인 요청의 hv:2 와 같음
+4. 지금 draft 로 다시 계산한 충돌 기록 전체(`id·createdAt·source·requestId·opType·items·v·createdSeq·metaSchema·gen·gen0`)의 canonical 문자열이 기존 값의 canonical 문자열과 같음(canonical 계산 실패 → 거부)
+- 맞으면 충돌 키를 쓰지 않고(I4) draft 쓰기만 한다. 다른 요청의 기록은 위 1~4 를 동시에 만족할 수 없으므로 덮어쓰는 경로가 없다(같은 바이트면 쓰지 않으므로 바뀌지도 않는다).
+
+**D-2 컨테이너 손상** — `draft.openConflicts` 또는 `draft.openLegacyReviews` 가 존재(undefined·null 아님)하면서 평범한 객체가 아니면: 조정자는 그 처리 회차에서 **어떤 쓰기도 하지 않고**(요청 적용·이관·정리 모두 중단) 대기열 상태를 `blocked`·`kind:'corrupt-container'` 로 남긴다. 손상 원값은 그대로 보존하며 자동 재구성·덮어쓰기하지 않는다. store `listConflicts` 는 손상 컨테이너마다 recoveryNeeded 항목을 돌려 Q1 을 막고, 손상된 `openLegacyReviews` 는 표식이 없는 것으로 보고 흔적(원본·사본) 기반 항목도 함께 돌려준다. 복구는 개발 문서 절차.
+
+**D-4 같은 requestId 의 다른 요청이 요청 키를 덮은 경우(A11)**
+- store `submit` 은 요청 키를 쓴 직후 같은 키와 draft 를 다시 읽는다. 요청 키에 다른 내용이 있고, draft 완료 기록이 이 요청 내용(hv:2)의 결과가 아니면 → `{ status:'error', retryable:true, code:'request-overwritten' }`(성공으로 표시하지 않음). 사용자 입력은 요청자(popup·편집기) 메모리의 요청 원문에 그대로 남는다.
+- **재시도 ID 계약: 덮인 요청을 다시 보낼 때는 새 requestId 를 발급한다.** 같은 ID 로 다시 보내면 (a) 다른 요청이 아직 대기 중이면 store 가 "같은 번호의 다른 내용 대기"로 쓰기를 거부하고, (b) 다른 요청이 이미 종결됐으면 조정자가 변형으로 격리(conflicting-duplicate)해 적용되지 않는다 — 둘 다 성공할 수 없다. 그래서 store 는 이 페이지에서 `request-overwritten` 을 돌려준 requestId 를 기억하고, 같은 ID·같은 내용으로 다시 `submit` 되면 (이 요청 내용의 완료 기록이 그 ID 에 없음을 다시 확인한 뒤) 새 requestId 로 바꿔 제출하고 결과에 `reissuedFrom` 을 싣는다. 같은 원래 ID 의 이후 재시도는 같은 새 ID 로 이어진다(재시도 멱등). 편집기 동기화는 진행 중 요청의 ID 를 새 ID 로 갱신한다. 원래 ID 에는 이 요청 내용이 기록되지 않았으므로 변형 격리 규칙과 충돌하지 않는다. 페이지를 다시 열면 이 기억은 사라진다(남는 위험).
+
+**승인된 기존 테스트 변경(3건)과 fixture 보강**
+- `P2DE-B1R5-OCCUPIED-PATCH [foreign-record]`·`-IMPORT [foreign-record]`: B①-R5 에서 완화된 단언을 원래 보존 계약(Codex 반례 §6 의 13개 단언)으로 복원.
+- `P2DE-B1R5-OWN-RETRY 대조`: 기대(applied·충돌 열림) 유지 + 충돌 키 쓰기 1회(재작성 없음) 단언 추가.
+- 정상 충돌 기록을 나타내는 손작성 fixture 에 실제 생성 경로의 `opType`(·`requestId`)를 보강(단언·기대·이름 무변경, 사용자 승인 2026-11-18): conflict·integrity·resolved-retention 의 `record()`, idempotency `R10-4` orphan, p2-2de `C9`·`C1`·`P1`·`M1`·`p1Record`. 의도적 구형·손상 fixture(P1-R2 `legacyRecord`·`r3Record` 등)는 보강하지 않는다.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
