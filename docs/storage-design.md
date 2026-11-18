@@ -1699,7 +1699,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 
 #### 14-7-13. B①-R6 저장 계약 — 키 존재·정상 기록 판별·구형 흔적 fail-closed (2026-11-18, 사용자 결정 D-1~D-4, Codex B①-R5 검증 B1R5-N1·N2·T1, 반례 45건)
 
-> 저장 형식 변경 없음(새 키·필드·마이그레이션 없음). 기존 `draftConflict:<id>`·`draftConflictReview:*`·`draft.openConflicts`·`draft.openLegacyReviews`·`done`·`opResults`·`draftOpRejected:*` 를 그대로 쓴다.
+> 승인된 `draftOp:<id>.phase1` 선택 필드(D-1, 처리 중 대기 요청 키에만 존재) 외 저장 형식 변경 없음(그 밖의 새 키·필드·마이그레이션 없음). 기존 `draftConflict:<id>`·`draftConflictReview:*`·`draft.openConflicts`·`draft.openLegacyReviews`·`done`·`opResults`·`draftOpRejected:*` 를 그대로 쓴다.
 
 **불변식**
 
