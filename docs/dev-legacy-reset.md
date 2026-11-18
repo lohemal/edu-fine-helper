@@ -34,6 +34,19 @@ const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL
 a.click();
 ```
 - 내려받은 파일을 열어 `draft`·`draftConflict:*`·`draftConflictReview:*` 가 들어 있고, 키 수가 `keysBefore.length` 와 같은지 확인한 뒤에만 다음 단계로 간다.
+- **원본 별도 백업(필수, B①-R5):** 이 절차는 "구형 원본 `draftConflict:<id>` 보존" 정책의 개발 예외다 — 표식을 지우면 그 원본은 이후 일반 정리에서 원래 키에서 사라질 수 있다(6단계 4번). 그래서 정리할 id 의 원본과 검토 사본만 담은 파일을 따로 하나 더 내려받고, 내려받은 내용이 지금 저장소와 바이트 단위로 같은지 확인한다.
+  ```js
+  const ID = '<정리할 구형 기록 id>';
+  const originals = Object.fromEntries(Object.entries(snapshot).filter(([key]) => key === `draftConflict:${ID}` || key === `draftConflictReview:${ID}` || key.startsWith(`draftConflictReview:${ID}:`)));
+  console.log(Object.keys(originals)); // 원본 키(draftConflict:<id>)가 있으면 반드시 목록에 있어야 한다
+  const originalsText = JSON.stringify(originals);
+  Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([originalsText], { type: 'application/json' })), download: `edu-fine-helper-dev-legacy-${ID}-${Date.now()}.json` }).click();
+  // 내려받은 파일 내용과 비교(파일 선택으로 연 originalsFile)
+  const saved = await originalsFile.text();
+  const live = JSON.stringify(Object.fromEntries(Object.keys(originals).map(key => [key, snapshot[key]])));
+  if (saved !== originalsText || saved !== live) throw new Error('원본 별도 백업이 저장소와 다름 — 중단');
+  ```
+  비교가 실패하거나 원본 키가 목록에 없는데 저장소에는 있으면 **중단**한다.
 
 ## 4. 정상 사용자 데이터와 분리
 - 콘솔을 연 편집기 탭 외의 편집기·팝업 창을 모두 닫고, 이 탭에서도 품목을 편집하지 않는다(대기 중인 저장 요청이 없게).
@@ -42,7 +55,7 @@ a.click();
 ## 5. 표식 정리 (개발 프로필에서만)
 표식 제거는 draft 전체를 다시 쓰므로, **읽은 직후** 다른 쓰기가 없었는지 확인하고 쓴다(오래된 draft 로 덮어쓰지 않게).
 ```js
-const ID = '<정리할 구형 기록 id>';
+// ID 는 3단계에서 정한 값을 그대로 쓴다
 const read = (await chrome.storage.local.get('draft')).draft;
 if (!read.openLegacyReviews?.[ID]) throw new Error('표식 없음 — 중단');
 const draft = structuredClone(read);
@@ -77,4 +90,13 @@ await chrome.storage.local.set({ draft });
    if (added.length) await chrome.storage.local.remove(added);
    await chrome.storage.local.set(backup);
    ```
-5. **복원 후 검증:** `Object.keys(await chrome.storage.local.get(null)).sort()` 가 백업의 키 목록과 같고, 모든 키의 값이 백업과 `JSON.stringify` 기준으로 같은지 확인한다. 편집기를 다시 열어 품목 수·미해결 충돌 건수가 백업 시점과 같은지 확인한다.
+5. **복원 후 검증:**
+   ```js
+   const restored = await chrome.storage.local.get(null);
+   const sameKeys = JSON.stringify(Object.keys(restored).sort()) === JSON.stringify(Object.keys(backup).sort());
+   const diffs = Object.keys(backup).filter(key => JSON.stringify(restored[key]) !== JSON.stringify(backup[key]));
+   const originalsBack = Object.keys(originals).every(key => JSON.stringify(restored[key]) === JSON.stringify(originals[key])); // 3단계 원본 별도 백업과 바이트 비교
+   console.log({ sameKeys, diffs, originalsBack });
+   ```
+   `sameKeys === true`, `diffs.length === 0`, `originalsBack === true` 여야 한다. 하나라도 아니면 백업 파일과 원본 별도 백업 파일을 보관한 채 작업을 멈추고 원인을 확인한다. 이어서 편집기를 다시 열어 품목 수·미해결 충돌 건수·구형 기록 패널의 후보 목록이 백업 시점과 같은지 확인한다.
+6. 위 검증이 끝날 때까지 백업 파일·원본 별도 백업 파일을 지우지 않는다.

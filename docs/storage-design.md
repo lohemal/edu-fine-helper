@@ -1680,6 +1680,23 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 
 **R5-5. 테스트 영향** — 기존 테스트 기대값 변경 없음(점유 판정은 지금까지 덮어쓰던 경우에만 결과가 바뀌며, 그 경우를 기대하던 테스트는 없다. 패널 문구는 기존 테스트가 찾는 문구를 유지).
 
+#### 14-7-12. B①-R5 구현 기록 (2026-11-18, 14-7-11 설계 R5-1~R5-5)
+
+> 순서: 경쟁 상태 분석·설계(14-7-11) → 재현 테스트 19건(수정 전 18 실패, 대조 1 통과) → 구현. **저장 형식 변경 없음**: 키 이름·완료 기록·충돌 기록·격리 기록 구조 그대로(`done.s:'rejected'`·`e` 코드, `draftOpRejected:<id>` 는 기존 형식). manifest·content·background·popup·editor.html/css 변경 없음.
+
+| 결함 | 수정(파일·함수) | 재현 테스트 |
+|---|---|---|
+| B1R4-N1(High) 같은 id 새 충돌이 구형 원본 키 덮어씀 | `coordinator.applyOne`: 새 충돌 선기록 직전 점유 판정(구형 검토 표식·열린/해결된 같은 id·자기 기록이 아닌 기존 키) → `quarantineOnce`(원문 보관, 같은 내용이면 재사용) → 새로 읽은 draft 에 종결 `rejected`(`conflict-key-occupied`) 기록. `quarantineOnce` 신설 | `P2DE-B1R5-OCCUPIED-{PATCH,IMPORT} [5 상태]` 10건, `-OCCUPIED-RESEND`, `-OCCUPIED-LOST-RESPONSE`, `-OCCUPIED-RESTART`, `-INTERLEAVE`, `-OWN-RETRY 대조` |
+| B1R4-N2(Medium) 불일치·중복 후보 품목 숨김 | `utils.legacyCandidateView`(신설), `store.listConflicts` 구형 항목 `candidates`, `editor.renderLegacyPanel` 후보별 base·local·remote 표시(읽을 수 없는 부분은 "읽을 수 없음", 완전한 후보만 "전체 품목 목록"), 중복·ID 불일치·정확성 미확인·정보 전용·Excel 차단 안내 | `P2DE-B1R5-PANEL-MISMATCH`·`-DUPLICATE`·`-PARTIAL`·`-UNREADABLE` |
+| B1R4-N3(Low) | `docs/dev-legacy-reset.md` 3단계 원본 별도 백업·바이트 비교, 7단계 복원 후 키·값·원본 전수 비교 코드, 백업 파일 보관 조건(실행 안 함) | — |
+| B1R4-N4(Low) | 14-7-7 R3-3 폐기 세부 5항목을 폐기 요약 1줄로 정리, trailing whitespace 0 | — |
+| WEAK 2건 | (1) 원본·사본 공존 + 같은 id 새 요청 = `OCCUPIED-* [legacy-original+copy]` (2) 불일치·중복 후보 표시 = `PANEL-MISMATCH`·`-DUPLICATE` | — |
+
+- 재현 테스트 보정 1건(구현 커밋에 포함): `OCCUPIED-* [foreign-record]`(표식 없는 과거 기록)은 P1 규칙(열린 목록·해결 증거 없는 과거 기록 → 일반 검토 격리)으로 원본이 검토 사본으로 옮겨질 수 있어, 이 상태만 "원래 내용이 원래 키 또는 검토 사본 record 에 바이트 그대로 + 이 요청의 itemized 기록 없음"으로 단언한다. 수정 전 코드에서는 여전히 실패(applied)함을 확인했다.
+- 기존 테스트 기대값 변경 없음.
+- **남는 구간(14-7-11 R5-1):** 확장 밖 직접 저장소 수정, 동시 service worker 인스턴스(MV3 계약상 없음, 실제 런타임 미검증).
+- **결과:** 전체 3회 모두 795/689/106 — B①-R4(776/670/106) 대비 실패 이름 집합 동일(106건), 신규 19건 3회 모두 통과, 예상 밖 0.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
