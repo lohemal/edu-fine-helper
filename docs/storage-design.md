@@ -1707,7 +1707,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 |---|---|
 | I1 키 존재 우선 | 저장소 조회 결과에 `draftConflict:<id>` **키가 있으면**(값이 null·false·0·''·손상이어도) 점유다. 값의 truthy 로 판단하지 않는다(`Object.prototype.hasOwnProperty`). |
 | I2 쓰기 금지 기본값 | 점유 키에는 새 값을 쓰거나 지우지 않는다. 예외는 아래 "정상 일반 충돌 기록"에 대한 기존 P1·B① 경로(해결 뒤 정리, 해결 증거·고아 일반 검토 격리, 세대 이관 `ensureGen`, stale 갱신)뿐이다. |
-| I3 재처리 동일성 확인(D-1) | 아래 I3 조건이 모두 맞을 때만 기존 충돌 키를 "같은 요청의 앞선 선기록"으로 보고 재처리를 계속한다. 이것은 **생성자 소유권의 증명이 아니라 재처리 동일성 확인**이다. |
+| I3 1단계 표지 재처리 확인(D-1 (c), 2026-11-18 β 폐기) | 기존 충돌 키는 아래 D-1 조건(대기 요청 키의 `phase1` 표지로 이 원문이 그 기록을 썼음을 확인 + 기록 바이트 일치)이 모두 맞을 때만 같은 요청의 앞선 1단계 기록으로 다시 쓴다(재사용). 표지가 없거나 손상·불일치면 재사용하지 않는다(안전 거부). |
 | I4 동일 기록 무재작성 | I3 이 맞아도 충돌 키를 다시 쓰지 않고 draft 쓰기(2단계)만 한다. |
 | I5 원본 보존 | 정상 일반 충돌 기록이 아닌 `draftConflict:` 값(P1-R2 형식·판별 불능·손상)은 해결 증거·완료 기록·표식·대기 요청과 무관하게 삭제·덮어쓰지 않는다. |
 | I6 구형 흔적 폐쇄성 | 판별 불능 원본 키, `kind:'legacy-p1r2'` 검토 사본, `openLegacyReviews` 표식 중 하나라도 있으면 recoveryNeeded·Q1 차단. 표식이 빠졌으면 조정자가 표식을 복구하고, 복구 전에도 store 가 차단한다. |
@@ -1717,7 +1717,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 | I10 데이터 영역 분리 | 구형 기록·일반 충돌 기록·현재 품목·메타데이터를 병합·대체하지 않는다. 점유 거부는 적용 계산한 메모리 draft 를 버린다. |
 | I11 Q1 fail-closed | 표식 컨테이너 손상·사본만·원본만·중간 실패·조회 실패 모두 Excel 차단. |
 | I12 완료 증거보다 구형 우선 | `resolved`·`done[*].c` 는 정상 일반 충돌 기록 정리 근거일 뿐, 구형·판별 불능 원본 삭제 권한이 아니다. |
-| I13 단일 writer 범위 | 직렬화는 한 service worker 인스턴스의 조정자 `enqueue` 체인 안 제품 요청에만 성립한다. chrome.storage 에는 비교·교환(CAS)이 없어 외부 저장소 변경(개발자 콘솔·복구 도구)과 동시 service worker 의 쓰기는 막지 못한다. 쓰기 뒤 재읽기는 탐지만 한다(되돌리지 못함). |
+| I13 단일 writer 범위·위협 모델 | 직렬화는 한 service worker 인스턴스의 조정자 `enqueue` 체인 안 제품 요청에만 성립한다. chrome.storage 에는 비교·교환(CAS)이 없어 외부 저장소 변경(개발자 콘솔·복구 도구)·악의적 직접 조작·위조 `phase1` 표지·동시 service worker 의 쓰기는 막지 못한다. 쓰기 뒤 재읽기는 탐지만 한다(되돌리지 못함). 페이지(popup·편집기 탭) 사이의 요청 키 쓰기는 조정자 직렬화 밖이다 — 아래 D-4 의 보장·비보장 범위. |
 
 **D-3 정상 일반 충돌 기록(`HelperUtils.isRegularConflictRecord(value, id)`) — 엄격 판별.** 근거: P1-R3 첫 조정자(9859a40)부터 충돌 기록을 쓰는 유일한 생성 경로(`applyOne` 선기록)는 `{ id: op.requestId, createdAt, source, requestId: op.requestId, opType: op.type, items }` 를 쓰고, B①(649fc0d)부터 `v:2·createdSeq·metaSchema:1·gen·gen0` 를 더한다(gen 계산 불가면 v·gen·gen0 없음). 기존 기록의 세대 이관(`ensureGen`)은 `v:2·gen·gen0·mig` 를, stale 갱신은 `refreshedAt`·`gen` 을 더하며 둘 다 기존 필드를 그대로 펼친다(`{...record}`) → **모든 경로에서 `id === requestId === 키 id`** 가 보장된다(업그레이드 fixture C1·C2·D1 도 같음). 필수:
 1. 평범한 객체
@@ -1729,18 +1729,27 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - 하나라도 어긋나면 **구형·판별 불능**: 원본 보존(I5), 구형 원자 격리(I7, 사본 kind 는 기존 `legacy-p1r2` — "정상 기록이 아닌 격리 대상" 의미), recoveryNeeded·Q1(I6). 해결·적용 불가(B①-R4 정책).
 - 적용 위치: 처리 시작 분류(고아 기록), 열린 목록 없는 이전 데이터(`ensureOpen`), 해결 요청(열린·열리지 않은 충돌 모두), `done.c` 정리, 해결 증거 정리, 세대 이관, 새 충돌 키 재처리(I3), store 목록.
 
-**D-1 I3 재처리 동일성 확인 조건(모두 필요, 하나라도 확인 불가면 안전 거부 `conflict-key-occupied`)**
-1. 기존 값이 D-3 정상 일반 충돌 기록
-2. 같은 id 의 `openLegacyReviews`·`openConflicts`·`resolved` 표식 없음
-3. 대기 요청 키 `draftOp:<id>` 가 있고 그 원문의 hv:2 가 지금 처리 중인 요청의 hv:2 와 같음
-4. 지금 draft 로 다시 계산한 충돌 기록 전체(`id·createdAt·source·requestId·opType·items·v·createdSeq·metaSchema·gen·gen0`)의 canonical 문자열이 기존 값의 canonical 문자열과 같음(canonical 계산 실패 → 거부)
-- 맞으면 충돌 키를 쓰지 않고(I4) draft 쓰기만 한다. 다른 요청의 기록은 위 1~4 를 동시에 만족할 수 없으므로 덮어쓰는 경로가 없다(같은 바이트면 쓰지 않으므로 바뀌지도 않는다).
+**D-1 1단계 표지(phase1) 재처리 확인 — (c) 승인안(2026-11-18).** 앞선 β(대기 원문 hv:2 + 다시 계산한 기록 바이트 일치)는 **폐기**한다: 대기 원문 비교가 자기 자신과의 비교라 무력하고, 충돌 기록은 요청 내용의 일부(baseRev·바로 적용되는 변경·새 가져오기 품목 제외)만 담아 바이트 일치가 요청 동일성을 보증하지 못했다(A08 분석, 다른 요청을 생성 요청으로 간주).
+- **구조(승인된 유일한 저장 형식 변경):** 조정자가 새 충돌 기록을 처음 쓰는 1단계에서, 같은 `chrome.storage.local.set` 키 묶음에 대기 요청 키를 `draftOp:<id> = { ...대기 원문, phase1: { hv: 2, h: <그 원문의 hv:2> } }` 로 함께 쓴다(충돌 기록과 표지는 함께 반영되거나 함께 없다). `phase1` 은 선택 필드이며 요청 내용 hash 입력(`OP_CONTENT_FIELDS`·`opContent`·canonical)에 들어가지 않는다 — store 의 같은 번호 대기 검사·쓰기 뒤 재읽기 비교도 `opContent` 만 비교하므로 영향 없다. 영구 충돌 기록·검토 사본·백업 형식은 바꾸지 않는다.
+- **재처리 조건(모두 필요, 하나라도 확인 불가 → 재사용하지 않고 안전 거부 `conflict-key-occupied`, 요청 원문은 격리 보관):**
+  1. 기존 값이 D-3 정상 일반 충돌 기록
+  2. 같은 id 의 `openLegacyReviews`·`openConflicts`·`resolved` 표식 없음
+  3. 지금 처리하는 대기 원문(`draftOp:<id>`)에 `phase1` 이 있고 형식이 유효(`hv === 2`, `h` 문자열)
+  4. `phase1.h` 가 그 대기 원문(`phase1` 제외 내용)의 hv:2 와 같음 — 원문이 다른 내용으로 바뀌면(덮어쓰기·외부 변경) 표지가 없거나 다르다
+  5. 지금 draft 로 다시 계산한 충돌 기록 전체의 canonical 이 기존 기록과 같음
+  6. 맞아도 충돌 키를 다시 쓰지 않고(I4) draft 쓰기만 한다
+- **호환:** `phase1` 이 없는 기존 대기 요청(업그레이드 전 1단계 뒤 중단 등)은 기존 충돌 기록을 자기 기록으로 인정하지 않는다(거부, 원문·사용자 데이터 보존). 처리 뒤 요청 키는 지금처럼 지운다(표지도 함께 사라진다). 마이그레이션 없음.
+- **보장 밖(I13):** 표지를 위조하는 외부 변경, 동시 service worker.
 
 **D-2 컨테이너 손상** — `draft.openConflicts` 또는 `draft.openLegacyReviews` 가 존재(undefined·null 아님)하면서 평범한 객체가 아니면: 조정자는 그 처리 회차에서 **어떤 쓰기도 하지 않고**(요청 적용·이관·정리 모두 중단) 대기열 상태를 `blocked`·`kind:'corrupt-container'` 로 남긴다. 손상 원값은 그대로 보존하며 자동 재구성·덮어쓰기하지 않는다. store `listConflicts` 는 손상 컨테이너마다 recoveryNeeded 항목을 돌려 Q1 을 막고, 손상된 `openLegacyReviews` 는 표식이 없는 것으로 보고 흔적(원본·사본) 기반 항목도 함께 돌려준다. 복구는 개발 문서 절차.
 
-**D-4 같은 requestId 의 다른 요청이 요청 키를 덮은 경우(A11)**
-- store `submit` 은 요청 키를 쓴 직후 같은 키와 draft 를 다시 읽는다. 요청 키에 다른 내용이 있고, draft 완료 기록이 이 요청 내용(hv:2)의 결과가 아니면 → `{ status:'error', retryable:true, code:'request-overwritten' }`(성공으로 표시하지 않음). 사용자 입력은 요청자(popup·편집기) 메모리의 요청 원문에 그대로 남는다.
-- **재시도 ID 계약: 덮인 요청을 다시 보낼 때는 새 requestId 를 발급한다.** 같은 ID 로 다시 보내면 (a) 다른 요청이 아직 대기 중이면 store 가 "같은 번호의 다른 내용 대기"로 쓰기를 거부하고, (b) 다른 요청이 이미 종결됐으면 조정자가 변형으로 격리(conflicting-duplicate)해 적용되지 않는다 — 둘 다 성공할 수 없다. 그래서 store 는 이 페이지에서 `request-overwritten` 을 돌려준 requestId 를 기억하고, 같은 ID·같은 내용으로 다시 `submit` 되면 (이 요청 내용의 완료 기록이 그 ID 에 없음을 다시 확인한 뒤) 새 requestId 로 바꿔 제출하고 결과에 `reissuedFrom` 을 싣는다. 같은 원래 ID 의 이후 재시도는 같은 새 ID 로 이어진다(재시도 멱등). 편집기 동기화는 진행 중 요청의 ID 를 새 ID 로 갱신한다. 원래 ID 에는 이 요청 내용이 기록되지 않았으므로 변형 격리 규칙과 충돌하지 않는다. 페이지를 다시 열면 이 기억은 사라진다(남는 위험).
+**D-4 같은 requestId 의 다른 요청 — C안(탐지·제한된 위험 수용, 사용자 결정 2026-11-18).** 페이지(popup·편집기 탭)마다 별도 JS 컨텍스트에서 요청 키를 쓰고 chrome.storage 에 CAS 가 없으므로, 서로 다른 페이지 사이의 "확인 → 쓰기" 는 원자적이지 않다. 새 키 namespace(점유 표지)·background 이관은 도입하지 않는다.
+- **보장하는 범위:** ① 같은 페이지 안에서 같은 ID·다른 내용을 순차 제출하면 기존 요청 키를 덮어쓰지 않고 재시도 가능한 오류(`status:'error', retryable:true, code:'request-id-busy'`) ② 쓰기 전에 기존 요청 키가 같은 내용으로 확인되면 다시 쓰지 않음(불필요한 덮어쓰기 방지) ③ 쓰기 직후 다시 읽어 요청 키 내용이 다르고 draft 완료 기록이 이 내용의 결과가 아니면 `code:'request-overwritten'` 재시도 가능 오류 ④ 탐지된 불일치를 성공(applied·duplicate)으로 보고하지 않음.
+- **보장하지 않는 범위:** 서로 다른 페이지가 같은 ID 로 동시에 쓰는 경우의 원자적 충돌 방지, 이미 덮인 요청 원문의 복구, 이미 닫힌 페이지에 오류를 전달하는 것, 외부 저장소 변경·악의적 직접 조작에 대한 보호. (문서·주석·테스트 이름에서 이 경합의 덮어쓰기 방지나 원문 복구를 보장한다고 말하지 않는다.)
+- **결과 일관성:** 탐지된 요청은 완료 기록을 남기지 않는다. 덮은 쪽 원문은 조정자가 정상 처리하며, 그 뒤 덮인 원문이 같은 ID 로 다시 오면 기존 변형 규칙(`done.x` — conflicting-duplicate 격리)으로 거부된다(적용 없음).
+- **재시도 ID 계약:** 덮인 요청(`request-overwritten`)을 다시 보낼 때는 새 requestId 를 발급한다. 같은 ID 로 다시 보내면 (a) 다른 요청이 아직 대기 중이면 store 가 `request-id-busy` 로 쓰지 않고, (b) 이미 종결됐으면 변형으로 격리되어 둘 다 성공할 수 없기 때문이다. store 는 이 페이지에서 `request-overwritten` 을 돌려준 ID 를 기억하고, 같은 ID·같은 내용의 재시도면(그 ID 에 이 내용의 완료 기록이 없음을 다시 확인한 뒤) 새 ID 로 제출하고 결과에 `reissuedFrom` 을 싣는다. 같은 원래 ID 의 이후 재시도는 같은 새 ID 로 이어진다. 편집기 동기화는 진행 중 요청의 ID 를 새 ID 로 갱신한다. 페이지를 다시 열면 이 기억은 사라진다.
+
+**요청 ID 생성 규칙(사용자 결정 2026-11-18).** 새 요청 ID 는 `r1-<시각 36진>-<crypto.randomUUID()>` 로만 만든다. `Math.random()` 대체 경로는 없다. `crypto.randomUUID` 를 쓸 수 없으면 약한 난수로 대체하지 않고 요청 생성을 실패시킨다: 오류 `request-id-unavailable`(재시도 불가 — 실행 환경 문제), 저장소 무변경. popup 은 "저장 실패" 안내, 편집기는 변경을 그대로 두고 저장 실패 상태(다시 시도 가능 표시)로 남는다. 기존에 만들어진 요청 ID 를 읽거나 시각을 해석하는 경로(`requestTime`)는 바꾸지 않는다(옛 형식 ID 도 그대로 읽힘). 근거: MDN `Crypto.randomUUID()` — secure context 전용, Web Workers 에서 사용 가능, Baseline "Widely available"(2022-03 부터); MDN browser-compat-data `api.Crypto.randomUUID` — Chrome 92, Edge mirror(=92). 확장 페이지(`chrome-extension://`)와 service worker 는 secure context 이고 MV3 는 Chrome 88+ 라 Chrome·Edge 88~91 에서는 요청 생성이 위 오류로 실패한다(manifest 에 minimum_chrome_version 없음). service worker 에서의 명시적 지원 문구는 문서에 없다(요청 ID 는 페이지에서 만든다). **문서 근거 확인, 실제 런타임 미검증.**
 
 **승인된 기존 테스트 변경(3건)과 fixture 보강**
 - `P2DE-B1R5-OCCUPIED-PATCH [foreign-record]`·`-IMPORT [foreign-record]`: B①-R5 에서 완화된 단언을 원래 보존 계약(Codex 반례 §6 의 13개 단언)으로 복원.
