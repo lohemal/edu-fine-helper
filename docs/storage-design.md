@@ -867,7 +867,7 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 | 결정 ① | §12 — 삭제 기록 정리는 측정 후, 그 전 임의 건수 제한·자동 삭제 금지 | 14-3-5, 14-9 | `P2DE-POLICY4-NO-EVICTION` | 측정·수치 결정 전 eviction 코드 없음, 보호 참조는 수치 결정 뒤에도 절대 조건 | 아니오 |
 | 결정 ② | §12 — 무버전 P1 기록은 출처·시점·당시 스키마 증명 시만 신뢰, 불가 시 격리 | 14-3-1 증거 모델, 14-3-13 | DER-H1 행 테스트 | 위 DER-H1 | 아니오 |
 | 결정 ③ | §12 — G0 전 Q4 미확정 부재는 S1 `removal-unconfirmed` + 정상 Excel 차단 | 14-3-12, §13-17·13-20 | `P2DE-DEC3-REMOVAL-UNCONFIRMED-EXCEL`, r `MISS-4` | 위 DER-H3 | 부분 |
-| 결정 ④ | §12 — 구형 충돌 검토 화면은 사용자 편집 필드만 명시 적용, 최신 식별 메타데이터 덮어쓰기·삭제 금지 | 14-3-2 | `P2DE-DEC4-LEGACY-USER-FIELDS-ONLY`, `P2DE-POLICY2-LEGACY-ISOLATE` | legacy 적용 요청 뒤 사용자 필드만 바뀌고 `origin`·`extracted`·`shipping.group` 불변, 기록 보존 | 아니오 |
+| 결정 ④ | **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** §12 — 구형 충돌 검토 화면은 사용자 편집 필드만 명시 적용, 최신 식별 메타데이터 덮어쓰기·삭제 금지 | 14-3-2 | `P2DE-DEC4-LEGACY-USER-FIELDS-ONLY`, `P2DE-POLICY2-LEGACY-ISOLATE` | legacy 적용 요청 뒤 사용자 필드만 바뀌고 `origin`·`extracted`·`shipping.group` 불변, 기록 보존 | 아니오 |
 
 #### 14-0-6. WEAK 4건 보강(Codex 설계-R 검증 §13)
 
@@ -998,10 +998,10 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 #### 14-3-2. 구형 P1-R2 충돌 기록 (정책 ②)
 - 구형 기록(`record.items` 없음)에 대한 `all:'incoming'` 해결은 자동 적용하지 않는다: `invalid`, 사유 `legacy-review-required`, draft·현재 품목·메타데이터·기록 무변경.
 - 조정자는 구형 기록을 발견하면(처리 시점 또는 resolve 시점) **검토 격리**로 옮긴다: `draftConflictReview:<id>`(kind `legacy-p1r2`)에 기록 전체를 보존하고, 열린 상태는 `draft.openLegacyReviews[id]`(새 표식)로 유지한다. 기존 `openConflicts` 항목은 같은 draft 쓰기에서 `openLegacyReviews` 로 옮긴다(원자적). 기록·최신 데이터 모두 보존.
-- 검토 화면(설계, P2-2e)에서 사용자가 할 수 있는 일: (a) "현재 목록 유지" — 기록은 보관만 하고 검토 완료, (b) 품목별 명시 적용 — 사용자 필드만 legacy 값으로 바꾸고 관측 메타데이터는 현재 값 유지, 화면에 현재 품목의 식별 정보(상품·판매자·옵션)를 보여 주고 명시 승인을 받은 뒤에만. ID 가 같아도 현재 품목이 legacy 기록의 상품과 같은지 증명할 수 없으므로 자동 적용하지 않는다.
-- **확정 결정 ④(2026-11-17):** 검토 화면의 품목별 적용은 **사용자 편집 필드만**(품명·규격·수량·총금액·배송비 사용자 입력) 명시 적용한다. 최신 관측 메타데이터(`origin`·`extracted`·`shipping.group`)는 덮어쓰지도 지우지도 않는다. 요청(설계): `{ type:'legacy-apply', reviewId, apply:{ <itemId>: [필드…] } }` — 사용자 필드 목록 밖의 필드는 `invalid`(`legacy-field-not-allowed`), 현재 품목이 없으면 `invalid`(`restore-base-missing`, 정책 ①). requestId 로 멱등, 기록은 적용 뒤에도 보존(백업).
-- 완료 조건: 조정자 단위 `P2DE-DEC4-LEGACY-USER-FIELDS-ONLY` + P2-2e 검토 화면 통합 테스트(편집기에서 legacy 검토 항목을 열고 품목 하나를 적용한 뒤 식별 메타데이터 불변·Excel 차단 해제 조건 확인).
-- Excel: 검토 완료 전까지 미해결 충돌로 보아 차단(Q1).
+- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 검토 화면(설계, P2-2e)에서 사용자가 할 수 있는 일: (a) "현재 목록 유지" — 기록은 보관만 하고 검토 완료, (b) 품목별 명시 적용 — 사용자 필드만 legacy 값으로 바꾸고 관측 메타데이터는 현재 값 유지, 화면에 현재 품목의 식별 정보(상품·판매자·옵션)를 보여 주고 명시 승인을 받은 뒤에만. ID 가 같아도 현재 품목이 legacy 기록의 상품과 같은지 증명할 수 없으므로 자동 적용하지 않는다.
+- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** **확정 결정 ④(2026-11-17):** 검토 화면의 품목별 적용은 **사용자 편집 필드만**(품명·규격·수량·총금액·배송비 사용자 입력) 명시 적용한다. 최신 관측 메타데이터(`origin`·`extracted`·`shipping.group`)는 덮어쓰지도 지우지도 않는다. 요청(설계): `{ type:'legacy-apply', reviewId, apply:{ <itemId>: [필드…] } }` — 사용자 필드 목록 밖의 필드는 `invalid`(`legacy-field-not-allowed`), 현재 품목이 없으면 `invalid`(`restore-base-missing`, 정책 ①). requestId 로 멱등, 기록은 적용 뒤에도 보존(백업).
+- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 완료 조건: 조정자 단위 `P2DE-DEC4-LEGACY-USER-FIELDS-ONLY` + P2-2e 검토 화면 통합 테스트(편집기에서 legacy 검토 항목을 열고 품목 하나를 적용한 뒤 식별 메타데이터 불변·Excel 차단 해제 조건 확인).
+- Excel: 구형 검토 표식이 있는 동안 미해결 충돌로 보아 차단(Q1). B①-R4(14-7-9): 제품 안에서 표식을 닫는 경로는 없다.
 
 #### 14-3-3. 요청 결과 상태 모델과 충돌 세대 (DE-H1·DE-M1, 조건 1·6)
 
@@ -1348,7 +1348,7 @@ L2~L5. both-added·resolve stale 전체 비교 유지(메타데이터 충돌 전
 - draft: `schema{ metaSchema, migratedSeq }`(설계-R2: `metaEpoch` 대체 — 증거로 쓰지 않음), `clockMark{ lastReceivedAt, rollbackSeq }`, `metaTombstone{ itemId → [ { itemBorn, deletedSeq, deletedBy, hadMeta, metaSchema, origin, extracted, group } … ] }`(자동 삭제 없음), `openIdentityReviews{ reviewId → { gen, … } }`, `openLegacyReviews`, `importStatus{ mall → { state, gen, … } }`, `importWarnings`, `done[X] = { s, e?, k?, b?, h, hv, t, x?{ h′ → { s, kind, k, hv, at, n } }, xs?{ h′ → { at, n } }, capped?{ at, rn } }`(`h` 는 `hv:2` 면 `s256:…`, 설계-R4: `xn`·`xl`·`exportTickets` 폐기), `schema.migrationErrors?`.
 - 충돌 레코드: `v:2`, `gen`, `gen0`(이관 시 null 가능), `createdSeq`, `metaSchema`, `mig?`, 항목 `baseMeta`·`hadMeta`·`baseRev`·`metaConflict[]`.
 - 키: `draftIdentityReview:<reviewId>:<gen>`, `draftBackup:<conflictId>:<resolveRequestId>`, `draftConflictReview:<id>`(legacy kind), `draftOpRejected:<requestId>:<h>`(결정적 격리 키, requestId 당 `VARIANT_CAP` 개까지). (설계-R4: `draftExport:*` 폐기 — Excel 은 저장소 키를 쓰지 않음.)
-- 요청: `changes[].baseItem`, import `seen`·`complete`·`coverage`·`partial`·`extractedAt`, resolve `seenGen`, identity-resolve `reviewId`·`gen`, `restore-backup`, `legacy-apply`. (설계-R4: `export-begin`·`export-done` 폐기.)
+- 요청: `changes[].baseItem`, import `seen`·`complete`·`coverage`·`partial`·`extractedAt`, resolve `seenGen`, identity-resolve `reviewId`·`gen`, `restore-backup`, `legacy-apply`(B①-R4 폐기 — 항상 `legacy-unsupported`, 14-7-9). (설계-R4: `export-begin`·`export-done` 폐기.)
 - 필드·키 추가 + 14-3-13 결정적 이관(충돌 기록 `v/gen/gen0`, legacy 격리). v1.1.1 reader 는 `excluded` 를 무시하므로 Excel 에 제외 품목이 다시 포함될 수 있다(README 경고).
 
 ### 14-7. 구현 단계
@@ -1404,7 +1404,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 | `shared/coordinator.js` `hashOpV2`(hv:2)·`hashOp`(옛 7필드, hv 없음·hv:1 비교 전용)·`genOf` | 새 완료 기록은 `{ h:'s256:…', hv:2 }`. 기존 hv 없는 기록은 다시 쓰지 않고 옛 hash 로만 비교. |
 | `applyOne`·`recordDone`·`recordTerminal`·`sameAsOriginal`·`recordVariant`·`rejectInvalidPayload` | 종결 상태 모델(L7): invalid·stale 은 `done[r] = { s, e, h, hv }`+opResults 로 종결(appliedOps 제외), 같은 requestId 재전송은 저장 결과. 같은 requestId 다른 내용은 변형 3단(x 8 → xs 64 → capped), 결정적 격리 키 `draftOpRejected:<r>:<h>`, 원본 결과 불변. 저장소에서 읽은 도메인 밖 요청은 `rejected`(`invalid-payload:<code>`) 1회 격리. |
 | `applyResolve`·`ensureGen` | 새 충돌 기록 `v:2, gen = gen0, createdSeq, metaSchema:1`. stale 갱신 때 `gen` 재계산(`gen0` 유지). `seenGen` 이 있으면 현재 `gen` 과 같을 때만, 없으면 `gen === gen0` 일 때만 적용 — 다르면 stale(보정 없음, 기록·품목·백업 무변경). 세대 없는 기존 기록은 처리 때 `gen` 계산·이관(`refreshedAt` 있으면 `gen0 = null`). 사유 코드 `choice-missing`·`meta-conflict`·`stale-version`. |
-| `isolateLegacy`·`applyLegacyReviewResolve`·`applyLegacyApply`·`findLegacyReview`·`processPending` 이관 | 열린 P1-R2 기록은 처리 시작 때 `draftConflictReview:<id>`(kind `legacy-p1r2`) 로 격리, 표식을 `openLegacyReviews` 로 이동. `all:'current'` = 검토 완료(기록 보존), 그 밖 = invalid `legacy-review-required`. `legacy-apply` 는 사용자 필드(품명·규격·optionText·수량·총금액)만, 적용 전 값은 `draftBackup:<reviewId>:<requestId>` 에 보존. 자동 전체 교체(`applyLegacyResolve`)는 삭제. |
+| `isolateLegacy`·`applyLegacyReviewResolve`·`applyLegacyApply`·`findLegacyReview`·`processPending` 이관 | **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** (격리·표식 이동만 유효, 원본 키는 B①-R4 부터 보존) 열린 P1-R2 기록은 처리 시작 때 `draftConflictReview:<id>`(kind `legacy-p1r2`) 로 격리, 표식을 `openLegacyReviews` 로 이동. `all:'current'` = 검토 완료(기록 보존), 그 밖 = invalid `legacy-review-required`. `legacy-apply` 는 사용자 필드(품명·규격·optionText·수량·총금액)만, 적용 전 값은 `draftBackup:<reviewId>:<requestId>` 에 보존. 자동 전체 교체(`applyLegacyResolve`)는 삭제. |
 | `shared/store.js` `submit`(canonical 검사)·`contentKey`(canon)·`isApplied`(s 가 applied·없음일 때만)·`listConflicts`(검토 격리 기록 `legacyReview:true`)·`createEditorSync.resolve(…, seenGen)` | 도메인 밖 요청은 기록 전 `{ status:'error', error:'invalid-payload:<code>' }`. |
 | `editor/editor.js` `resolveCurrent` | 1줄: `sync.resolve(record.id, choices, record.gen)`. 문구 변경 없음(구형 기록 거부 시에도 기존 고정 문구). |
 
@@ -1542,12 +1542,12 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - `digest` = `canonDigestSync('legacy-cand:v1', [[키, 값] …](키 사전순))` — 후보 묶음 전체(0개 포함). `gen` = `canonDigestSync('legacy-mark:v1', 표식)` — 표식이 다시 만들어지면 바뀐다(기존 gen/gen0 처럼 "표시한 대상과 지금 대상이 같은가"를 판정).
 - 구형 검토 표식(`draft.openLegacyReviews[id]`)이 열려 있으면 분류와 무관하게 **Q1 Excel 차단 유지**(store `listConflicts` 가 항목을 돌려줌). 정합이 아니면 `missing:true`(복구 필요)로 돌려준다.
 
-**R3-3. 정리 패널과 `legacy-ack` (적용 없는 검토 종결)**
-- 요청: `{ type:'legacy-ack', reviewId, digest, gen, confirm:{ keepCurrent:true, phrase } }`. `phrase` 는 `HelperUtils.LEGACY_ACK_PHRASE`('현재 데이터 유지')와 정확히 같아야 한다.
-- 조정자 판정 순서: ① 표식 없음 → `invalid`(`legacy-not-open`) ② 확인(체크·문구) 누락 → `invalid`(`legacy-confirm-required`) ③ 재계산한 `gen` 불일치 → `invalid`(`legacy-gen-mismatch`) ④ 재계산한 `digest` 불일치 → `invalid`(`legacy-digest-mismatch`) — ①~④는 감사 기록 없음, 차단 유지 ⑤ 감사 기록 선기록 ⑥ 정합이면 같은 draft 쓰기로 표식 제거·해결 증거(`resolved[id]={r,at,legacyAck:true}`)·완료 기록(applied) — **값 적용 없음**; 정합이 아니면 종결 `invalid`(`legacy-unrecoverable`, `recoveryNeeded`) — 감사만 남고 차단 유지("복구 근거가 부족하여 Excel 차단을 유지합니다").
-- 감사 기록 `draftLegacyAudit:<conflictId>:<requestId>` = { conflictId, requestId, state, count, keys, digest, gen, confirm, confirmedAt(요청 생성 시각), recordedAt, effect('close-without-apply'|'none-blocked') }. 결정적 키, 이미 있으면 다시 쓰지 않음(재시도 멱등).
-- **원자성:** 차단 해제는 draft 쓰기(표식 제거)로만 일어난다. 감사 기록만 있고 draft 쓰기 전에 실패·중단되면 표식이 남아 차단 유지 → 요청 키(`draftOp:*`)가 남아 재시작·재시도에서 같은 판정을 반복(감사 키 그대로, 효과 1회). 감사 기록은 해제 근거가 아니다.
-- 편집기 패널(구형 기록일 때 충돌 창의 기존 선택 버튼 대신): 생성 시각, 후보 수·분류, 현재 목록과 구형 기록 요약, "구형 기록의 값은 자동으로 적용되지 않습니다", 정합이면 "구조가 온전하다는 것은 내용이 정확하다는 뜻이 아닙니다", 정합이 아니면 "복구 근거가 부족하여 Excel 차단을 유지합니다", 체크박스 + 확인 문구 입력 + 버튼. 체크·문구가 없으면 요청을 보내지 않는다(조정자도 ②로 거부).
+**R3-3. 정리 패널과 `legacy-ack` (적용 없는 검토 종결)** **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 
+- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 요청: `{ type:'legacy-ack', reviewId, digest, gen, confirm:{ keepCurrent:true, phrase } }`. `phrase` 는 `HelperUtils.LEGACY_ACK_PHRASE`('현재 데이터 유지')와 정확히 같아야 한다.
+- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 조정자 판정 순서: ① 표식 없음 → `invalid`(`legacy-not-open`) ② 확인(체크·문구) 누락 → `invalid`(`legacy-confirm-required`) ③ 재계산한 `gen` 불일치 → `invalid`(`legacy-gen-mismatch`) ④ 재계산한 `digest` 불일치 → `invalid`(`legacy-digest-mismatch`) — ①~④는 감사 기록 없음, 차단 유지 ⑤ 감사 기록 선기록 ⑥ 정합이면 같은 draft 쓰기로 표식 제거·해결 증거(`resolved[id]={r,at,legacyAck:true}`)·완료 기록(applied) — **값 적용 없음**; 정합이 아니면 종결 `invalid`(`legacy-unrecoverable`, `recoveryNeeded`) — 감사만 남고 차단 유지("복구 근거가 부족하여 Excel 차단을 유지합니다").
+- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 감사 기록 `draftLegacyAudit:<conflictId>:<requestId>` = { conflictId, requestId, state, count, keys, digest, gen, confirm, confirmedAt(요청 생성 시각), recordedAt, effect('close-without-apply'|'none-blocked') }. 결정적 키, 이미 있으면 다시 쓰지 않음(재시도 멱등).
+- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** **원자성:** 차단 해제는 draft 쓰기(표식 제거)로만 일어난다. 감사 기록만 있고 draft 쓰기 전에 실패·중단되면 표식이 남아 차단 유지 → 요청 키(`draftOp:*`)가 남아 재시작·재시도에서 같은 판정을 반복(감사 키 그대로, 효과 1회). 감사 기록은 해제 근거가 아니다.
+- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 편집기 패널(구형 기록일 때 충돌 창의 기존 선택 버튼 대신): 생성 시각, 후보 수·분류, 현재 목록과 구형 기록 요약, "구형 기록의 값은 자동으로 적용되지 않습니다", 정합이면 "구조가 온전하다는 것은 내용이 정확하다는 뜻이 아닙니다", 정합이 아니면 "복구 근거가 부족하여 Excel 차단을 유지합니다", 체크박스 + 확인 문구 입력 + 버튼. 체크·문구가 없으면 요청을 보내지 않는다(조정자도 ②로 거부).
 - 범용 강제 해제·초기화 UI 없음. 복구 불가능 기록의 개발·테스트 환경 정리 절차는 `docs/dev-legacy-reset.md`(제품 코드 아님).
 
 **R3-4. 응답 유실 회수 C4-5 단일 규칙 (14-7-5 C4-5·14-7-6 보완을 대체, B1R2-N3·N4)**
@@ -1582,8 +1582,8 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 |---|---|---|
 | B1R2-N1·N2(High) 봉투·record id 불일치 / 같은 id 의 복수 후보 임의 선택 | `utils.legacyCandidatesOf`(신설, `legacyReviewOf` 제거) — 후보를 고르지 않고 5분류(consistent·mismatch·duplicate·missing·damaged)·digest·gen. `coordinator.classifyLegacy`·`store.listConflicts` 공용. 정합이 아니면 `missing:true`, 표식이 열려 있으면 분류와 무관하게 목록 유지(Q1) | `P2DE-B1R3-CLASSIFY-{5분류}-{CURRENT·INCOMING·LEGACY-APPLY}` 15건 |
 | 정책 ④ 폐기(사용자 승인) | `coordinator.applyOne`: `legacy-apply` → 종결 invalid `legacy-unsupported`(분류 무관). 열린 구형 검토의 `resolve` → 정합이면 `legacy-unsupported`, 아니면 `missing-conflict`. `applyLegacyApply`·`applyLegacyReviewResolve`·`LEGACY_USER_FIELDS` 제거 | 위 15건, 영향 목록 3건 |
-| 정리 패널·legacy-ack(조건부 승인) | `coordinator.legacyAckOutcome`·`writeLegacyAudit`·적용 경로(`resolved[id].legacyAck`, 표식 제거), `store.createEditorSync.legacyAck`, `editor.renderLegacyPanel`·`ackLegacy`(구형 기록일 때 기존 선택 버튼 숨김, 패널은 기존 `conflictSummary`·`conflictBody` 영역 — html·css 변경 없음). `utils.LEGACY_ACK_PHRASE`, `OP_CONTENT_FIELDS` 에 `digest`·`confirm` 추가(새 요청 종류만 사용 — 기존 요청 hash 불변) | `P2DE-B1R3-ACK-CONSISTENT-EDITOR`, `-ACK-CONFIRM-MISSING-EDITOR`×3, `-ACK-CONFIRM-MISSING-COORDINATOR`, `-ACK-DIGEST-MISMATCH`, `-ACK-GEN-MISMATCH`, `-ACK-UNRECOVERABLE-{4분류}`, `-ACK-UNRECOVERABLE-EDITOR` |
-| 감사·차단 해제 원자성 | 감사 선기록(결정적 키, 있으면 재기록 안 함) → draft 쓰기(표식 제거)로만 해제. 실패·중단 시 요청 키가 남아 재시도 | `-ACK-AUDIT-THEN-DRAFT-FAIL`(draft 쓰기 2회 실패 주입: 실패 중 표식 열림, 재시도 뒤 종결, 감사 키 1개, 재전송 duplicate), `-ACK-AUDIT-THEN-RESTART`(감사 직후 worker 중단: 표식·요청 키 유지, Q1 목록 1건, 재시작 뒤 종결, 감사 키 1개) |
+| 정리 패널·legacy-ack(조건부 승인) | **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** `coordinator.legacyAckOutcome`·`writeLegacyAudit`·적용 경로(`resolved[id].legacyAck`, 표식 제거), `store.createEditorSync.legacyAck`, `editor.renderLegacyPanel`·`ackLegacy`(구형 기록일 때 기존 선택 버튼 숨김, 패널은 기존 `conflictSummary`·`conflictBody` 영역 — html·css 변경 없음). `utils.LEGACY_ACK_PHRASE`, `OP_CONTENT_FIELDS` 에 `digest`·`confirm` 추가(새 요청 종류만 사용 — 기존 요청 hash 불변) | `P2DE-B1R3-ACK-CONSISTENT-EDITOR`, `-ACK-CONFIRM-MISSING-EDITOR`×3, `-ACK-CONFIRM-MISSING-COORDINATOR`, `-ACK-DIGEST-MISMATCH`, `-ACK-GEN-MISMATCH`, `-ACK-UNRECOVERABLE-{4분류}`, `-ACK-UNRECOVERABLE-EDITOR` |
+| 감사·차단 해제 원자성 | **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 감사 선기록(결정적 키, 있으면 재기록 안 함) → draft 쓰기(표식 제거)로만 해제. 실패·중단 시 요청 키가 남아 재시도 | `-ACK-AUDIT-THEN-DRAFT-FAIL`(draft 쓰기 2회 실패 주입: 실패 중 표식 열림, 재시도 뒤 종결, 감사 키 1개, 재전송 duplicate), `-ACK-AUDIT-THEN-RESTART`(감사 직후 worker 중단: 표식·요청 키 유지, Q1 목록 1건, 재시작 뒤 종결, 감사 키 1개) |
 | B1R2-N3·N4 C4-5 단일 규칙 | `store.recoverResult`: h 없음 → 보낸 뒤 생긴 실패만 그대로, 그 밖(구형·남의 요청·h 없는 성공)은 `unverifiedResult`(code `request-content-unverifiable`). h 있음 + 이 페이지가 보내지 않음 → unverified. `submit` 직접 응답: 보내기 전부터 h 없는 완료 기록이 있었으면 unverified. 조정자 응답 규칙은 바꾸지 않음(P1 호환) — store 가 유일한 요청자 API | `P2DE-B1R3-N3-HASHLESS-FAILURE-LOST`·`-DIRECT` |
 | WEAK popup h 없는 적용 | (위 규칙) popup 직접·지연 모두 "확인하지 못했습니다" | `P2DE-B1R3-WEAK-POPUP-HASHLESS-APPLIED-DIRECT`·`-DELAYED` |
 | B1R2-N5 | `store.watchApplied`: 해제 시 `cancelled` 표시 | `P2DE-B1R3-N5-WATCH-UNSUBSCRIBE` |
@@ -1594,6 +1594,47 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - 개발·테스트 환경 정리 절차: `docs/dev-legacy-reset.md`(제품 코드 아님, 표식만 정리·원본/감사/백업/품목 보존·사전 백업·사후 검증).
 - **잔여:** 조정자 직접 응답은 h 없는 완료 기록을 여전히 같은 요청으로 본다(store 가 검증 불가로 바꿈 — 확장 밖 요청자는 없음). 정리 패널은 정합 기록의 편집기 버전 품목만 요약하고(최대 5개), 기반(base)·원격(remote) 버전은 보여 주지 않는다. 실제 MV3 확장 페이지·service worker 동작은 미검증.
 - **결과:** 전체 3회 모두 690/584/106 — B①-R2(654/548/106) 대비 실패 이름 집합 동일(106건, 모두 다른 단위 소유 의도 실패), 신규 36건 3회 모두 통과, 예상 밖 0.
+
+#### 14-7-9. B①-R4 계약 — 구형 P1-R2 기록 종결 기능 전면 폐기·정보 표시 전용 (2026-11-18, 사용자 최종 정책, Codex B①-R3 검증 B1R3-N1~N5·WEAK 4)
+
+> **현재 유효한 구형 기록 정책은 이 절이다.** 14-3-2 의 검토 화면 (a)(b)·결정 ④, 14-7-3 표의 `legacy-apply`·"현재 유지 = 검토 완료", 14-7-7 R3-3 의 `legacy-ack` 종결·감사 기록, 14-7-8 의 정리 패널 확인 절차는 모두 **폐기**되었다(각 위치에 폐기 표시). 저장 형식(`done`·`opResults`·hv·일반 충돌 기록) 변경 없음, 새 저장 키 없음.
+
+**R4-1. 종결 경로 없음 (사용자 최종 정책)**
+- 모든 P1-R2 구형 충돌 기록은 분류와 무관하게 **recoveryNeeded 상태로 유지**된다. 제품 안에서 구형 검토 표식(`draft.openLegacyReviews[id]`)을 닫는 경로는 없다 — 표식이 있는 동안 Q1 Excel 차단.
+- 제거·차단한 요청(UI 와 store·coordinator 직접 요청 모두, 조정자가 최종 판정):
+
+| 요청 | 결과(종결 invalid, 데이터·표식·원본 무변경) |
+|---|---|
+| `resolve` all:'current' / all:'incoming' / 품목별 `choices` (열린 구형 검토) | 후보 기록이 정합 형태면 `legacy-unsupported`, 아니면 `missing-conflict`(완료 기록 `e:'missing-conflict'`) — 둘 다 `recoveryNeeded:true`. 분류는 **거부 사유 코드 선택에만** 쓰이고 효과(적용·해제)를 정하지 않는다 |
+| `resolve` 로 처음 감지된(아직 격리 전) 구형 기록 | 같은 쓰기로 격리 후 `legacy-unsupported` |
+| `legacy-apply` | `legacy-unsupported` (분류·표식 무관) |
+| `legacy-ack` | `legacy-unsupported` (확인·digest·gen 무관, 감사 기록 없음) |
+
+- 편집기: 구형 기록 항목에서는 기존 선택 버튼(현재 유지·저장하려던 값 적용·선택 적용)을 숨기고, 체크박스·확인 문구·종결 버튼을 두지 않는다. store 의 `legacyAck` 호출 경로 제거.
+
+**R4-2. 분류는 정보 표시 전용 (B1R3-N1 강화)** — `legacyCandidatesOf` 의 분류는 목록 표시·거부 사유 코드에만 쓰고 데이터 적용·차단 해제 판단에 쓰지 않는다. 그래도 표시가 정확하도록 `consistent` 조건을 엄격히 한다: 후보 1개, 봉투가 객체·`kind:'legacy-p1r2'`·`conflictId` 문자열, `record` 가 객체이고 `id`·`createdAt`·`source` 가 문자열, **`base`·`local`·`remote` 세 스냅샷 모두** `items` 배열, 각 품목이 객체·비어 있지 않은 문자열 `id`·스냅샷 안에서 id 중복 없음, canonical 계산 가능. 하나라도 어긋나면 `damaged`, 그다음 봉투 `conflictId`·`record.id` 불일치는 `mismatch`.
+
+**R4-3. 원본 `draftConflict:<id>` 보존 (B1R3-N2)**
+- 구형 기록 격리(처리 시작·resolve 시점 모두)는 `draftConflictReview:*` 검토 사본을 만들고 표식을 `openConflicts` → `openLegacyReviews` 로 옮길 뿐, **원본 키를 삭제·덮어쓰지 않는다**(바이트 단위 불변).
+- 원본 키가 남아도 중복 등록이 없도록: ① 처리 시작 분류(열린 표식 없는 충돌 키 → 해결 증거면 삭제, 아니면 일반 검토 격리)는 `openLegacyReviews` 에 있는 id 를 건너뛴다 ② `ensureOpen`(열린 목록 없는 이전 데이터)은 그 id 를 `openConflicts` 에 넣지 않는다 ③ 재전송 정리(`done.c`)는 그 id 의 원본 키를 지우지 않는다 ④ 이관(`ensureGen`)은 `openConflicts` 에 있는 itemized 기록만 다룬다 ⑤ store `listConflicts` 는 열린 목록·이전 데이터 경로 모두 그 id 를 일반 충돌로 세지 않는다(구형 항목 하나로만) ⑥ 검토 사본은 내용이 같으면 다시 만들지 않는다(기존). 감사 기록은 더 이상 만들지 않는다(기존 `draftLegacyAudit:*` 는 보존).
+
+**R4-4. 정리 패널 = 정보 표시 전용 (B1R3-N3)** — 구형 기록 건수·분류·후보 수, 정합 형태면 기준·편집기·다른 창 버전의 **전체 품목 목록**(절단 없음), 정합이 아니면 "정보가 불완전하거나 서로 맞지 않아 전체 품목 목록을 표시할 수 없음" 안내, Excel 생성 차단 이유, 개발·테스트 환경 초기화 문서(`docs/dev-legacy-reset.md`) 안내. 조작 요소 없음.
+
+**R4-5. 테스트 영향 목록(확정)** — 기대값이 바뀌는 기존 테스트는 B①-R3 의 `legacy-ack` 종결·확인 절차 테스트 14건뿐이다(모두 사용자 최종 정책 R4-1 에 직접 해당).
+
+| 테스트 | 전 | 후 |
+|---|---|---|
+| `P2DE-B1R3-ACK-CONSISTENT-EDITOR` | 체크·문구 입력 → 종결·감사·Excel 해제 | 패널은 정보만(조작 요소 없음), 종결·감사 없음, Excel 차단 |
+| `P2DE-B1R3-ACK-CONFIRM-MISSING-EDITOR` ×3 | 확인 누락이면 요청 안 보냄·안내 | 확인 입력란·버튼 자체가 없음, 표식 유지 |
+| `P2DE-B1R3-ACK-CONFIRM-MISSING-COORDINATOR` | `legacy-confirm-required` | 확인이 완전해도 `legacy-unsupported` |
+| `P2DE-B1R3-ACK-DIGEST-MISMATCH` | `legacy-digest-mismatch` | `legacy-unsupported` |
+| `P2DE-B1R3-ACK-GEN-MISMATCH` | `legacy-gen-mismatch` | `legacy-unsupported` |
+| `P2DE-B1R3-ACK-UNRECOVERABLE-{MISMATCH,DUPLICATE,MISSING,DAMAGED}` | `legacy-unrecoverable`·감사 1건 | `legacy-unsupported`·감사 0건 |
+| `P2DE-B1R3-ACK-UNRECOVERABLE-EDITOR` | 확인 → 감사만·차단 유지 | 조작 요소 없음, 후보 수·차단 이유 표시 |
+| `P2DE-B1R3-ACK-AUDIT-THEN-DRAFT-FAIL` | 감사 뒤 draft 실패 → 재시도로 종결 | draft 쓰기 실패 주입·재시도에도 거부 종결 1회, 감사 0, 표식 유지 |
+| `P2DE-B1R3-ACK-AUDIT-THEN-RESTART` | 감사 직후 중단 → 재시작 뒤 종결 | 처리 전 중단 → 재시작 뒤 거부 종결, 감사 0, 표식 유지 |
+
+- 기대값이 바뀌지 않는 구형 관련 테스트: `P2DE-POLICY2-LEGACY-ISOLATE`, `P2DE-UPG-LEGACY-ISOLATE`(원본 삭제를 단언하지 않음), `P2DE-DEC4-LEGACY-USER-FIELDS-ONLY`, `P2DE-B1-LEGACY-LIST-AND-BLOCK`·`-INCOMING-REFUSED-EDITOR`·`-KEEP-CURRENT-CLOSES`, `P2DE-B1R-N1-MISSING-LEGACY-*`, `P2DE-B1R-N4-QUEUE-NOTICE-LEGACY`, `P2DE-B1R2-N1-LEGACY-*`·`-APPLY-DAMAGED`·`-N5-MISSING-LEGACY-LOST`·`-N7-LEGACY-NOTICE-LIVE`, `P2DE-B1R3-CLASSIFY-*` 15건. 원래 `draftConflict` 키 삭제를 전제한 테스트는 없다(다른 파일의 충돌 키 정리 테스트는 일반 충돌 대상).
 
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
@@ -1614,7 +1655,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 1. **결정 ①** 삭제 기록 정리 기준·방식은 실제 기록 수·저장 용량·처리 성능 측정 후 결정. 측정 방법은 확정(14-3-5), 수치·방식은 측정 결과 확인 전까지 미확정. 자동 삭제 미도입. 보호 참조는 수치 결정 뒤에도 절대 조건. (설계-R3: 같은 requestId 변형의 보관 상한(14-3-3)은 새 거부 증거의 보관 상한이며 이 결정의 삭제 기록 정책과 분리된다.)
 2. **결정 ②** 버전 표시 없는 P1 충돌 기록은 출처·생성 시점·당시 스키마 근거(14-3-1 E1~E3)가 있을 때만 "원래 무메타" 증거, 불가 시 격리.
 3. **결정 ③** G0 전 Q4 미확정 부재는 S1 `removal-unconfirmed` 유지 + 정상 Excel 차단(14-3-12).
-4. **결정 ④** 구형 충돌 검토 화면에서는 사용자 편집 필드만 명시 적용, 최신 식별 메타데이터 덮어쓰기·삭제 금지(14-3-2).
+4. **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** **결정 ④** 구형 충돌 검토 화면에서는 사용자 편집 필드만 명시 적용, 최신 식별 메타데이터 덮어쓰기·삭제 금지(14-3-2).
 5. **정책 결정 ②(2026-11-17, 설계-R3)** manifest `version` 은 실제 업데이트 배포가 승인될 때만 올린다. 설계·개발 단계에서는 바꾸지 않고, 무메타 증거 모델에 쓰지 않는다(14-3-1).
 6. **정책 결정 ③(2026-11-17, 설계-R3)** 직접 추가 품목은 조정자가 직접 기록한 생성 기록(`provenance.creation.channel === 'editor-add'` + 완료 기록 또는 세대 일치 tombstone, 14-3-1 E-M)으로 직접 추가 사실이 증명될 때만 "원래 장바구니 식별 정보 없음"의 증거. `source:'직접 추가'` 같은 표시·필드 부재는 불인정, 증명 불가 시 격리(자동 복원 거부).
 
