@@ -3839,7 +3839,9 @@ test('P2DE-B2-HASH-UNCHANGED-EXISTING-OPS: restore-backup 필드 추가 뒤에�
 
 // ---- C. S1 generation 쓰기 계획·orphan 정리 ------------------------------------------------------------
 function s1Context(storage) {
+  // 계획 함수는 순수 함수 — worker 의 자동 처리가 대기 요청을 적용해 draft.seq(→ createdSeq·gen)를 바꾸지 않도록 곧바로 멈춘다
   const worker = storage.ensureWorker();
+  worker.kill();
   return { C: worker.context.DraftCoordinator, U: worker.context.HelperUtils };
 }
 const s1Op = (requestId = 'r1-mh0abc00-s1creator') => ({ type: 'import', source: 'popup', requestId, createdAt: '2026-11-19T00:00:00.000Z', mall: 'G마켓', baseSeq: 3, items: [plain({ id: 'n' })] });
