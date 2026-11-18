@@ -585,7 +585,7 @@
       if (digest !== op.backupDigest) return stale('backup-changed');
       const plan = [];
       for (const itemId of ids) {
-        const entry = backup.conflict.items.find(candidate => candidate.itemId === itemId);
+        const entry = backup.conflict.items.find(candidate => candidate.itemId === itemId); // itemId 유일성은 isRegularBackup 이 보장(B2-N1)
         const index = draft.items.findIndex(item => item.id === itemId);
         if (!entry || index < 0) return invalid('restore-item-missing'); // 현재 목록에 없는 품목은 다시 추가하지 않는다(B④)
         if (!U().isPlainObject(entry.current)) return invalid('restore-base-missing');

@@ -481,8 +481,31 @@
     if (typeof value.requestId !== 'string' || !value.requestId || (requestId !== undefined && value.requestId !== requestId)) return false;
     if (value.resolvedAt !== undefined && value.resolvedAt !== null && typeof value.resolvedAt !== 'string') return false;
     if (!Array.isArray(value.conflict.items) || !value.conflict.items.length) return false;
+    // B②-R(B2-N1): 같은 itemId 가 두 번 이상이면 값이 같아도 손상(첫/마지막 항목 임의 선택 금지)
+    const itemIds = value.conflict.items.map(entry => entry?.itemId);
+    if (new Set(itemIds).size !== itemIds.length) return false;
     return value.conflict.items.every(entry => isPlainObject(entry) && typeof entry.itemId === 'string' && Boolean(entry.itemId) && CONFLICT_ENTRY_KINDS.includes(entry.kind)
-      && optionalObject(entry.current) && optionalObject(entry.incoming));
+      && optionalObject(entry.current) && optionalObject(entry.incoming)
+      && (entry.current === undefined || entry.current === null || isRestorableItem(entry.current, entry.itemId)));
+  }
+  // B②-R(B2-N1, 사용자 결정 규칙 A 2026-11-19): 복구 원천(해결 직전 값)의 사용자 입력 필드를 저장된 원본 값 그대로 검사한다
+  //  (기본값 보충·정규화로 손상 값을 정상으로 바꾸지 않는다). 근거: 모든 저장 경로(editor·popup·조정자 import 의 normalizeItem 출력,
+  //  P1 fixture)가 항상 name·quantity·totalPrice 를 쓴다. option 은 없으면 이전 형식(EA)으로 정상. 출처·URL·식별 메타는 검사하지 않는다
+  //  (복구 대상 아님 — 식별 메타는 기존 meta-conflict 비교).
+  const optionalString = value => value === undefined || typeof value === 'string';
+  const nonNegativeInt = value => Number.isInteger(value) && value >= 0;
+  function isRestorableItem(item, itemId) {
+    if (item.id !== undefined && item.id !== itemId) return false;
+    if (typeof item.name !== 'string' || !nonNegativeInt(item.quantity) || !nonNegativeInt(item.totalPrice)) return false;
+    if (item.option !== undefined && item.option !== null && typeof item.option !== 'string') return false;
+    if (!optionalString(item.optionText) || !optionalString(item.quantityStatus)) return false;
+    if (hasKey(item, 'shipping')) {
+      const shipping = item.shipping;
+      if (!isPlainObject(shipping) || !SHIPPING_STATUSES.includes(shipping.status)) return false;
+      if (shipping.confirmedByUser !== undefined && typeof shipping.confirmedByUser !== 'boolean') return false;
+      if (!optionalString(shipping.sellerKey) || !optionalString(shipping.evidence) || !optionalObject(shipping.group)) return false;
+    }
+    return true;
   }
   // B②(§14-7-15): S1 generation 상세 키 문법 draftIdentityReview:<reviewId>:<gen> — 접두 뒤 첫 ':' 앞이 reviewId(비어 있지 않음),
   //  나머지가 gen(비어 있지 않음, 's256:' 처럼 ':' 포함 가능). 값(id·gen 으로 다시 만든 키가 실제 키와 같음, creator 문자열,
