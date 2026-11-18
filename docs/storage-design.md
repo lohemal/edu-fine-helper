@@ -1428,6 +1428,75 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - **popup:** `watchApplied` 가 종결 결과도 전달하지만 popup 가져오기 요청은 producer 검사를 거쳐 저장되므로 도달 가능한 종결 상태는 applied 뿐이다(만료 rejected 는 완료 기록을 남기지 않음). popup 문구는 바꾸지 않았다(승인 범위 밖) — 잔여 위험으로 기록.
 - **결과(2026-11-18):** 전체 627/521/106, e7a8544(615/509/106) 대비 실패 이름 집합 동일, 신규 12건 통과, 예상 밖 0.
 
+#### 14-7-5. B①-R2 계약 — 종결 결과·응답 유실·legacy 유효성 (2026-11-18, Codex B①-R 검증 §12·§13 필수 조건 1~6)
+
+> 구현 전에 정리한 계약이다. 기존 확정 설계(L1~L12, 14-4 상태 전이표, canon:v1·hv:2·hv 공존, 변형 3단, gen/gen0, legacy 격리, Excel ②)를 바꾸지 않고 그 위에서 소비 규칙만 정한다. **저장 형식(완료 기록 `done`·`opResults` 구조, hv, 충돌 기록 형식)은 바꾸지 않는다** — 새 값은 기존 필드의 사유 코드(`e`)뿐이다.
+
+**C1. 구형 검토 기록 유효성 — 단일 판정 `HelperUtils.legacyReviewOf(all, conflictId)`** (조정자 `findLegacyReview`·store `listConflicts` 가 같은 함수를 쓴다)
+
+| 상태 | 판정 |
+|---|---|
+| `draftConflictReview:*` 중 `conflictId` 일치·`kind === 'legacy-p1r2'` 인 봉투가 없음(상세 키 누락, 표식만 있음) | **missing** |
+| 봉투는 있으나 `record` 가 평범한 객체가 아님(없음·null·배열 등) | **missing** |
+| `record.local.items` 가 배열이 아니거나, 원소 중 `id` 문자열을 가진 객체가 아닌 것이 있음(일부 손상) | **missing** |
+| `record.base`·`record.remote` 가 있으면서 `items` 배열을 가진 객체가 아님 | **missing** |
+| 위에 해당하지 않음 | **valid** (봉투가 여럿이면 키 사전순 첫 번째 valid) |
+
+- missing 이면 조정자는 모든 해결(`all:'current'`·`all:'incoming'`)·`legacy-apply` 를 적용하지 않는다: `missing-conflict`·`recoveryNeeded`(R12 와 같음), `openLegacyReviews` 표식·해결 증거·품목·메타데이터 무변경. store 는 그 항목을 `legacyReview:true, missing:true` 로 목록에 남겨 Q1 Excel 차단을 유지한다.
+- 기존 설계와의 관계: 14-3-2 정책 ②(격리·명시 적용)와 R12(상세 누락 = 미해결·복구 필요)를 legacy 에 그대로 적용한 것이다.
+
+**C2. 요청 ID·내용 동일성** — 응답 유실 회수에서 "이 완료 기록이 내가 보낸 바로 그 내용의 결과인가"를 판정한다.
+
+| 완료 기록 | 비교 | 결과 |
+|---|---|---|
+| `hv:2`, `h` 있음 | `H = SHA-256(canon:v1 요청 내용)` 를 store 가 같은 공용 함수로 계산해 `done.h` 와 비교 | 같음 → 원본, 다름 → 변형 판정(C4) |
+| `hv` 없음·`hv:1`, `h` 있음 | 옛 7필드 32비트 hash(조정자와 같은 공용 함수) 비교 | 같음 → 원본(약한 일치, 설계 수용 위험), 다름 → 변형 |
+| `h` 없음(P1-R3 이관 t=0, invalid-payload) | 비교 불가 | **검증 불가 — 성공으로 간주하지 않음**(C4) |
+
+- SHA-256 은 `shared/utils.js` 의 순수 JS 구현(동기)으로 계산한다. 조정자도 같은 구현을 쓴다(`canonDigest` 는 같은 값을 돌려주는 비동기 래퍼) — 기존에 저장된 `s256:` 값과 바이트 단위로 같다(Node `crypto` 대조 테스트). 확장 페이지·service worker 의 `crypto.subtle` 차이에 의존하지 않게 된다.
+
+**C3. 종결 결과의 저장·조회**
+
+| 결과 | 저장(같은 draft 쓰기) | 조회 |
+|---|---|---|
+| applied | `done[r]={s:'applied',h,hv}`·`appliedOps`·`opResults[r]` | `opResults[r]`(없으면 `done.s`) |
+| invalid(meta-conflict·choice-missing·legacy-review-required·legacy-field-not-allowed 등) | `done[r]={s:'invalid',e,h,hv}`·`opResults[r]` | 위와 같음 |
+| stale | `done[r]={s:'stale',e:'stale-version',…}`·`opResults[r]` | 위와 같음 |
+| rejected(첫 처리 invalid-payload) | `done[r]={s:'rejected',e,h:null}`·`opResults[r]` | 위와 같음(검증 불가 — C4) |
+| rejected(같은 requestId 변형) | 원본 `done[r]` 은 불변, `done[r].x[h′]`·`xs[h′]`·`capped.rn` | C4 변형 판정 |
+| **missing-conflict(B①-R2 추가)** | `done[r]={s:'invalid',e:'missing-conflict',h,hv}`·`opResults[r]={status:'missing-conflict',recoveryNeeded}` — 기존 invalid 상태(사용자 행동 필요한 종결)에 사유 코드만 추가 | 응답 상태는 `opResults[r].status`(missing-conflict) |
+| expired·unknown type·already-resolved·not-open | 기존 P1 동작 그대로(완료 기록 없음, 격리·정리만) | 응답 유실 시 store 는 결과를 회수하지 못하고 성공으로 보지 않는다(pending/대기 유지) — 기존 계약 범위 밖, 잔여 위험으로 기록 |
+
+- 같은 requestId 재전송(조정자 직접 응답): 원본이면 applied → `duplicate`(`original:'applied'`), 그 밖 종결 → 저장된 상태(`opResults[r].status` 우선, 없으면 `done.s`). 14-4 와 같음.
+
+**C4. 응답 유실 시 결과 회수 (store `submit`·`waitApplied`·`watchApplied`·편집기 inflight 공통 `recoverResult`)**
+- store 는 요청을 기록하기 전에 (a) 그 요청의 내용 hash(hv:2·옛 hash), (b) 기록 전 `done[r]` 존재 여부, (c) 기록 전 `done[r].capped.rn` 을 기억한다(같은 페이지 메모리).
+- 저장된 `done[r]` 이 보이면:
+  1. 내용이 원본과 같음(C2) → 저장된 종결 결과. 단 기록 전부터 `done[r]` 이 있었으면(재전송) applied 는 `duplicate`(`original:'applied'`)로 돌려준다 — 조정자 직접 응답과 같다(N6).
+  2. 내용이 다르고 `x[h′]`·`xs[h′]` 에 내 hash 가 있음 → `rejected`(`conflicting-duplicate`·`variant-limit`).
+  3. 내용이 다르고 `capped.rn` 이 기록 전보다 늘었음 → `rejected`(`variant-capped`).
+  4. 내용이 다르고 아직 변형 기록이 없음 → 아직 처리 전 — 종결 아님(계속 대기).
+  5. 비교 불가(C2 `h` 없음) → `{status:'error', unverified:true}` — **성공으로 간주하지 않는다**.
+- 저장된 `done[r]` 이 없으면 종결 아님(대기). 기존 pending 계약 유지.
+
+**C5. 감시 등록 경쟁** — `watchApplied(requestId, cb)`
+- 저장소 변경 listener 를 **먼저** 등록하고 곧바로 저장소를 한 번 읽어 판정한다(등록 전에 이미 저장된 종결도 잡음). 이후 변경마다 판정한다.
+- `fired` 플래그로 **정확히 1회** 통지하고 listener 를 해제한다(초기 조회와 변경 통지가 겹쳐도 1회).
+- 같은 페이지에서 `submit` 하지 않은 requestId(내용 정보 없음)는 C4-5 와 같이 검증 불가로 통지한다.
+
+**C6. UI 반영** — 직접 응답과 지연 수신이 **같은 분기 함수**를 탄다.
+- popup: `applied`·`duplicate` 만 "저장했습니다". `rejected`·`invalid`·`stale`·`missing-conflict`·`error`(검증 불가 포함)는 저장되지 않음/실패 안내. 지연 수신(watchApplied)도 같은 함수.
+- 편집기 저장(inflight): applied·duplicate → 반영, 그 밖 종결 → 진행 중 해제·오류 표시·자동 재전송 없음. 직접 응답(`send`)과 저장소 변경 통지가 같은 판정(C4)을 쓴다.
+- 편집기 충돌 해결 안내: `missing-conflict` 는 성공 문구가 아니라 "충돌 기록을 찾을 수 없어 적용하지 않았습니다" 안내(분기 순서 정정, N8).
+- 구형 검토 안내: draft 의 `openLegacyReviews` 가 바뀌면 대기열 안내를 즉시 다시 조회한다(N7).
+
+**기존 설계와의 대조(충돌 없음 근거)**
+- L7(종결 멱등)·14-4: missing-conflict 를 invalid 상태 + 사유 코드로 종결 기록 — 상태 집합·전이표 변화 없음.
+- hv 공존(14-3-10-2): 비교 규칙 그대로, store 가 같은 공용 함수로 계산할 뿐.
+- 변형 3단(14-3-3): 저장 구조 그대로, store 는 읽기만.
+- gen/gen0·legacy 격리(14-3-2·14-3-13): 유효성 판정만 엄격해짐(손상 = missing).
+- Excel ②(14-3-9): 변경 없음(P2-2e2).
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
