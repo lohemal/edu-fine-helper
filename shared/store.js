@@ -201,7 +201,7 @@
       // B①-R3(§14-7-7 R3-2): 조정자와 같은 분류(고르지 않음). B①-R4(R4-1·R4-2): 분류는 표시용 — 표식이 있으면 분류와 무관하게
       //  recoveryNeeded 로 목록에 남겨 Q1 차단을 유지한다(닫는 경로 없음). 정합 형태가 아니면 missing(정보 불완전).
       const cls = globalThis.HelperUtils.legacyCandidatesOf(all, id, mark);
-      const info = { id, legacyReview: true, recoveryNeeded: true, legacyState: cls.state, candidateCount: cls.count, candidateKeys: cls.keys, markedAt: mark?.at || null };
+      const info = { id, legacyReview: true, recoveryNeeded: true, legacyState: cls.state, candidateCount: cls.count, candidateKeys: cls.keys, candidates: cls.candidates.map(globalThis.HelperUtils.legacyCandidateView), markedAt: mark?.at || null };
       if (cls.state === 'consistent') list.push({ ...cls.candidates[0].value.record, key: cls.keys[0], ...info });
       else list.push({ key: cls.keys[0] || REVIEW_PREFIX + id, ...info, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
     }

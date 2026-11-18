@@ -438,6 +438,15 @@
     }
     return { state, count: candidates.length, keys: candidates.map(candidate => candidate.key), candidates, digest, gen };
   }
+  // B①-R5(§14-7-11 R5-4): 구형 후보 하나의 읽기 결과(표시 전용). 손상된 부분은 readable:false 로만 알리고 추정·복원하지 않는다.
+  function legacyCandidateView({ key, value }) {
+    const envelope = isPlainObject(value) ? value : null;
+    const record = envelope && isPlainObject(envelope.record) ? envelope.record : null;
+    const text = field => (record && typeof record[field] === 'string' ? record[field] : null);
+    const snapshots = Object.fromEntries(['base', 'local', 'remote'].map(name => [name, record && validSnapshot(record[name]) ? { readable: true, items: record[name].items } : { readable: false }]));
+    const complete = Boolean(record) && Object.values(snapshots).every(snapshot => snapshot.readable) && Boolean(text('id') && text('createdAt') && text('source'));
+    return { key, conflictId: envelope && typeof envelope.conflictId === 'string' ? envelope.conflictId : null, recordId: text('id'), createdAt: text('createdAt'), source: text('source'), readable: Boolean(record), complete, snapshots };
+  }
   // 같은 requestId 변형의 격리 원문 보관 상한(저장소 전체 draftOpRejected:* 키 수, §14-3-3). 조정자는 이 수에 이르면 새 변형을
   // 원문 없이 요약만 기록하고, store 대기열 상태는 같은 기준으로 사용자에게 알린다(기존 기록은 지우지 않음).
   const QUARANTINE_BUDGET = 200;
@@ -446,5 +455,5 @@
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView };
 })();

@@ -2452,7 +2452,14 @@ async function assertOccupiedRefusal(storage, current, before, request, result, 
   assert.equal(result.code, 'conflict-key-occupied', `${label}: 사유 코드 ${result.code}`);
   assert.equal(storage.data.draft.done?.L1?.s, 'rejected', `${label}: 종결 기록 없음(응답 유실 시 회수 불가)`);
   assert.equal(storage.data.draft.done?.L1?.e, 'conflict-key-occupied');
-  assert.deepEqual(storeSnapshot(storage, R5_PROTECTED), before, `${label}: 기존 충돌 원본·검토 사본·백업이 바뀜`);
+  if (label.startsWith('foreign-record')) {
+    // 표식 없는 과거 기록은 P1 규칙(열린 목록·해결 증거 없음 → 일반 검토 격리)으로 사본으로 옮겨질 수 있다 — 덮어쓰기와 구분:
+    //  원래 내용이 원래 키 또는 검토 사본 record 로 바이트 그대로 남고, 이 요청이 만든 itemized 기록은 어디에도 없어야 한다.
+    const original = JSON.stringify(before['draftConflict:L1']);
+    const kept = JSON.stringify(storage.data['draftConflict:L1']) === original || storage.keys('draftConflictReview:').some(key => JSON.stringify(storage.data[key]?.record) === original);
+    assert.ok(kept, `${label}: 기존 기록 내용이 사라지거나 바뀜`);
+    assert.ok(!Object.values(storage.data).some(value => value && Array.isArray(value.items) && value.requestId === 'L1'), `${label}: 이 요청의 새 충돌 기록이 생김`);
+  } else assert.deepEqual(storeSnapshot(storage, R5_PROTECTED), before, `${label}: 기존 충돌 원본·검토 사본·백업이 바뀜`);
   assert.ok(!storage.data.draft.openConflicts?.L1, `${label}: 같은 id 로 새 충돌이 열림(이중 등록)`);
   assert.deepEqual(clone(itemIn(storage)), clone(current), `${label}: 현재 품목·식별 메타데이터가 바뀜`);
   const kept = rejectedOps(storage, 'L1');

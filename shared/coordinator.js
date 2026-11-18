@@ -348,6 +348,16 @@
       }
       await safeRemove(CONFLICT_PREFIX + conflictId);
     }
+    // B①-R5(§14-7-11 R5-3): 같은 요청 원문이 같은 사유로 이미 보관돼 있으면 다시 쓰지 않는다(중단 뒤 재처리 멱등).
+    async function quarantineOnce(op, kind, reason) {
+      const all = (await S.get(null)) || {};
+      const content = U().canon(U().opContent(op));
+      for (const [key, value] of Object.entries(all)) {
+        if (!key.startsWith(REJECTED_PREFIX) || value?.kind !== kind || value?.op?.requestId !== op.requestId) continue;
+        try { if (U().canon(U().opContent(value.op)) === content) return key; } catch (error) { /* 다른 내용으로 본다 */ }
+      }
+      return quarantine(op, kind, reason);
+    }
     async function quarantine(op, kind, reason) {
       const all = (await S.get(null)) || {};
       let key = REJECTED_PREFIX + op.requestId;
@@ -586,6 +596,22 @@
       }
       const conflicts = outcome.conflicts || [];
       const conflictKey = conflicts.length ? CONFLICT_PREFIX + id : null;
+      // B①-R5(§14-7-11 R5-2): 새 충돌 기록 키(draftConflict:<requestId>) 점유 판정 — 조정자 단일 작성자 직렬화(enqueue) 안에서
+      //  확인과 쓰기 사이에 다른 쓰기가 끼지 않는다. 구형 검토 표식·열린/해결된 같은 id·이 요청 자신이 쓴 것이 아닌 기존 기록이 있으면
+      //  덮어쓰지 않고 확정 거부(요청 원문은 격리 기록에 보존). 같은 요청의 선기록 뒤 중단 재처리(자기 기록)는 그대로 다시 쓴다.
+      if (conflictKey) {
+        const existing = (await S.get(conflictKey))[conflictKey];
+        const own = Boolean(existing) && Array.isArray(existing.items) && existing.requestId === id && existing.opType === op.type;
+        if (draft.openLegacyReviews?.[id] || draft.openConflicts?.[id] || draft.resolved?.[id] || (existing && !own)) {
+          const reason = '같은 번호의 기존 충돌 기록이 있어 새 충돌 기록으로 덮어쓰지 않고, 이 저장 요청을 적용하지 않고 보관했습니다. 필요한 변경은 편집기에서 다시 입력해 주세요.';
+          await quarantineOnce(op, 'conflict-key-occupied', reason);
+          const fresh = await readDraft(); // 적용 계산으로 바뀐 메모리 draft 는 버린다(효과 없음)
+          recordTerminal(fresh, op, h, { status: 'rejected', kind: 'conflict-key-occupied', reason, code: 'conflict-key-occupied', requestId: id }, context);
+          await S.set({ [KEY]: fresh });
+          await safeRemove(opKey);
+          return { ...fresh.opResults[id], draft: fresh };
+        }
+      }
       // 1) 충돌 기록·백업을 먼저 쓴다(충돌 키는 요청별로 고정, 백업은 덮어쓰지 않음)
       const extra = {};
       if (conflictKey) {

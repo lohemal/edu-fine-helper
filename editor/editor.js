@@ -81,22 +81,29 @@ const LEGACY_STATE_LABEL = { consistent: '정합(형식이 온전함 — 내용�
 const LEGACY_SNAPSHOTS = [['base', '처음 버전(기준)'], ['local', '편집기에서 저장하려던 버전'], ['remote', '다른 창에서 저장된 버전']];
 function renderLegacyPanel(record) {
   const legacyCount = conflictList.filter(entry => entry.legacyReview).length;
-  const complete = record.legacyState === 'consistent';
+  const consistent = record.legacyState === 'consistent';
   const created = record.createdAt || (record.markedAt ? `${record.markedAt}(검토 격리 시각)` : '알 수 없음');
+  const candidates = record.candidates || [];
+  const notes = [];
+  if (record.legacyState === 'duplicate') notes.push(`같은 기록에 후보가 ${candidates.length}건 있습니다(중복). 어느 후보가 맞는지 판단하지 않고 모두 보여 줍니다.`);
+  if (candidates.some(candidate => candidate.conflictId !== record.id || candidate.recordId !== record.id)) notes.push('후보의 기록 번호가 검토 대상 번호와 서로 다릅니다(ID 불일치).');
   $('conflictSummary').innerHTML = `<p>이전 버전 형식의 구형 충돌 기록 ${legacyCount}건이 남아 있습니다. 이 기록: 생성 시각 ${escapeHtml(String(created))} · 후보 기록 ${record.candidateCount ?? 0}건 · 분류: ${escapeHtml(LEGACY_STATE_LABEL[record.legacyState] || '알 수 없음')}</p>`
+    + (consistent ? '' : `<p>기록 정보가 불완전하거나 서로 맞지 않아 아래 후보별 내용을 그대로 보여 줄 뿐, 어느 내용이 맞는지 판단하지 않습니다.${notes.length ? ` ${escapeHtml(notes.join(' '))}` : ''}</p>`)
+    + '<p>구형 기록 내용의 정확성은 확인되지 않았습니다. 이 화면은 정보 표시 전용입니다.</p>'
     + '<p class="conflict-message">구형 기록이 남아 있는 동안 Excel 생성이 차단됩니다. 구형 기록의 내용을 현재 목록과 대조해 확인할 근거가 없어 복구가 필요한 상태로 유지되며, 값을 적용하거나 검토를 종결하는 기능은 제공하지 않습니다.</p>'
     + '<p>개발·테스트 환경에서 만들어진 기록이라면 개발 문서 docs/dev-legacy-reset.md 의 절차를 참고하세요(업무 데이터에는 적용하지 마세요).</p>'
     + (conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : '');
-  if (!complete) {
-    // 손상·불완전·불일치·중복 기록은 품목 목록을 "전체"로 보여 줄 수 없다(B1R3-N3)
-    $('conflictBody').innerHTML = `<p>기록 정보가 불완전하거나 서로 맞지 않아 품목 목록을 표시할 수 없습니다. 확인 가능한 기록 키: ${escapeHtml((record.candidateKeys || []).join(', ') || '없음')}</p>`;
-    return;
-  }
-  // 정합 형태: 세 버전의 품목을 절단 없이 모두 보여 준다(B1R3-N3)
-  $('conflictBody').innerHTML = LEGACY_SNAPSHOTS.map(([name, label]) => {
-    const items = record[name]?.items || [];
-    return `<p><b>${escapeHtml(label)} — 전체 품목 목록 ${items.length}개</b></p><ul>${items.map(item => `<li>${escapeHtml(describeItem(item))}</li>`).join('')}</ul>`;
-  }).join('') + `<p>현재 목록: ${(draft?.items || []).length}개 품목</p>`;
+  // B①-R5(§14-7-11 R5-4): 후보마다 구분해 읽을 수 있는 버전의 품목을 모두 보여 준다. 읽을 수 없는 부분은 추정·복원하지 않는다.
+  const body = candidates.map((candidate, index) => {
+    const head = `<p><b>후보 ${index + 1}: ${escapeHtml(candidate.key)}</b> · 검토 대상 번호 ${escapeHtml(String(candidate.conflictId ?? '읽을 수 없음'))} · 기록 번호 ${escapeHtml(String(candidate.recordId ?? '읽을 수 없음'))} · 생성 시각 ${escapeHtml(String(candidate.createdAt ?? '읽을 수 없음'))}</p>`;
+    if (!candidate.readable) return `${head}<p>이 후보는 형식이 손상되어 내용을 읽을 수 없음(추정·복원하지 않음).</p>`;
+    return head + LEGACY_SNAPSHOTS.map(([name, label]) => {
+      const snapshot = candidate.snapshots?.[name];
+      if (!snapshot?.readable) return `<p>${escapeHtml(label)}: 읽을 수 없음(형식 손상 — 추정·복원하지 않음)</p>`;
+      return `<p>${escapeHtml(label)} — ${candidate.complete ? '전체 품목 목록' : '읽을 수 있는 품목'} ${snapshot.items.length}개</p><ul>${snapshot.items.map(item => `<li>${escapeHtml(describeItem(item))}</li>`).join('')}</ul>`;
+    }).join('');
+  });
+  $('conflictBody').innerHTML = (body.length ? body.join('') : '<p>확인 가능한 후보 기록이 없습니다(기록 누락).</p>') + `<p>현재 목록: ${(draft?.items || []).length}개 품목</p>`;
 }
 function renderConflictDialog() {
   const record = conflictList[0];
