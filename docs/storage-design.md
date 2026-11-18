@@ -1946,6 +1946,20 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - 읽을 수 없는 격리 원문이 남아 있으면 orphan S1 정리가 계속 미뤄진다(보존 쪽 실패 — 공간만 차지).
 - restore-backup 의 편집기 UI 없음(요청 처리만). 현재 목록에 없는 품목 복구는 B④.
 
+#### 14-7-17. B②-R — B2-N1 손상 백업 전체 거부 (2026-11-19, Codex B② 보고서 §7, 사용자 결정 규칙 A)
+
+- **원인**: `isRegularBackup` 이 충돌 항목의 `current`/`incoming` 을 "없음·null·평범한 객체"로만 확인했다. `current:{}` 같은 손상 백업이 정상으로 통과해 restore 가 applied 되며 `restoredItem` 이 백업에 없는 품명·규격·수량·금액을 지웠고, 같은 `itemId` 가 두 번 나오면 `find` 가 첫 항목을 임의로 골랐다(R7-I8 위반, 사용자 데이터 손실).
+- **수정**(`shared/utils.js` `isRegularBackup` + `isRestorableItem`, `coordinator.js` 주석 1줄): restore-backup 적용 전 백업 전체를 저장된 원본 값 그대로 검사한다(기본값 보충·정규화로 손상 값을 정상으로 바꾸지 않음). 하나라도 어긋나면 `backup-invalid` 로 전체 거부 — 품목·rev·seq·백업 원본 무변경, 완료 기록은 `invalid`. 원자적 복구·`baseRevs`·`backupDigest`·복구 필드 범위·식별 메타 유지·meta-conflict 계약은 그대로.
+- **확정 검증 규칙(규칙 A)** — 근거: 모든 저장 경로(editor·popup·조정자 import 의 `normalizeItem` 출력, P1 fixture)가 항상 쓰는 필드만 필수로 둔다.
+  - `itemId`: 비어 있지 않은 문자열, 백업 안에서 유일 — 같은 `itemId` 두 번 이상이면 값이 같아도 거부.
+  - `current` 가 객체이면(복구 대상이 아닌 항목 포함 백업 전체): `id` 있으면 `itemId` 와 같음 / `name` 필수 문자열(빈 문자열 허용) / `quantity` 필수 0 이상 정수(0 허용) / `totalPrice` 필수 0 이상 정수 / `option` 선택 — 있으면 문자열 또는 null(없음·null 은 이전 형식 EA) / `optionText`·`quantityStatus` 선택 — 있으면 문자열(`''` 허용) / `shipping` 키가 있으면 평범한 객체, `status ∈ {paid, free, unknown}` 필수, `confirmedByUser` 없음|boolean, `sellerKey`·`evidence` 없음|문자열, `group` 없음|null|객체.
+  - `current` 없음/null: 지금처럼 허용(복구 대상이면 기존 `restore-base-missing`). `incoming`·출처·URL·식별 메타는 새 형식 제한을 두지 않는다.
+  - 이 검사는 같은 함수를 쓰는 해결 백업 선기록 재사용 확인(14-7-15 게이트 1)에도 적용된다 — 정상 저장 경로의 품목은 위 규칙을 만족한다.
+- **규격 복구 동작(승인)**: 백업 원본에 `option` 이 없으면 복구 뒤 현재 품목의 `option` 을 지운다(14-7-15 "원본에 없는 필드는 지운다"). 표시·Excel 규격은 정규화 계약대로 없음·null → `EA`, `''` → `''`. 세 경우를 분리 검증(`VALID-BACKUP-CONTROL [OPTION_ABSENT|OPTION_NULL|OPTION_EMPTY_STRING]`): option 상태·`normalizeItem` 해석·Excel 규격 열, name·quantity·totalPrice(백업 값), origin·extracted·shipping(현재 값).
+- **검증**: 재현 테스트 커밋 9249d80(추가만). `P2DE-B2-RESTORE-CORRUPT-BACKUP-MATRIX-N1` 23건(수정 전 23/23 실패: 21 applied — 필드 삭제·임의 선택·배송 상태 삭제, 2 meta-conflict 사유 불일치 → 수정 후 23/23), `P2DE-B2-RESTORE-VALID-BACKUP-CONTROL` 11건(수정 전·후 11/11 — 오탐 거부 없음), 기존 RESTORE 15건 15/15.
+- **전체 실행**: 3회 각 972 / 874 / 98. 실패 이름 집합이 3회 모두 기존 98건(14-7-16)과 테스트 ID 단위로 동일(새 실패 0, 감소 0). P1 핵심 91/91, B② 신규 55/55. `P2DE-Q1-EXCLUDED-S1` 은 계속 의도 밖 PASS(손상 S1 상세로 인한 차단 — 정상 S1 Excel 차단 증거 아님).
+- **남은 한계**: 규칙은 현재 저장 경로 기준이다 — 앞으로 품목 사용자 필드가 늘거나 형식이 바뀌면 이 검사도 함께 바꿔야 한다(그 전에는 새 형식 백업이 fail-closed 로 거부될 수 있음). `incoming` 은 복구 원천이 아니라 형식 검사하지 않는다. 손상 백업 자체는 그대로 보존되며 자동 복구·삭제 경로는 없다(사용자 수동 확인 필요). P2DE-Q1-EXCLUDED-S1 의도 밖 PASS·정상 S1 Excel 차단 미완성(P2-2e2)·C09 미검증(P2-2d3)은 14-7-16 그대로.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
