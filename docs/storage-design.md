@@ -1124,7 +1124,7 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 
 - **실패 주입 테스트(기술 조건 5):** `P2DE-FAIL-PHASE1-WRITE`(선기록 일반 쓰기 실패→재처리), `P2DE-FAIL-PHASE1-QUOTA`(선기록 quota 실패 시점에 효과 비노출→재시도: 결정적 백업 키 1개·효과 1회), `P2DE-FAIL-RESTART-BETWEEN`(선기록 직후 worker 중단→재시작: 효과 1회·키 1개), `P2DE-FAIL-STALE-REFRESH-CRASH`(stale 갱신 후 draft 실패→재처리: 같은 `gen`·적용 없음), `P2DE-FAIL-CLEANUP 대조`(정리 실패→다음 처리에서 정리, 현행 I2), `P2DE-R2H1-FAILURE`(S1 generation).
 - **설계-R3 추가(R2-N5, "향후 확장" 해소):**
-  - **orphan 정리 규칙:** 처리 시작 때 `draftIdentityReview:<rid>:<gen>` 중 `openIdentityReviews[rid].gen` 이 가리키지 않고 생성 요청이 종결된(`done[creator]` 존재 또는 `draftOp:<creator>` 없음 + `createdSeq ≤ draft.seq`) 것만 지운다. 생성 요청이 대기 중이면 유지한다. 저장 충돌·백업·격리·tombstone·export snapshot 이외 상세는 대상이 아니다. 테스트 `P2DE-N5-ORPHAN-S1-CLEANUP`.
+  - **orphan 정리 규칙:** 처리 시작 때 `draftIdentityReview:<rid>:<gen>` 중 `openIdentityReviews[rid].gen` 이 가리키지 않고 생성 요청이 종결된(`done[creator]` 존재 또는 `draftOp:<creator>` 없음 + `createdSeq ≤ draft.seq`) 것만 지운다. **[B② 2026-11-19 대체 — `createdSeq ≤ draft.seq` 는 종결 증거가 아님. 현재 규칙은 14-7-15 orphan 정리]** 생성 요청이 대기 중이면 유지한다. 저장 충돌·백업·격리·tombstone·export snapshot 이외 상세는 대상이 아니다. 테스트 `P2DE-N5-ORPHAN-S1-CLEANUP`.
   - **restore-backup:** 요청 하나는 (1) 백업 읽기 → (2) 현재 품목과 메타데이터 비교 → 같으면(또는 현재 품목 없음 + 백업 품목에 E1~E3·E-M 근거) 사용자 필드 복원을 draft 한 번에 쓰고 `done` 기록, 다르면 `invalid`(`meta-conflict`). 백업 키는 어떤 결과에서도 지우지 않는다. draft 쓰기 실패 → 재처리 시 같은 결과(멱등). 테스트 `P2DE-N5-RESTORE-BACKUP-META-CONFLICT`, `P2DE-N5-RESTORE-BACKUP-RETRY`.
   - **phase-2 중단:** draft 쓰기 성공 직후 worker 가 중단되면 `done` 이 있으므로 재시작 뒤 재적용 없이 정리만 한다(현행 I1·I2 유지). 테스트 `P2DE-N5-PHASE2-INTERRUPT 대조`.
   - **혼합 done 1,001건:** applied·invalid·stale·rejected(변형 `x` 포함)가 섞인 1,001건에서 정리는 상태와 무관하게 원본 `t` 순, 보호된 요청 키는 건너뛰고, 정리된 항목은 변형과 함께 사라지며 재전송은 `expired`. 테스트 `P2DE-N5-DONE-1001-MIXED 대조`.
@@ -1424,7 +1424,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 | B1-N4 대기열 안내가 열린 구형 검토를 "Excel 은 막지 않음"으로 표시 | `store.queueStatus`: `review` 는 Excel 을 막지 않는 검토 기록만, 열린 구형 검토는 `legacyReviewOpen` 으로 분리. `editor.showQueueStatus` 1줄 추가(기존 안내 영역) | `P2DE-B1R-N4-QUEUE-NOTICE-LEGACY` |
 | QUARANTINE_BUDGET 알림 없음 | 상한을 `utils.QUARANTINE_BUDGET`(200) 한 곳에서 정의, 조정자 판단과 `queueStatus.quarantineLimited`·보관 사유 안내가 같은 기준. 기존 보관 기록 무삭제(새 UI 없음 — 기존 보관 사유 안내 재사용) | `P2DE-B1R-QUARANTINE-BUDGET-NOTICE` |
 
-- **B1-N2 와 B② 계약 구분:** B①-R 은 이미 영속된 완료 기록(`done`·`opResults`)을 소비하는 쪽만 고쳤다. 원자 쓰기 순서·결정적 키·orphan·재시작 복구(B②)는 바꾸지 않았다. 같은 requestId 의 다른 내용(변형)이 응답 유실된 경우, store 는 hash 를 계산하지 않으므로 원본 결과(applied)를 돌려준다 — 적용은 일어나지 않지만 변형 거부를 알리지 못한다(B② 또는 이후 단계에서 다룰 잔여 위험).
+- **B1-N2 와 B② 계약 구분:** B①-R 은 이미 영속된 완료 기록(`done`·`opResults`)을 소비하는 쪽만 고쳤다. 원자 쓰기 순서·결정적 키·orphan·재시작 복구(B②)는 바꾸지 않았다. 같은 requestId 의 다른 내용(변형)이 응답 유실된 경우, store 는 hash 를 계산하지 않으므로 원본 결과(applied)를 돌려준다 — 적용은 일어나지 않지만 변형 거부를 알리지 못한다(B② 또는 이후 단계에서 다룰 잔여 위험). → **B①-R2 에서 해소(2026-11-19 B② 계약에서 정리)**: store `recoverResult` 가 보낸 요청의 hash 를 기억해 `done.h`·`x`·`xs`·`capped` 와 대조하므로 변형의 응답 유실은 `rejected` 로 회수된다. 요청을 보내지 않은 페이지(재열기)는 `request-content-unverifiable` 로 성공을 돌려주지 않는다(14-7-5·14-7-7 R3-4).
 - **popup:** `watchApplied` 가 종결 결과도 전달하지만 popup 가져오기 요청은 producer 검사를 거쳐 저장되므로 도달 가능한 종결 상태는 applied 뿐이다(만료 rejected 는 완료 기록을 남기지 않음). popup 문구는 바꾸지 않았다(승인 범위 밖) — 잔여 위험으로 기록.
 - **결과(2026-11-18):** 전체 627/521/106, e7a8544(615/509/106) 대비 실패 이름 집합 동일, 신규 12건 통과, 예상 밖 0.
 
@@ -1775,6 +1775,55 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - 기존 테스트 단언 변경: 승인된 3건(`P2DE-B1R5-OCCUPIED-PATCH·IMPORT [foreign-record]` 13개 단언 복원, `P2DE-B1R5-OWN-RETRY 대조` 쓰기 1회 단언 추가)과 승인된 B09 검증 시점 변경뿐. fixture 보강 9곳은 단언·기대·이름 무변경(값은 실제 생성 경로 규칙: 모든 보강 기록은 patch 가 만든 both-modified·deleted-elsewhere 라 `opType:'patch'`, idempotency orphan 은 `requestId:'orphan'`=키 id).
 - **남는 위험:** I13(외부 변경·위조 표지·동시 service worker), D-4 비보장 범위(서로 다른 페이지의 같은 ID 동시 쓰기, 덮인 원문 복구, 닫힌 페이지로의 오류 전달), `request-overwritten` 재발급 기억은 페이지 메모리(다시 열면 사라짐), Chrome·Edge 88~91 에서는 요청 생성 실패(randomUUID 92+), 실제 MV3 런타임 미검증.
 - **결과:** 전체 3회 모두 883/777/106 — B①-R5 기준(795/689/106) 실패 이름 106건과 동일, P1 핵심 91/91, B①-R6 신규·승인 88건 3회 모두 통과, 예상 밖 0. (중간 실측: 반환값 오류로 구현했을 때 P1 resolved-retention:243 이 예외 계약을 요구해 1건 실패 → 사용자 결정 A안으로 예외 계약 유지)
+
+#### 14-7-15. B② 저장 계약 — 원자 기록·결정적 백업·restore-backup·S1 generation·orphan 정리 (2026-11-19, 사용자 승인 계획 Q1~Q6·E1·E2, Codex B② 반례 44건·R7-I1~I18)
+
+> 승인된 저장 형식 변경은 아래 "형식 변경" 7가지뿐이다. journal 키·자동 삭제 기한(TTL)은 도입하지 않는다. B①-R6 계약(phase1·D-2·D-3·D-4 C안·요청 ID)은 그대로 우선한다(R7-I16).
+
+**형식 변경(승인 범위)**
+1. 결정적 백업 키 `draftBackup:<conflictId>:<resolveRequestId>` 하나만 쓴다. 다른 키로 비켜 쓰는 fallback(`draftBackup:<c>` → `:<id>`)은 폐지한다. 기존 `draftBackup:<c>`·옛 fallback 키는 읽기만 하고 바꾸거나 지우지 않는다. 값 `{ conflict, choices, resolvedAt, requestId }`.
+2. 해결 완료 기록의 백업 포인터 `done[resolveRequestId].b = <backupKey>`. 완료 기록은 1,000건 정리(I2)로 사라질 수 있으므로 restore-backup 은 이 포인터를 필수 근거로 쓰지 않는다.
+3. S1 generation 상세 키 `draftIdentityReview:<reviewId>:<gen>` 와 포인터 `draft.openIdentityReviews[reviewId] = { gen, createdSeq, … }`. B② 는 공통 쓰기 계획 함수와 orphan 정리만 제공하고 S1 생성 자체는 P2-2d3 가 연결한다.
+4. S1 상세의 `creator`(생성 요청 requestId)·`createdSeq`(= 생성 처리의 draft.seq + 1). 충돌 기록은 기존 `requestId`·`createdSeq`.
+5. 요청 종류 `restore-backup { backupKey, itemIds, baseRevs, backupDigest }` — 네 필드는 요청 hash 입력(`OP_CONTENT_FIELDS`)에 추가한다. 다른 요청 종류는 이 필드를 갖지 않으므로 **기존 요청의 hv:2 는 바뀌지 않는다**(고정 값 테스트로 확인).
+6. D-2 손상 컨테이너 검사에 `draft.openIdentityReviews` 추가(평범한 객체가 아니면 처리 중단·blocked·`corrupt-container`, 원값 보존).
+7. 1427행 과거 잔여 위험 문구 정리(아래).
+
+**결정적 선기록의 재처리 확인(R7-I1·I2, 게이트 1 — B①-R6 phase1 확장, 새 생성자 hash 필드 없음)**
+- 백업·S1 상세를 처음 쓰는 1단계 set 에는 대기 요청 키의 phase1 표지(`draftOp:<r> = { ...원문, phase1:{ hv:2, h } }`)를 **같은 set** 으로 함께 쓴다(충돌 기록과 같은 규칙, 14-7-13 D-1).
+- 결정적 키가 이미 있으면(own-property, 값이 null·false·0·'' 여도 점유) 다음이 모두 맞을 때만 같은 요청의 앞선 1단계 기록으로 보고 **다시 쓰지 않고** 2단계로 간다: (a) 그 종류의 정상 형식(아래 판별) (b) 대기 원문의 phase1 이 유효하고 `phase1.h` = 그 원문(phase1 제외)의 hv:2 = 지금 처리하는 요청의 hv:2 (c) 지금 다시 계산한 값의 canonical = 기존 값의 canonical. 하나라도 아니면 기존 bytes 를 보존하고 요청을 `rejected`(`backup-key-occupied`·`identity-detail-occupied`)로 종결, 원문은 격리 보관한다.
+- 정상 백업 판별: 평범한 객체, `requestId` 문자열(키에 r 이 있으면 `=== r`), `conflict` 평범한 객체(`id === c`, `items` 비어 있지 않은 배열, 항목: `itemId` 비어 있지 않은 문자열·`kind` 5종·`current`/`incoming` 없음|null|평범한 객체), `choices` 평범한 객체, `resolvedAt` 없음|null|문자열.
+- 정상 S1 상세 판별: 평범한 객체, `id`(reviewId: 비어 있지 않고 `:` 없는 문자열), `gen` 비어 있지 않은 문자열, `creator` 비어 있지 않은 문자열, `createdSeq` 정수, **값의 `id`·`gen` 으로 다시 만든 키가 실제 키와 같음**(키 문법: 접두 뒤 첫 `:` 앞이 reviewId, 나머지가 gen — gen 은 `s256:` 처럼 `:` 를 포함할 수 있다).
+
+**백업 `resolvedAt` 의미 변경(Q2)** — 값은 이제 해결 요청 생성 시각(`op.createdAt`, 없으면 null)이다(재처리 때 같은 bytes 를 다시 계산하기 위해; 이전에는 처리 시각 `now()`). 조사 결과 제품 코드(coordinator·store·utils·editor·popup·background)에서 백업 `resolvedAt` 을 읽어 정렬·표시·보존 기간·정리에 쓰는 경로는 **없다**(쓰기 1곳 `applyResolve` 뿐). 해결 증거 보관 정리(`MAX_RESOLVED`)는 별개 필드 `draft.resolved[id].at`(처리 시각, 그대로)를 쓴다. 기존 백업의 `resolvedAt` 값은 바꾸지 않는다. 이후 화면·정리 기능이 이 값을 쓰려면 "요청 시각"임을 전제해야 한다.
+
+**restore-backup(Q3·Q4·게이트 2)**
+- 요청 검증: `backupKey` 문자열, `itemIds` 비어 있지 않은 문자열 배열(중복 제거), `baseRevs` 평범한 객체(대상 품목마다 수), `backupDigest` 문자열 — 하나라도 없거나 틀리면 `invalid`(`restore-request-invalid`).
+- 허용 키: 접두 `draftBackup:` 뒤 첫 `:` 앞이 c(비어 있지 않음), 나머지 r(있으면 비어 있지 않고 `:` 없음). 새 키 `<c>:<r>`·옛 키 `<c>` 모두 읽을 수 있다. 그 밖 `invalid`(`backup-key-invalid`).
+- 구형 차단: c 가 열린 구형 검토(`openLegacyReviews[c]`)이거나 c 의 원본 키가 정상 충돌 기록이 아니면 `invalid`(`legacy-unsupported`, recoveryNeeded) — 어떤 복구도 구형 차단을 풀지 않는다.
+- 백업: 키가 없으면 `invalid`(`backup-missing`), 정상 백업이 아니면 `invalid`(`backup-invalid`), `canonDigestSync('backup:v1', 백업 값)` 이 `backupDigest` 와 다르면 `stale`(`backup-changed`).
+- 대상: 모든 `itemIds` 가 백업 항목에 있고, 그 항목의 해결 직전 값(`entry.current`)이 객체이며, 현재 목록에 그 품목이 있어야 한다. 아니면 전체 거부(`restore-item-missing`·`restore-base-missing`). 현재 목록에 없는 품목은 추가하지 않는다(B④). 현재 rev 가 `baseRevs[itemId]` 와 다르면 전체 `stale`(`stale-version`).
+- 식별 상태: 현재 품목과 `entry.current` 의 `origin`·`extracted`·`shipping.group` 을 각각 canonical 비교, 다르거나 한쪽에만 있거나 배송비 행 여부가 다르면 전체 `invalid`(`error:'meta-conflict'`).
+- 복구 값: 해결 직전 값의 사용자 입력 필드 `name`·`option`·`optionText`·`quantity`·`quantityStatus`·`totalPrice`, 배송비 행이면 `shipping.status`·`shipping.confirmedByUser`. 식별 메타데이터와 그 밖 필드는 현재 값 유지. 원본에 없는 필드는 지운다.
+- 모든 대상 품목을 한 draft set(효과·rev·seq·`done`·`opResults`)으로 반영하고 부분 적용은 없다. 백업은 어떤 결과에서도 지우거나 바꾸지 않는다. 재전송·응답 유실은 완료 기록으로 회수한다.
+
+**S1 공통 쓰기 계획 함수(P2-2d3 용, 게이트 3)** — `DraftCoordinator.planIdentityGeneration({ all, draft, op, h, reviewId, body })`: reviewId 검증, `openIdentityReviews` 손상이면 `identity-pointer-corrupt`, 상세 = `{ ...body, id, creator: op.requestId, createdSeq: draft.seq + 1 }`, `gen = canonDigestSync('s1:v1', gen 제외 상세)`. 키가 없으면 `{ ok:true, writes:{ 상세 키, phase1 표지 }, pointer:{ gen, createdSeq } }`, 있으면 재처리 확인 규칙으로 `{ ok:true, reuse:true, writes:{} , pointer }` 또는 `{ ok:false, code:'identity-detail-occupied' }`. 호출자는 writes 를 1단계 set, pointer 를 2단계 draft set 에 넣는다.
+
+**orphan S1 상세 정리(Q6, R7-I12 — 14-3-7 의 `createdSeq ≤ draft.seq` 종결 판정을 대체)** — 처리 시작 때(D-2 손상 검사 통과 뒤, 요청 적용 전) `draftIdentityReview:` 접두 키만 보고, 아래를 **모두** 확인한 상세만 지운다. 하나라도 확정할 수 없으면 보존한다.
+1. 정상 S1 상세(위 판별)이다 — 아니면 보존
+2. `openIdentityReviews` 의 그 reviewId 포인터가 없거나, 평범한 객체이고 `gen` 문자열이며 이 gen 이 아님(포인터 항목이 손상이면 그 reviewId 의 어떤 상세도 지우지 않음). 포인터는 reviewId 별 하나이므로 다른 포인터가 이 상세를 가리킬 수 없다.
+3. 대기 원문 `draftOp:<creator>` 없음
+4. 격리 원문 `draftOpRejected:*` 중 creator 의 원문 없음(재대기 가능)
+5. 생성 요청 종결 증거: `done[creator]` 존재(상태 무관), 또는 creator 가 `r1-<시각>-` 형식이고 그 시각이 `doneWatermark` 이하(완료 기록 1,000건 정리 경계 — 그 요청의 결과는 이미 정리됐고 같은 ID 재전송은 `expired` 로 거부되므로 다시 커밋될 수 없다). 시각을 해석할 수 없는 ID 는 보존.
+- 완료 기록 보존 기간과의 관계: 생성 요청의 완료 기록이 남아 있는 동안은 `done` 으로, 정리된 뒤에는 `doneWatermark` 로 종결을 판정한다. 두 근거 모두 없으면(예: 선기록 뒤 중단돼 아직 커밋되지 않은 상세) 자동 삭제하지 않는다. 정리 대상은 이 S1 상세뿐이며 충돌 기록·백업·검토 사본·격리 원문·삭제 기록은 대상이 아니다(R7-I12, D10).
+
+**S1 Excel 차단 — 중간 단계 한계(Q5, 사용자 조건부 승인)** — B② 의 store `listConflicts` 는 S1 포인터가 가리키는 상세가 없거나 정상 형식이 아님, 포인터 항목 손상, `openIdentityReviews` 컨테이너 손상일 때만 recoveryNeeded 항목으로 Excel 을 막는다. **정상 S1 포인터(상세가 온전한 열린 S1)의 Excel 차단은 P2-2e2 소유이며, 이 단계에서는 정상 S1 이 있는 상태에서 Excel 이 허용될 수 있다.** 이 상태는 미완성 중간 단계이므로 **P2-2e2 완료·독립 검증 전 Release·배포를 금지**한다. (현재 제품에는 S1 을 만드는 경로가 없다 — P2-2d3.)
+
+**CAS 부재 — 보장·비보장(R7-I18, 14-7-13 I13·D-4 C안과 같은 표현)**
+- 보장하는 범위: 한 service worker 인스턴스의 조정자 `enqueue` 체인 안에서 B② 의 모든 선기록·draft·정리 쓰기가 그 조정자를 통해서만 일어날 때 — 결정적 키의 존재 확인과 쓰기 사이에 다른 제품 요청이 끼지 않는다, 선기록이 실패하면 draft 효과·포인터·완료 기록이 노출되지 않는다, draft·완료 기록·포인터는 한 `chrome.storage.local.set` 묶음으로 반영된다(한 set 의 키 묶음 반영은 크롬 저장소 동작에 의존 — 실제 MV3 런타임 미검증), 재시작·응답 유실 뒤 효과는 완료 기록으로 1회만 회수된다.
+- 보장하지 않는 범위: 존재 확인과 쓰기 사이의 외부 변경(개발자 콘솔·복구 도구·악의적 코드), 두 service worker 인스턴스의 동시 실행, 서로 다른 페이지의 같은 요청 키 동시 쓰기(D-4 는 사후 재읽기 탐지만), 쓰기 뒤 닫힌 페이지로의 오류 전달, 이미 덮인 원문의 복구. 쓰기 뒤 재읽기는 탐지만 하며 되돌리지 못한다.
+
+**승인된 기존 테스트 변경(E1·E2)과 원칙** — E1: P1 `resolved-retention.test.js` 의 백업 조회 헬퍼 3곳(`withHistory`·`rediscover`·`assertSettled`)을 새 키 규칙으로, 조회 실패 시 테스트가 실패하도록 존재 확인을 추가(이름·기대 결과·보존 단언 유지). E2: `P2DE-N5-RESTORE-BACKUP-META-CONFLICT`·`-RETRY` 요청 fixture 에 `baseRevs`·`backupDigest` 추가(단언·기대 유지). 그 밖 기존 테스트의 단언·기대·fixture 는 바꾸지 않는다. 기존 B② 11종을 강화하는 단언은 새 테스트로 추가한다.
 
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
