@@ -55,11 +55,16 @@ async function withHistory(n) {
   assert.deepEqual(conflictKeys(storage), []);
   assert.equal((await DS.listConflicts()).length, 0);
   assert.equal(backupKeys(storage).length, n);
-  return { storage, DS, history, firstBackup: JSON.stringify(storage.data[`draftBackup:${history[0].B}`]) };
+  // B②(사용자 승인 E1): 백업은 결정적 키 draftBackup:<conflictId>:<resolveRequestId> — 조회 실패를 공허 통과시키지 않는다
+  const firstKey = `draftBackup:${history[0].B}:${history[0].R}`;
+  assert.ok(storage.data[firstKey], `전제: 첫 해결 백업 ${firstKey} 없음`);
+  return { storage, DS, history, firstBackup: JSON.stringify(storage.data[firstKey]) };
 }
 // 과거 충돌 키(백업의 기록)와 과거 해결 요청을 다시 나타나게 한다.
 function rediscover(storage, entry, { conflict = true, resolve = true } = {}) {
-  const record = storage.data[`draftBackup:${entry.B}`].conflict;
+  const backupKey = `draftBackup:${entry.B}:${entry.R}`; // B②(E1): 결정적 백업 키
+  assert.ok(storage.data[backupKey]?.conflict, `전제: 백업 ${backupKey} 없음`);
+  const record = storage.data[backupKey].conflict;
   if (conflict) storage.data[`draftConflict:${entry.B}`] = JSON.parse(JSON.stringify(record));
   if (resolve) storage.data[`draftOp:${entry.R}`] = { ...entry.resolveOp, createdAt: new Date().toISOString() };
 }
@@ -67,7 +72,11 @@ async function assertSettled(storage, DS, n, firstBackup, label) {
   assert.equal(p2Name(storage), `풀 v${n - 1}`, `${label}: 과거 해결값 재적용`);
   assert.equal((await DS.listConflicts()).length, 0, `${label}: 해결된 충돌이 미해결로 표시됨`);
   assert.equal(backupKeys(storage).length, n, `${label}: 백업 건수 변경`);
-  assert.equal(JSON.stringify(storage.data[backupKeys(storage).find(key => key.endsWith(storage.__firstB))]), firstBackup, `${label}: 백업 변경`);
+  // B②(E1): 첫 백업을 결정적 키 접두(draftBackup:<B>:)로 찾고, 못 찾으면 실패(공허 통과 금지)
+  const firstKey = backupKeys(storage).find(key => key.startsWith(`draftBackup:${storage.__firstB}:`));
+  assert.ok(firstKey, `${label}: 첫 해결 백업을 찾지 못함`);
+  assert.ok(firstBackup, `${label}: 비교할 첫 백업 원본 없음`);
+  assert.equal(JSON.stringify(storage.data[firstKey]), firstBackup, `${label}: 백업 변경`);
   assert.ok(Object.keys(storage.data.draft.resolved || {}).length <= 500, `${label}: 해결 증거 보관 한도 초과`);
   assert.ok(Object.keys(storage.data.draft.done || {}).length <= 1000, `${label}: 완료 기록 보관 한도 초과`);
 }

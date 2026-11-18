@@ -1060,7 +1060,8 @@ const backupSeed = (currentOrigin, backupOrigin) => {
 test('P2DE-N5-RESTORE-BACKUP-META-CONFLICT: 백업 복구 때 현재 품목과 백업 품목의 식별 메타데이터가 다르면 자동 선택하지 않고 meta-conflict, 백업 보존', async () => {
   const storage = backupSeed(meta('attr:data-seller=B'), meta('attr:data-seller=A'));
   const DS = await storeClient(storage);
-  const result = await DS.submit({ type: 'restore-backup', source: 'editor', backupKey: 'draftBackup:C1:R1', itemIds: ['a'] });
+  // B②(사용자 승인 E2): restore-backup 요청은 보여 준 시점의 품목 rev 와 백업 digest 를 싣는다(단언·기대 무변경)
+  const result = await DS.submit({ type: 'restore-backup', source: 'editor', backupKey: 'draftBackup:C1:R1', itemIds: ['a'], baseRevs: { a: 5 }, backupDigest: await backupDigestOf(storage, 'draftBackup:C1:R1') });
   await settle(storage);
   assert.equal(result.status, 'invalid', `restore-backup 이 ${result.status}`);
   assert.equal(result.error, 'meta-conflict');
@@ -1074,7 +1075,8 @@ test('P2DE-N5-RESTORE-BACKUP-RETRY: 메타데이터가 같은 백업 복구의 d
   let failed = false;
   storage.failWhen = value => { if (!failed && value.draft) { failed = true; return true; } return false; };
   const requestId = DS.newRequestId();
-  await DS.submit({ type: 'restore-backup', source: 'editor', backupKey: 'draftBackup:C1:R1', itemIds: ['a'], requestId }, { timeout: 500 });
+  // B②(사용자 승인 E2): baseRevs·backupDigest 추가(단언·기대 무변경)
+  await DS.submit({ type: 'restore-backup', source: 'editor', backupKey: 'draftBackup:C1:R1', itemIds: ['a'], baseRevs: { a: 5 }, backupDigest: await backupDigestOf(storage, 'draftBackup:C1:R1'), requestId }, { timeout: 500 });
   storage.failWhen = null;
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
   await settle(storage);
@@ -3481,4 +3483,573 @@ test('P2DE-B1R6-REQUESTID-LEGACY-FORMAT-READ: 이전 형식 요청 ID(r1-시각-
   assert.equal((await DS.submit({ ...collideOp(plainId, '시각 없는 ID'), createdAt: '2026-11-18T04:00:00.000Z', items: [plain({ id: 'y', name: '시각 없는 ID', source: '직접 추가' })] })).status, 'applied');
   assert.equal(storage.data.draft.done[plainId].t, Date.parse('2026-11-18T04:00:00.000Z'));
   assert.match(DS.newRequestId(), /^r1-[0-9a-z]+-[0-9a-f-]{36}$/, '새 ID 형식');
+});
+
+// ======================= B② 원자 기록·복구 (계약 §14-7-15, Codex B② 반례 44건·R7-I1~I18) =======================
+async function b2Utils() {
+  const popup = await openPopup(createStorage(), { ok: true, mall: 'G마켓', items: [] });
+  const U = popup.window.HelperUtils;
+  popup.close();
+  return U;
+}
+async function backupDigestOf(storage, key) {
+  return (await b2Utils()).canonDigestSync('backup:v1', clone(storage.data[key]));
+}
+// 공통 snapshot(Codex §5): 품목·rev·seq·완료 기록·열린 표식·사용자 필드·식별 메타·구형/백업/S1/대기 원문 bytes
+function b2Snapshot(storage) {
+  const d = storage.data.draft || {};
+  const pick = prefix => Object.fromEntries(Object.keys(storage.data).filter(key => key.startsWith(prefix)).sort().map(key => [key, storage.data[key]]));
+  return clone({
+    items: d.items, revs: d.revs, seq: d.seq, done: d.done, opResults: d.opResults,
+    openConflicts: d.openConflicts, openLegacyReviews: d.openLegacyReviews, openIdentityReviews: d.openIdentityReviews,
+    conflicts: pick('draftConflict:'), reviews: pick('draftConflictReview:'), backups: pick('draftBackup:'),
+    identity: pick('draftIdentityReview:'), ops: pick('draftOp:'), rejected: pick('draftOpRejected:')
+  });
+}
+const without = (snap, ...fields) => { const copy = clone(snap); for (const field of fields) delete copy[field]; return copy; };
+function trackSets(storage, predicate) {
+  const hits = [];
+  const realSet = storage.set.bind(storage);
+  storage.set = value => { if (predicate(value)) hits.push(clone(value)); return realSet(value); };
+  return hits;
+}
+const hasBackupKey = value => Object.keys(value).some(key => key.startsWith('draftBackup:'));
+async function resolveCase() {
+  const c = await conflictCase({ second: withM({ option: 'SET' }) });
+  return { ...c, requestId: c.DS.newRequestId() };
+}
+const resolveOp = (conflictId, requestId, extra = {}) => ({ type: 'resolve', source: 'editor', conflictId, choices: { a: 'incoming' }, requestId, ...extra });
+
+// ---- A. 선기록 → draft → 정리 -----------------------------------------------------------------------
+test('P2DE-B2-PREWRITE-IO (A01): 백업 선기록 IO 실패 순간 효과·포인터·완료 기록이 없고 대기 원문이 남으며, 재처리로 결정적 키 하나·효과 1회', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  const before = b2Snapshot(storage);
+  let atFailure = null;
+  storage.failWhen = value => { if (!atFailure && hasBackupKey(value)) { atFailure = b2Snapshot(storage); return true; } return false; };
+  await DS.submit(resolveOp(conflictId, requestId), { timeout: 500 });
+  storage.failWhen = null;
+  await finishResolve(storage, conflictId);
+  assert.ok(atFailure, '전제: 선기록 실패 주입');
+  assert.deepEqual(without(atFailure, 'ops'), without(before, 'ops'), '실패 순간 품목·rev·seq·완료 기록·표식이 바뀜');
+  assert.ok(atFailure.ops[`draftOp:${requestId}`], '실패 순간 대기 원문이 없음');
+  assert.deepEqual(storage.keys('draftBackup:'), [backupKeyOf(conflictId, requestId)]);
+  assert.equal(itemIn(storage).option, 'SET');
+  assert.equal(storage.data.draft.done[requestId].s, 'applied');
+});
+test('P2DE-B2-PREWRITE-QUOTA-SNAPSHOT (A02): 선기록 QUOTA 가 계속되면 효과 없이 대기열 blocked·원문 보존·Q1 유지, 풀린 뒤 결정적 키 하나', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  const before = b2Snapshot(storage);
+  storage.failWhen = value => hasBackupKey(value);
+  await DS.submit(resolveOp(conflictId, requestId), { timeout: 300 });
+  assert.ok(await waitFor(async () => (await DS.queueStatus()).state === 'blocked', 15000), 'blocked 안내 없음');
+  const during = b2Snapshot(storage);
+  assert.deepEqual(without(during, 'ops'), without(before, 'ops'), 'QUOTA 중 효과가 노출됨');
+  assert.equal(during.ops[`draftOp:${requestId}`]?.requestId, requestId, '대기 원문이 사라짐');
+  assert.equal((await DS.listConflicts()).length, 1, 'QUOTA 중 Q1 목록이 바뀜');
+  storage.failWhen = null;
+  await finishResolve(storage, conflictId);
+  assert.deepEqual(storage.keys('draftBackup:'), [backupKeyOf(conflictId, requestId)]);
+});
+test('P2DE-B2-BACKUP-BYTES-STABLE-RESTART (A03): 백업 선기록 직후 중단 → 재시작 재처리는 같은 백업 bytes 를 다시 쓰지 않는다(쓰기 1회)·효과 1회', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  const writes = trackSets(storage, hasBackupKey);
+  let killed = false;
+  storage.afterSet = value => { if (!killed && hasBackupKey(value)) { killed = true; storage.worker.kill(); } };
+  await DS.submit(resolveOp(conflictId, requestId), { timeout: 500 });
+  storage.afterSet = null;
+  assert.ok(killed);
+  const first = JSON.stringify(storage.data[backupKeyOf(conflictId, requestId)]);
+  await finishResolve(storage, conflictId);
+  assert.equal(writes.length, 1, `백업 쓰기 ${writes.length}회`);
+  assert.equal(JSON.stringify(storage.data[backupKeyOf(conflictId, requestId)]), first, '백업 bytes 가 바뀜');
+  assert.equal(storage.data.draft.done[requestId].s, 'applied');
+  assert.equal(storage.data.draft.done[requestId].b, backupKeyOf(conflictId, requestId), '완료 기록의 백업 포인터(b) 없음');
+});
+test('P2DE-B2-RESOLVE-DRAFT-FAIL-BACKUP-STABLE (A04): 백업 뒤 draft 쓰기 1회 실패 → 재시도에도 백업 쓰기 1회·bytes 불변·seq·rev 1회 증가', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  const seqBefore = storage.data.draft.seq;
+  const writes = trackSets(storage, hasBackupKey);
+  let failed = false;
+  storage.failWhen = value => { if (!failed && value.draft && hasOwn(storage.data, backupKeyOf(conflictId, requestId))) { failed = true; return true; } return false; };
+  await DS.submit(resolveOp(conflictId, requestId), { timeout: 500 });
+  storage.failWhen = null;
+  await finishResolve(storage, conflictId);
+  assert.ok(failed, '전제: 백업 뒤 draft 실패');
+  assert.equal(writes.length, 1, `백업 쓰기 ${writes.length}회`);
+  assert.equal(storage.data.draft.seq, seqBefore + 1, 'seq 가 1 이 아니게 증가');
+  assert.equal(storage.data.draft.revs.a, seqBefore + 1);
+});
+test('P2DE-B2-BACKUP-FALLBACK-OCCUPIED (A05): 옛 백업 키(draftBackup:<c>)와 결정적 키가 다른 내용으로 선점돼 있으면 둘 다 그대로, 새 해결은 거부·원문 보관', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  const other = { conflict: { id: conflictId, items: [{ itemId: 'a', kind: 'both-modified', current: plain(), incoming: plain({ option: 'X' }) }] }, choices: { a: 'current' }, resolvedAt: 't', requestId: 'r-other' };
+  await storage.set({ [`draftBackup:${conflictId}`]: other, [backupKeyOf(conflictId, requestId)]: { ...other, requestId } });
+  const before = b2Snapshot(storage);
+  const result = await DS.submit(resolveOp(conflictId, requestId));
+  await settle(storage);
+  assert.equal(result.status, 'rejected', `결과 ${result.status}`);
+  assert.equal(result.code, 'backup-key-occupied');
+  assert.deepEqual(b2Snapshot(storage).backups, before.backups, '선점된 백업이 바뀜');
+  assert.deepEqual(clone(storage.data.draft.items), before.items, '효과가 반영됨');
+  assert.ok(storage.data.draft.openConflicts?.[conflictId], '충돌이 닫힘');
+  assert.equal(rejectedOps(storage, requestId).length, 1);
+});
+for (const [label, value] of Object.entries({ NULL: null, FALSE: false, ZERO: 0, EMPTY: '' })) {
+  test(`P2DE-B2-BACKUP-FALSY-MATRIX [${label}] (A06): 결정적 백업 키 값이 ${JSON.stringify(value)} 여도 점유 — 보존·효과 없음·거부`, async () => {
+    const { storage, DS, conflictId, requestId } = await resolveCase();
+    await storage.set({ [backupKeyOf(conflictId, requestId)]: value });
+    const itemsBefore = clone(storage.data.draft.items);
+    const result = await DS.submit(resolveOp(conflictId, requestId));
+    await settle(storage);
+    assert.equal(result.status, 'rejected', `결과 ${result.status}`);
+    assert.ok(hasOwn(storage.data, backupKeyOf(conflictId, requestId)) && storage.data[backupKeyOf(conflictId, requestId)] === value, '원값이 바뀜');
+    assert.deepEqual(clone(storage.data.draft.items), itemsBefore);
+  });
+}
+test('P2DE-B2-BACKUP-SAME-ID-DIFFERENT-BYTES (A07): 같은 requestId 결정적 키에 다른 bytes 의 정상 백업이 있으면 기존 보존·거부', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  const record = clone(storage.data[`draftConflict:${conflictId}`]);
+  const foreign = { conflict: record, choices: { a: 'current' }, resolvedAt: 'x', requestId };
+  await storage.set({ [backupKeyOf(conflictId, requestId)]: foreign });
+  const result = await DS.submit(resolveOp(conflictId, requestId));
+  await settle(storage);
+  assert.equal(result.status, 'rejected');
+  assert.equal(JSON.stringify(storage.data[backupKeyOf(conflictId, requestId)]), JSON.stringify(foreign));
+});
+test('P2DE-B2-PHASE2-INTERRUPT-SNAPSHOT (A08): draft 쓰기 직후 중단 → 재시작은 재적용 없이 정리만, 백업 bytes·seq·식별 메타 불변', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  let killed = false;
+  storage.afterSet = value => { if (!killed && value.draft?.resolved?.[conflictId]) { killed = true; storage.worker.kill(); } };
+  await DS.submit(resolveOp(conflictId, requestId), { timeout: 500 });
+  storage.afterSet = null;
+  const at = b2Snapshot(storage);
+  await processOnce(storage);
+  const after = b2Snapshot(storage);
+  assert.deepEqual(after.backups, at.backups);
+  assert.equal(after.seq, at.seq);
+  assert.deepEqual(after.items, at.items);
+  assert.deepEqual(after.ops, {});
+});
+test('P2DE-B2-CLEANUP-CONFLICT-FAIL-SNAPSHOT (A09): 충돌 키 정리 실패 뒤에도 구형 원본·백업 bytes·Q1 불변, 다음 처리에서 정상 키만 정리', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  await storage.set({ 'draftConflict:L9': r3Record({ id: 'L9' }) });
+  await processOnce(storage);
+  const legacy = JSON.stringify(storage.data['draftConflict:L9']);
+  let failedOnce = false;
+  storage.failRemove = key => { if (!failedOnce && key === `draftConflict:${conflictId}`) { failedOnce = true; return true; } return false; };
+  assert.equal((await resolve(DS, storage, conflictId, { a: 'incoming' }, requestId)).status, 'applied');
+  storage.failRemove = null;
+  const backups = b2Snapshot(storage).backups;
+  await processOnce(storage);
+  assert.ok(!hasOwn(storage.data, `draftConflict:${conflictId}`), '정상 충돌 키가 정리되지 않음');
+  assert.equal(JSON.stringify(storage.data['draftConflict:L9']), legacy, '구형 원본이 바뀜');
+  assert.deepEqual(b2Snapshot(storage).backups, backups);
+  assert.equal((await DS.listConflicts()).length, 1, 'Q1(구형) 목록이 바뀜');
+});
+test('P2DE-B2-CLEANUP-OP-FAIL-AFTER-CONFLICT (A10): 요청 키 정리 실패 → 다음 처리는 완료 기록으로 재적용 없이 요청 키만 정리', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  let failedOnce = false;
+  storage.failRemove = key => { if (!failedOnce && key === `draftOp:${requestId}`) { failedOnce = true; return true; } return false; };
+  await DS.submit(resolveOp(conflictId, requestId), { timeout: 500 });
+  storage.failRemove = null;
+  const at = b2Snapshot(storage);
+  await processOnce(storage);
+  const after = b2Snapshot(storage);
+  assert.equal(after.seq, at.seq);
+  assert.deepEqual(after.items, at.items);
+  assert.ok(!hasOwn(storage.data, `draftOp:${requestId}`));
+});
+test('P2DE-B2-PHASE2-QUOTA-PERSISTENT (A11): draft 쓰기 QUOTA 가 계속되면 백업 1·대기 원문 1·완료 기록 없음, 뒤 요청은 적용되지 않음', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  storage.failWhen = value => Boolean(value.draft);
+  await DS.submit(resolveOp(conflictId, requestId), { timeout: 300 });
+  await storage.set({ 'draftOp:r1-zzzzzzzzz-later': { type: 'import', source: 'popup', requestId: 'r1-zzzzzzzzz-later', createdAt: new Date(Date.now() + 1000).toISOString(), mall: '직접 추가', baseSeq: 0, items: [plain({ id: 'later', name: '뒤 요청', source: '직접 추가' })] } });
+  assert.ok(await waitFor(async () => (await DS.queueStatus()).state === 'blocked', 15000));
+  assert.equal(storage.keys('draftBackup:').length, 1);
+  assert.ok(storage.data[`draftOp:${requestId}`]);
+  assert.equal(storage.data.draft.done?.[requestId], undefined);
+  assert.ok(!storage.data.draft.items.some(item => item.name === '뒤 요청'), '순서를 어기고 뒤 요청이 적용됨');
+  storage.failWhen = null;
+});
+test('P2DE-B2-SET-ATOMIC-CONTRACT (A12): 백업과 phase1 표지는 한 set — 그 set 이 실패하면 둘 다 없다(실제 MV3 런타임 미검증)', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  const sets = trackSets(storage, hasBackupKey);
+  let atFailure = null;
+  storage.failWhen = value => { if (!atFailure && hasBackupKey(value)) { atFailure = clone(storage.data); return true; } return false; };
+  await DS.submit(resolveOp(conflictId, requestId), { timeout: 300 });
+  storage.failWhen = null;
+  await finishResolve(storage, conflictId);
+  assert.ok(atFailure);
+  assert.ok(!atFailure[`draftOp:${requestId}`]?.phase1 && !hasOwn(atFailure, backupKeyOf(conflictId, requestId)), '실패한 묶음의 일부가 남음');
+  const ok = sets.find(value => hasOwn(value, backupKeyOf(conflictId, requestId)));
+  assert.ok(ok?.[`draftOp:${requestId}`]?.phase1, '백업과 phase1 표지가 같은 set 이 아님');
+});
+
+// ---- B. 결정적 백업과 restore-backup ------------------------------------------------------------------
+function restoreSeed({ current = withM({ option: 'SET', origin: meta('attr:data-seller=A') }), backed = withM({ option: 'BOX', origin: meta('attr:data-seller=A') }), key = 'draftBackup:C1:R1', backup, extraDraft = {}, extra = {} } = {}) {
+  return createStorage({
+    draft: { items: [current], updatedAt: '2026-11-17T00:00:00.000Z', seq: 6, revs: { a: 5 }, done: {}, resolved: { C1: { r: 'R1', at: 't' } }, appliedOps: [], opResults: {}, openConflicts: {}, ...extraDraft },
+    [key]: backup ?? { conflict: { id: 'C1', items: [{ itemId: 'a', kind: 'both-modified', current: backed, incoming: current, currentRev: 3 }] }, choices: { a: 'incoming' }, resolvedAt: 't', requestId: 'R1' },
+    ...extra
+  });
+}
+async function restoreRequest(storage, overrides = {}) {
+  const key = overrides.backupKey ?? 'draftBackup:C1:R1';
+  return { type: 'restore-backup', source: 'editor', backupKey: key, itemIds: ['a'], baseRevs: { a: storage.data.draft.revs.a }, backupDigest: hasOwn(storage.data, key) ? await backupDigestOf(storage, key) : 's256:none', ...overrides };
+}
+async function assertRestoreRefused(storage, request, status, code, label) {
+  const before = b2Snapshot(storage);
+  const DS = await storeClient(storage);
+  const result = await DS.submit(request);
+  await settle(storage);
+  assert.equal(result.status, status, `${label}: ${result.status}`);
+  assert.ok(result.code === code || result.error === code, `${label}: 사유 ${result.code}/${result.error}`);
+  const after = b2Snapshot(storage);
+  assert.deepEqual(after.items, before.items, `${label}: 품목이 바뀜`);
+  assert.deepEqual(after.revs, before.revs);
+  assert.equal(after.seq, before.seq);
+  assert.deepEqual(after.backups, before.backups, `${label}: 백업이 바뀜`);
+}
+for (const [label, mutate] of Object.entries({
+  ORIGIN: backed => { backed.origin = meta('attr:data-seller=B'); },
+  EXTRACTED: backed => { backed.extracted = { ...backed.extracted, name: '다른 관측' }; },
+  GROUP: backed => { backed.shipping = { status: 'paid', group: { v: 1, mall: 'G마켓', seller: 'B', members: [] } }; }
+})) {
+  test(`P2DE-B2-RESTORE-META-FIELD-MATRIX [${label}] (B02): 식별 메타데이터(${label})가 다르면 meta-conflict, 품목·rev·seq·백업 불변`, async () => {
+    const backed = withM({ option: 'BOX', origin: meta('attr:data-seller=A') });
+    mutate(backed);
+    const storage = restoreSeed({ backed });
+    await assertRestoreRefused(storage, await restoreRequest(storage), 'invalid', 'meta-conflict', label);
+  });
+}
+test('P2DE-B2-RESTORE-ONCE-SNAPSHOT (B03): 복구는 사용자 필드만 한 번(rev·seq 1회), 식별 메타 유지, 백업 bytes 불변, 재전송 duplicate', async () => {
+  const storage = restoreSeed();
+  const DS = await storeClient(storage);
+  const backupBefore = JSON.stringify(storage.data['draftBackup:C1:R1']);
+  const request = { ...(await restoreRequest(storage)), requestId: DS.newRequestId() };
+  assert.equal((await DS.submit(clone(request))).status, 'applied');
+  await settle(storage);
+  assert.equal(itemIn(storage).option, 'BOX');
+  assert.equal(itemIn(storage).origin.seller, 'attr:data-seller=A');
+  assert.equal(storage.data.draft.seq, 7);
+  assert.equal(storage.data.draft.revs.a, 7);
+  assert.equal(JSON.stringify(storage.data['draftBackup:C1:R1']), backupBefore);
+  assert.equal((await DS.submit(clone(request))).status, 'duplicate');
+  assert.equal(storage.data.draft.seq, 7);
+});
+test('P2DE-B2-RESTORE-MIXED-ITEMIDS (B04): 있는 품목과 없는 품목이 섞이면 전체 거부(부분 적용 없음)', async () => {
+  const storage = restoreSeed();
+  await assertRestoreRefused(storage, await restoreRequest(storage, { itemIds: ['a', 'zz'], baseRevs: { a: 5, zz: 1 } }), 'invalid', 'restore-item-missing', '혼합');
+});
+test('P2DE-B2-RESTORE-DUPLICATE-ITEMID (B05): 같은 품목이 중복되면 한 번만 복구(rev·seq 1회)', async () => {
+  const storage = restoreSeed();
+  const DS = await storeClient(storage);
+  assert.equal((await DS.submit(await restoreRequest(storage, { itemIds: ['a', 'a'] }))).status, 'applied');
+  await settle(storage);
+  assert.equal(storage.data.draft.seq, 7);
+  assert.equal(itemIn(storage).option, 'BOX');
+});
+test('P2DE-B2-RESTORE-FOREIGN-KEY-MATRIX (B06): 다른 접두·추가 구분자·충돌/요청 불일치·폐기된 legacy-apply 백업 키는 거부, 아무것도 바뀌지 않음', async () => {
+  const base = restoreSeed();
+  const valid = clone(base.data['draftBackup:C1:R1']);
+  const cases = [
+    ['다른 접두', 'draftConflict:C1', valid, 'backup-key-invalid'],
+    ['빈 c', 'draftBackup:', valid, 'backup-key-invalid'],
+    ['추가 구분자', 'draftBackup:C1:R1:x', valid, 'backup-key-invalid'],
+    ['충돌 불일치', 'draftBackup:C2:R1', valid, 'backup-invalid'],
+    ['요청 불일치', 'draftBackup:C1:R9', valid, 'backup-invalid'],
+    ['legacy-apply 백업', 'draftBackup:C1:R7', { legacyApply: true, reviewId: 'C1', apply: {}, before: [], appliedAt: 't', requestId: 'R7' }, 'backup-invalid']
+  ];
+  for (const [label, key, value, code] of cases) {
+    const storage = restoreSeed({ extra: { [key]: value } });
+    await assertRestoreRefused(storage, await restoreRequest(storage, { backupKey: key }), 'invalid', code, label);
+  }
+});
+test('P2DE-B2-RESTORE-CORRUPT-BACKUP-MATRIX (B07): 백업 값이 null·배열·필수 누락·항목 손상이면 backup-invalid, bytes 보존', async () => {
+  for (const [label, value] of Object.entries({ NULL: null, ARRAY: [1], NO_CONFLICT: { choices: {}, requestId: 'R1' }, BAD_ITEM: { conflict: { id: 'C1', items: [{ kind: 'weird' }] }, choices: {}, requestId: 'R1' } })) {
+    const storage = restoreSeed({ backup: value });
+    await assertRestoreRefused(storage, await restoreRequest(storage), 'invalid', 'backup-invalid', label);
+  }
+});
+test('P2DE-B2-RESTORE-CURRENT-EDITED (B08): 요청 당시 rev 와 현재 rev 가 다르면(그사이 편집) stale, 최신 사용자 값 보존', async () => {
+  const storage = restoreSeed();
+  await assertRestoreRefused(storage, await restoreRequest(storage, { baseRevs: { a: 4 } }), 'stale', 'stale-version', '편집됨');
+  assert.equal(itemIn(storage).option, 'SET');
+});
+test('P2DE-B2-RESTORE-BACKUP-RACE (B09): 제출 뒤 백업이 지워지면 backup-missing, 다른 bytes 로 바뀌면 backup-changed — 품목 불변', async () => {
+  const gone = restoreSeed();
+  const request = await restoreRequest(gone);
+  await gone.remove('draftBackup:C1:R1');
+  await assertRestoreRefused(gone, request, 'invalid', 'backup-missing', '삭제');
+  const changed = restoreSeed();
+  const request2 = await restoreRequest(changed);
+  const value = clone(changed.data['draftBackup:C1:R1']);
+  value.resolvedAt = 'changed';
+  await changed.set({ 'draftBackup:C1:R1': value });
+  await assertRestoreRefused(changed, request2, 'stale', 'backup-changed', '교체');
+});
+test('P2DE-B2-RESTORE-LOST-RESPONSE (B10): 복구 응답이 유실돼도 완료 기록으로 회수, 재전송은 duplicate, seq 1회', async () => {
+  const storage = restoreSeed();
+  const { DS } = await popupWithLostResponse(storage);
+  const request = { ...(await restoreRequest(storage)), requestId: DS.newRequestId() };
+  assert.equal((await DS.submit(clone(request))).status, 'applied');
+  assert.equal((await DS.submit(clone(request))).status, 'duplicate');
+  assert.equal(storage.data.draft.seq, 7);
+});
+test('P2DE-B2-RESTORE-REQUEST-INVALID: baseRevs·backupDigest·itemIds 가 없거나 틀리면 restore-request-invalid', async () => {
+  for (const [label, overrides] of Object.entries({ NO_BASEREVS: { baseRevs: undefined }, NO_DIGEST: { backupDigest: undefined }, EMPTY_ITEMS: { itemIds: [] }, BASEREV_MISSING_ITEM: { baseRevs: {} } })) {
+    const storage = restoreSeed();
+    const request = await restoreRequest(storage, overrides);
+    for (const [key, value] of Object.entries(overrides)) if (value === undefined) delete request[key];
+    await assertRestoreRefused(storage, request, 'invalid', 'restore-request-invalid', label);
+  }
+});
+test('P2DE-B2-RESTORE-CANNOT-BYPASS-LEGACY-Q1 (D09): 열린 구형 검토와 같은 충돌 id 의 백업 복구는 legacy-unsupported, 표식·Q1 유지', async () => {
+  const storage = restoreSeed({ extraDraft: { openLegacyReviews: { C1: { t: 1, at: 't' } } }, extra: { 'draftConflictReview:C1': r3Envelope(r3Record({ id: 'C1' }), { conflictId: 'C1' }) } });
+  await assertRestoreRefused(storage, await restoreRequest(storage), 'invalid', 'legacy-unsupported', '구형');
+  assert.ok(storage.data.draft.openLegacyReviews.C1);
+  assert.ok(await listCount(storage) >= 1);
+});
+test('P2DE-B2-BACKUP-LEGACY-KEY-COEXIST: 옛 형식 백업(draftBackup:<c>)이 있어도 새 해결은 결정적 키에 쓰고 옛 키는 그대로이며, 옛 형식 키도 복구에 읽힌다', async () => {
+  const { storage, DS, conflictId, requestId } = await resolveCase();
+  const old = { conflict: { id: 'C0', items: [{ itemId: 'a', kind: 'both-modified', current: withM({ option: 'OLD' }), incoming: withM() }] }, choices: { a: 'incoming' }, resolvedAt: '2026-11-01T00:00:00.000Z', requestId: 'R0' };
+  await storage.set({ 'draftBackup:C0': old });
+  assert.equal((await resolve(DS, storage, conflictId, { a: 'incoming' }, requestId)).status, 'applied');
+  assert.deepEqual(storage.keys('draftBackup:').sort(), ['draftBackup:C0', backupKeyOf(conflictId, requestId)].sort());
+  assert.equal(JSON.stringify(storage.data['draftBackup:C0']), JSON.stringify(old), '옛 키가 바뀜');
+  const legacyKey = restoreSeed({ key: 'draftBackup:C1' });
+  const DS2 = await storeClient(legacyKey);
+  const result = await DS2.submit(await restoreRequest(legacyKey, { backupKey: 'draftBackup:C1' }));
+  await settle(legacyKey);
+  assert.equal(result.status, 'applied', `옛 형식 키 복구: ${result.status}`);
+  assert.equal(itemIn(legacyKey).option, 'BOX');
+});
+test('P2DE-B2-HASH-UNCHANGED-EXISTING-OPS: restore-backup 필드 추가 뒤에도 기존 요청 종류의 hv:2 는 B②-이전 값과 같다(고정 값)', async () => {
+  const U = await b2Utils();
+  const fixed = [
+    [{ type: 'import', source: 'popup', requestId: 'r1-x-1', createdAt: '2026-11-19T00:00:00.000Z', mall: 'G마켓', baseSeq: 3, extractedAt: '2026-11-19T00:00:00.000Z', items: [{ id: 'a', name: '풀', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }], coverage: { complete: true } }, 's256:licfqAeBjhrWUzswcao92YOtISOsd1WtzPFmh_iBqVg'],
+    [{ type: 'patch', source: 'editor', requestId: 'r1-x-2', baseSeq: 3, changes: [{ id: 'a', item: { id: 'a', name: '풀', option: 'SET', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }, baseRev: 3 }] }, 's256:MC6IXhBWg6fKQeH7YYzn3k8fvot7VAPFoUYy5fVLK9I'],
+    [{ type: 'resolve', source: 'editor', requestId: 'r1-x-3', conflictId: 'C1', choices: { a: 'incoming' }, seenGen: 's256:abc' }, 's256:91j8Fm18DXOwoT-V8bByVusi4qYIDk7kwoFPFtE7uw0'],
+    [{ type: 'legacy-ack', source: 'editor', requestId: 'r1-x-4', reviewId: 'L1', digest: 's256:d', gen: 's256:g', confirm: { keepCurrent: true, phrase: '현재 데이터 유지' } }, 's256:fEJex0E1x4-Id0CX9KNFz5yqRk38qWV_SrhrM08K8YU']
+  ];
+  for (const [op, expected] of fixed) assert.equal(U.canonDigestSync('op:v1', U.opContent(op)), expected, `${op.type} hv:2 가 바뀜`);
+  const before = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm'];
+  for (const field of before) assert.ok(U.OP_CONTENT_FIELDS.includes(field), `기존 hash 필드 ${field} 가 빠짐`);
+});
+
+// ---- C. S1 generation 쓰기 계획·orphan 정리 ------------------------------------------------------------
+function s1Context(storage) {
+  const worker = storage.ensureWorker();
+  return { C: worker.context.DraftCoordinator, U: worker.context.HelperUtils };
+}
+const s1Op = (requestId = 'r1-mh0abc00-s1creator') => ({ type: 'import', source: 'popup', requestId, createdAt: '2026-11-19T00:00:00.000Z', mall: 'G마켓', baseSeq: 3, items: [plain({ id: 'n' })] });
+function s1Plan(storage, op = s1Op(), body = { mall: 'G마켓', reason: 'count-mismatch', incoming: [], candidates: [] }, reviewId = op.requestId) {
+  const { C, U } = s1Context(storage);
+  const all = clone(storage.data);
+  const h = U.canonDigestSync('op:v1', U.opContent(op));
+  return C.planIdentityGeneration({ all, draft: all.draft, op, h, reviewId, body });
+}
+const s1Detail = (id, gen, creator, extra = {}) => ({ id, mall: 'G마켓', reason: 'count-mismatch', gen, creator, createdSeq: 3, incoming: [], candidates: [], ...extra });
+test('P2DE-B2-S1-WRITER-POINTER-FAIL (C01): 쓰기 계획은 상세 키와 phase1 표지를 1단계 묶음으로, 포인터는 2단계로 — 포인터 쓰기 전 중단이면 대기 요청이 있는 동안 상세 보존·Q1 무변화', async () => {
+  const storage = createStorage(seedDraft([plain()]));
+  const op = s1Op();
+  await storage.set({ [`draftOp:${op.requestId}`]: op });
+  const plan = s1Plan(storage, op);
+  assert.equal(plan.ok, true, JSON.stringify(plan));
+  const keys = Object.keys(plan.writes);
+  assert.ok(keys.includes(`draftIdentityReview:${op.requestId}:${plan.pointer.gen}`) && keys.includes(`draftOp:${op.requestId}`), `1단계 묶음: ${keys}`);
+  assert.deepEqual(clone(plan.writes[`draftOp:${op.requestId}`].phase1)?.hv, 2);
+  storage.worker.kill();
+  await storage.set(plan.writes);
+  await processOnce(storage).catch(() => {});
+  assert.ok(storage.data[`draftIdentityReview:${op.requestId}:${plan.pointer.gen}`], '미커밋 상세가 생성 요청 종결 전에 지워짐');
+});
+test('P2DE-B2-S1-WRITER-RETRY-DETERMINISTIC-GEN (C03): 같은 요청의 재계획은 같은 키·gen·bytes, 1단계 기록 뒤 재계획은 다시 쓰지 않음(reuse)', async () => {
+  const storage = createStorage(seedDraft([plain()]));
+  const op = s1Op();
+  await storage.set({ [`draftOp:${op.requestId}`]: op });
+  const first = s1Plan(storage, op);
+  const second = s1Plan(storage, op);
+  assert.deepEqual(clone(second), clone(first));
+  storage.worker.kill();
+  await storage.set(first.writes);
+  const third = s1Plan(storage, op);
+  assert.equal(third.ok, true);
+  assert.equal(third.reuse, true, '1단계 기록 뒤 재사용 아님');
+  assert.deepEqual(clone(third.writes), {});
+  assert.equal(third.pointer.gen, first.pointer.gen);
+});
+test('P2DE-B2-S1-WRITER-KEY-OCCUPIED (C04): 같은 키에 다른 creator·bytes·falsy 값이 있으면 쓰지 않고 identity-detail-occupied', async () => {
+  const storage = createStorage(seedDraft([plain()]));
+  const op = s1Op();
+  await storage.set({ [`draftOp:${op.requestId}`]: op });
+  const key = Object.keys(s1Plan(storage, op).writes).find(item => item.startsWith('draftIdentityReview:'));
+  for (const value of [null, 0, { ...s1Detail(op.requestId, key.split(':').slice(2).join(':'), 'r1-other') }]) {
+    await storage.set({ [key]: value });
+    const plan = s1Plan(storage, op);
+    assert.equal(plan.ok, false, `값 ${JSON.stringify(value)} 인데 쓰기 허용`);
+    assert.equal(plan.code, 'identity-detail-occupied');
+  }
+});
+test('P2DE-B2-S1-KEY-GRAMMAR (C08): reviewId 에 구분자가 있으면 계획 거부, 값으로 다시 만든 키가 실제 키와 다른 상세는 정리 대상에서 제외(보존)', async () => {
+  const storage = createStorage({ draft: { items: [plain()], updatedAt: 't', seq: 6, revs: { a: 1 }, done: { 'r1-old-creator': { t: 1, h: null, s: 'applied' } }, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: {} }, 'draftIdentityReview:R1:x:g1': s1Detail('R1', 'g1', 'r1-old-creator') });
+  const plan = s1Plan(storage, s1Op(), undefined, 'bad:id');
+  assert.equal(plan.ok, false);
+  await processOnce(storage);
+  assert.ok(storage.data['draftIdentityReview:R1:x:g1'], '키와 값이 맞지 않는 상세가 지워짐');
+});
+test('P2DE-B2-S1-POINTER-MISSING-DETAIL (C02): 포인터가 가리키는 상세가 없거나 손상이면 recoveryNeeded 로 Excel 차단', async () => {
+  for (const [label, extra] of Object.entries({ MISSING: {}, DAMAGED: { 'draftIdentityReview:R1:g9': { id: 'R1' } } })) {
+    const storage = createStorage({ draft: { items: [plain()], updatedAt: 't', seq: 6, revs: { a: 1 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: { R1: { gen: 'g9', createdSeq: 5 } } }, ...extra });
+    const list = await (await storeClient(storage)).listConflicts();
+    assert.ok(list.some(entry => entry.recoveryNeeded), `${label}: recoveryNeeded 항목 없음`);
+    await excelBlocked(storage, label);
+  }
+});
+for (const [label, container] of Object.entries({ ARRAY: [], STRING: 'x', ENTRY: { R1: 'broken' } })) {
+  test(`P2DE-B2-S1-CORRUPT-CONTAINER-MATRIX [${label}] (C07): openIdentityReviews 손상 — ${label === 'ENTRY' ? '그 reviewId 상세 보존·Q1' : '쓰기 중단(blocked)·원값 보존·Q1'}`, async () => {
+    const storage = createStorage({ draft: { items: [plain()], updatedAt: 't', seq: 6, revs: { a: 1 }, done: { 'r1-old-creator': { t: 1, h: null, s: 'applied' } }, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: container }, 'draftIdentityReview:R1:g1': s1Detail('R1', 'g1', 'r1-old-creator') });
+    const draftBefore = JSON.stringify(storage.data.draft);
+    assert.ok(await listCount(storage) >= 1, 'Q1 0건');
+    await processOnce(storage);
+    assert.ok(storage.data['draftIdentityReview:R1:g1'], '손상 상태에서 상세가 지워짐');
+    if (label !== 'ENTRY') {
+      assert.equal(JSON.stringify(storage.data.draft), draftBefore, '손상 컨테이너가 바뀜');
+      assert.equal((await (await storeClient(storage)).queueStatus()).kind, 'corrupt-container');
+    }
+  });
+}
+test('P2DE-B2-S1-ORPHAN-SNAPSHOT (C05): orphan 정리는 그 상세만 지우고 다른 접두 bytes·Q1 은 그대로', async () => {
+  const storage = createStorage({
+    draft: { items: [plain()], updatedAt: 't', seq: 6, revs: { a: 1 }, done: { 'r1-old-creator': { t: 1, h: null, s: 'applied' } }, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openLegacyReviews: { L1: { t: 1, at: 't' } }, openIdentityReviews: { R1: { gen: 'g2', createdSeq: 5 } } },
+    'draftIdentityReview:R1:g1': s1Detail('R1', 'g1', 'r1-old-creator'), 'draftIdentityReview:R1:g2': s1Detail('R1', 'g2', 'r1-new-creator'),
+    'draftConflict:L1': r3Record(), 'draftConflictReview:L1': r3Envelope(), 'draftBackup:C1:R1': { conflict: { id: 'C1', items: [] }, choices: {}, requestId: 'R1' }, 'draftOpRejected:k': { op: { requestId: 'q' }, kind: 'x' }
+  });
+  const before = b2Snapshot(storage);
+  const q1Before = await listCount(storage);
+  await processOnce(storage);
+  const after = b2Snapshot(storage);
+  assert.ok(!storage.data['draftIdentityReview:R1:g1'], 'orphan 이 정리되지 않음');
+  assert.ok(storage.data['draftIdentityReview:R1:g2']);
+  for (const field of ['conflicts', 'reviews', 'backups', 'rejected']) assert.deepEqual(after[field], before[field], `${field} 가 바뀜`);
+  assert.equal(await listCount(storage), q1Before);
+});
+for (const [label, setup, expectRemoved] of [
+  ['NO-DONE', () => ({}), false],
+  ['PENDING-OP', () => ({ 'draftOp:r1-mh0abc00-c': { type: 'import', requestId: 'r1-mh0abc00-c', createdAt: 't', mall: '직접 추가', baseSeq: 0, items: [] } }), false],
+  ['QUARANTINED', () => ({ 'draftOpRejected:r1-mh0abc00-c': { op: { requestId: 'r1-mh0abc00-c' }, kind: 'error', reason: 'x' } }), false],
+  ['WATERMARK-PRUNED', () => ({ __draft: { doneWatermark: Date.parse('2030-01-01T00:00:00.000Z') } }), true],
+  ['NON-R1-ID-WATERMARK', () => ({ __draft: { doneWatermark: Date.parse('2030-01-01T00:00:00.000Z') }, __creator: 'creator-without-time' }), false],
+  ['DONE-VARIANT', () => ({ __draft: { done: { 'r1-mh0abc00-c': { t: 1, h: 's256:x', hv: 2, s: 'applied', x: { y: { s: 'rejected' } } } } } }), true]
+]) {
+  test(`P2DE-B2-S1-ORPHAN-CREATOR-STATE-MATRIX [${label}] (C06): 생성 요청 종결을 확정할 수 있을 때만 orphan 상세를 지운다(그 밖 보존)`, async () => {
+    const extra = setup();
+    const creator = extra.__creator || 'r1-mh0abc00-c';
+    const draft = { items: [plain()], updatedAt: 't', seq: 9, revs: { a: 1 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: {}, doneWatermark: null, ...(extra.__draft || {}) };
+    const data = Object.fromEntries(Object.entries(extra).filter(([key]) => !key.startsWith('__')));
+    const storage = createStorage({ draft, 'draftIdentityReview:R1:g1': s1Detail('R1', 'g1', creator), ...data });
+    // 대기 요청이 처리되지 않게 draft 쓰기를 막아 "생성 요청 대기 중" 상태를 유지한다(정리는 remove 라 영향 없음)
+    if (data['draftOp:r1-mh0abc00-c']) storage.failWhen = value => Boolean(value.draft);
+    await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' }).catch(() => {});
+    await sleep(150);
+    storage.failWhen = null;
+    assert.equal(!storage.data['draftIdentityReview:R1:g1'], expectRemoved, `${label}: 정리 ${!storage.data['draftIdentityReview:R1:g1']}`);
+  });
+}
+test('P2DE-B2-S1-CLEANUP-CREATE-ORDER (C09): 같은 처리 회차에 생성 요청이 대기 중이면 그 요청의 미커밋 상세는 정리하지 않는다', async () => {
+  const op = s1Op('r1-mh0abc01-maker');
+  const storage = createStorage({ draft: { items: [plain()], updatedAt: 't', seq: 3, revs: { a: 1 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: {} }, [`draftOp:${op.requestId}`]: op, [`draftIdentityReview:${op.requestId}:g1`]: s1Detail(op.requestId, 'g1', op.requestId) });
+  const detail = JSON.stringify(storage.data[`draftIdentityReview:${op.requestId}:g1`]);
+  const writes = countKeyWrites(storage, `draftIdentityReview:${op.requestId}:g1`);
+  await processOnce(storage);
+  assert.ok(!writes.includes('<removed>'), '대기 중 생성 요청의 상세가 정리됨');
+  assert.equal(JSON.stringify(storage.data[`draftIdentityReview:${op.requestId}:g1`]), detail);
+});
+test('P2DE-B2-S1-ORPHAN-Q1-SEMANTICS (C10): 포인터 없는 orphan 상세는 Excel 차단 근거가 아니며, 생성 요청 미종결이면 보존된다', async () => {
+  const storage = createStorage({ draft: { items: [plain()], updatedAt: 't', seq: 3, revs: { a: 1 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: {} }, 'draftIdentityReview:R1:g1': s1Detail('R1', 'g1', 'r1-mh0abc02-open') });
+  assert.equal(await listCount(storage), 0, 'orphan 상세가 Q1 을 막음');
+  await processOnce(storage);
+  assert.ok(storage.data['draftIdentityReview:R1:g1'], '미종결 생성 요청의 상세가 지워짐');
+});
+test('P2DE-B2-ORPHAN-CLEANUP-PREFIX-SCOPE (D10): 정리는 draftIdentityReview: 접두 상세만 — 비슷한 이름·다른 접두 키는 그대로', async () => {
+  const lookalike = { id: 'R1', gen: 'g1', creator: 'r1-old-creator', createdSeq: 3 };
+  const storage = createStorage({ draft: { items: [plain()], updatedAt: 't', seq: 6, revs: { a: 1 }, done: { 'r1-old-creator': { t: 1, h: null, s: 'applied' } }, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: {} },
+    'draftIdentityReviewX:R1:g1': lookalike, 'draftConflictReview:R1:g1': lookalike, 'draftBackup:R1:g1': lookalike, 'draftOpRejected:R1:g1': lookalike });
+  const before = JSON.stringify(Object.keys(storage.data).sort().map(key => [key, storage.data[key]]).filter(([key]) => key !== 'draft' && key !== 'draftQueueStatus'));
+  await processOnce(storage);
+  assert.equal(JSON.stringify(Object.keys(storage.data).sort().map(key => [key, storage.data[key]]).filter(([key]) => key !== 'draft' && key !== 'draftQueueStatus')), before);
+});
+test('P2DE-B2-CORRUPT-CONTAINER-BLOCKS-ALL-CLEANUP (D08): 열린 목록 컨테이너가 손상이면 orphan 정리도 하지 않는다', async () => {
+  const storage = createStorage({ draft: { items: [plain()], updatedAt: 't', seq: 6, revs: { a: 1 }, done: { 'r1-old-creator': { t: 1, h: null, s: 'applied' } }, resolved: {}, appliedOps: [], opResults: {}, openConflicts: [], openIdentityReviews: {} }, 'draftIdentityReview:R1:g1': s1Detail('R1', 'g1', 'r1-old-creator') });
+  await processOnce(storage);
+  assert.ok(storage.data['draftIdentityReview:R1:g1'], '손상 상태에서 정리됨');
+});
+test('P2DE-B2-DONE-PRUNE-PROTECTS-S1-BACKUP-CREATOR (D05): 생성 요청 완료 기록이 정리돼도 watermark 로 종결을 판정하고(정리), 정리된 해결의 백업은 완료 기록 없이도 복구된다', async () => {
+  const storage = createStorage({ draft: { items: [plain()], updatedAt: 't', seq: 6, revs: { a: 1 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: {}, doneWatermark: Date.parse('2030-01-01T00:00:00.000Z') }, 'draftIdentityReview:R1:g1': s1Detail('R1', 'g1', 'r1-mh0abc03-pruned') });
+  await processOnce(storage);
+  assert.ok(!storage.data['draftIdentityReview:R1:g1'], 'watermark 로 종결된 생성 요청의 orphan 이 남음');
+  const restore = restoreSeed({ extraDraft: { doneWatermark: Date.parse('2026-11-17T00:00:00.000Z') } });
+  const DS = await storeClient(restore);
+  assert.equal((await DS.submit(await restoreRequest(restore))).status, 'applied');
+});
+
+// ---- D. stale·완료 기록·재시도 대조 ---------------------------------------------------------------------
+test('P2DE-B2-STALE-REFRESH-CRASH-SNAPSHOT (D01): stale 갱신 뒤 draft 실패 → 같은 gen 으로 stale 종결, 품목 미적용·백업 없음', async () => {
+  const c = await conflictCase({ second: withM({ option: 'SET' }) });
+  await patch(c.DS, c.storage, { id: 'a', item: withM({ option: 'BOX2' }), baseRev: c.storage.data.draft.revs.a });
+  const genWrites = countKeyWrites(c.storage, `draftConflict:${c.conflictId}`);
+  let failed = false;
+  c.storage.failWhen = value => { if (!failed && value.draft) { failed = true; return true; } return false; };
+  const requestId = c.DS.newRequestId();
+  await c.DS.submit(resolveOp(c.conflictId, requestId), { timeout: 500 });
+  c.storage.failWhen = null;
+  await processOnce(c.storage);
+  assert.equal(c.storage.data.draft.done[requestId].s, 'stale');
+  assert.equal(itemIn(c.storage).option, 'BOX2');
+  assert.deepEqual(c.storage.keys('draftBackup:'), []);
+  assert.ok(new Set(genWrites.filter(value => value !== '<removed>')).size <= 1, '재처리에서 다른 gen 으로 다시 씀');
+});
+test('P2DE-B2-STALE-REFRESH-WRITE-FAIL (D02): stale 갱신 기록 쓰기 실패 → 재시도로 같은 gen·stale, 품목 미적용', async () => {
+  const c = await conflictCase({ second: withM({ option: 'SET' }) });
+  await patch(c.DS, c.storage, { id: 'a', item: withM({ option: 'BOX2' }), baseRev: c.storage.data.draft.revs.a });
+  let failed = false;
+  c.storage.failWhen = value => { if (!failed && hasOwn(value, `draftConflict:${c.conflictId}`)) { failed = true; return true; } return false; };
+  const requestId = c.DS.newRequestId();
+  await c.DS.submit(resolveOp(c.conflictId, requestId), { timeout: 500 });
+  c.storage.failWhen = null;
+  await processOnce(c.storage);
+  assert.ok(failed);
+  assert.equal(c.storage.data.draft.done[requestId].s, 'stale');
+  assert.equal(itemIn(c.storage).option, 'BOX2');
+});
+test('P2DE-B2-VARIANT-LOST-RESPONSE-CONTROL (D06): 같은 requestId 다른 내용의 응답 유실은 원본 applied 가 아니라 rejected 로 회수', async () => {
+  const storage = createStorage();
+  const DS0 = await storeClient(storage);
+  const requestId = DS0.newRequestId();
+  assert.equal((await DS0.submit(collideOp(requestId, 'A'))).status, 'applied');
+  const { DS } = await popupWithLostResponse(storage);
+  assert.equal((await DS.submit(collideOp(requestId, 'B'))).status, 'rejected');
+});
+test('P2DE-B2-RESOLVE-LOST-RESPONSE-REOPEN (D11): 해결 응답 유실 뒤 다른 페이지는 결과를 성공으로 단정하지 않는다(검증 불가)', async () => {
+  const { storage, conflictId, requestId } = await resolveCase();
+  const { DS } = await popupWithLostResponse(storage);
+  assert.equal((await DS.submit(resolveOp(conflictId, requestId))).status, 'applied');
+  const reopened = await storeClient(storage);
+  const seen = [];
+  reopened.watchApplied(requestId, result => seen.push(result));
+  await sleep(150);
+  assert.equal(seen[0]?.status, 'error');
+  assert.equal(seen[0]?.unverified, true);
+});
+test('P2DE-B2-REQUEUE-INTERRUPT (D12): 재대기 중 격리 키 제거가 실패해도 효과는 1회', async () => {
+  const storage = createStorage(seedDraft([]));
+  const op = collideOp('r1-mh0abc04-requeue', '재대기 상품');
+  await storage.set({ 'draftOpRejected:r1-mh0abc04-requeue': { op, kind: 'error', reason: '일시 오류', at: 't' } });
+  let failedOnce = false;
+  storage.failRemove = key => { if (!failedOnce && key.startsWith('draftOpRejected:')) { failedOnce = true; return true; } return false; };
+  await storage.ensureWorker().deliver({ type: 'DRAFT_REQUEUE' }).catch(() => {});
+  storage.failRemove = null;
+  await settle(storage);
+  await storage.ensureWorker().deliver({ type: 'DRAFT_REQUEUE' }).catch(() => {});
+  await settle(storage);
+  assert.equal(storage.data.draft.items.filter(item => item.name === '재대기 상품').length, 1, '효과가 1회가 아님');
 });
