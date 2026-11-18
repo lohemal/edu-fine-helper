@@ -1,7 +1,7 @@
 // P1-R05/R06 — 편집기 UI (jsdom 에서 실제 editor.html/editor.js 구동)
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createStorage, openEditor, seedDraft, P1_ITEMS, sleep } = require('./helpers/editor-page');
+const { createStorage, openEditor, seedDraft, P1_ITEMS, sleep, waitFor } = require('./helpers/editor-page');
 
 const shippingRowIndex = (page, id) => page.draft().items.findIndex(item => item.id === id);
 const button = (tr, selector) => tr.querySelector(selector);
@@ -14,7 +14,9 @@ test('UI: 미확인 배송비에 금액을 직접 입력하면 사용자 확인 
   const input = tr.querySelector('[data-field="totalPrice"]');
   page.type(input, 3000);
   page.commit(input);
-  await sleep(50);
+  // B①-R2(N9): 저장은 background 조정자를 거쳐 비동기로 끝난다 — 고정 50ms 대기는 전체 병렬 실행 부하에서 저장 전에 단언해 비결정 실패.
+  //  저장 완료(저장소 반영)를 조건으로 기다린 뒤 같은 단언을 한다(기대값 동일).
+  await waitFor(() => storage.data.draft.items.find(item => item.id === 's1')?.totalPrice === 3000, 3000);
   const saved = storage.data.draft.items.find(item => item.id === 's1');
   assert.equal(saved.totalPrice, 3000);
   assert.equal(saved.shipping.status, 'paid');
