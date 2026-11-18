@@ -1756,6 +1756,25 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - `P2DE-B1R5-OWN-RETRY 대조`: 기대(applied·충돌 열림) 유지 + 충돌 키 쓰기 1회(재작성 없음) 단언 추가.
 - 정상 충돌 기록을 나타내는 손작성 fixture 에 실제 생성 경로의 `opType`(·`requestId`)를 보강(단언·기대·이름 무변경, 사용자 승인 2026-11-18): conflict·integrity·resolved-retention 의 `record()`, idempotency `R10-4` orphan, p2-2de `C9`·`C1`·`P1`·`M1`·`p1Record`. 의도적 구형·손상 fixture(P1-R2 `legacyRecord`·`r3Record` 등)는 보강하지 않는다.
 
+#### 14-7-14. B①-R6 구현 기록 (2026-11-18, 14-7-13 계약)
+
+> 순서: 계약(ebd3fdc) → 재현 테스트 고정(895afd2: 신규 73건, 승인 단언 3건, 정상 기록 fixture 보강 9곳) → (A08 분석으로 D-1 β 폐기, phase1·C안 결정) 계약 수정(2c9dbdd) → 재현 테스트 추가 고정(fbbc4e0: 신규 15건, 승인된 B09 검증 시점 변경) → 구현. 저장 형식 변경은 승인된 `draftOp:<id>.phase1`(선택 필드) 하나뿐이다. 영구 충돌 기록·검토 사본·백업·완료 기록 형식은 그대로다.
+
+| 항목 | 구현(파일·함수) |
+|---|---|
+| I1 키 존재·D-3 엄격 판별 | `utils.hasKey`·`isRegularConflictRecord`·`isPlainObject`·`sameCanonical`(신설). 조정자·store 가 같은 판별을 쓴다 |
+| I2·I5·I12 구형·판별 불능 원본 보존 | `coordinator.isolateForReview`(정상 기록만), 처리 시작 분류(판별 불능 → 구형 격리, 해결 증거·대기 요청과 무관), `done.c` 정리(정상 기록만), `ensureOpen`(판별 불능 제외), `ensureGen`(정상 기록만) |
+| I6·I7·I8 원자 격리·표식 복구 | `coordinator.isolateLegacy`(쓰기 없이 batch 에 담음, canonical 중복 확인), 처리 시작 이관(판별 불능 키 격리 + legacy 사본만 남은 id 의 표식 복구를 draft 와 한 set 으로), resolve 경로(판별 불능 기록 → 사본을 `terminal` 의 draft set 에 포함, 영속 `legacy-unsupported`) |
+| I3·I4 1단계 표지(D-1 (c)) | `coordinator.applyOne`: 새 충돌 1단계 set 에 `draftOp:<id> = {...원문, phase1:{hv:2,h}}` 를 함께 기록. `phase1Matches`: 정상 기록 + 표식 없음 + 대기 원문의 유효한 phase1 + `phase1.h === 원문 hv:2` + 다시 계산한 기록 canonical 일치 → 충돌 키를 쓰지 않고 2단계. 그 밖은 `conflict-key-occupied` 거부(원문 `quarantineOnce` 보관) |
+| I9·I10 | 기존 `quarantineOnce`·새로 읽은 draft 에 종결만 기록(변경 없음, 테스트로 고정) |
+| I11·D-2 | `coordinator.processPending`: 컨테이너 손상 시 쓰기 없이 `blocked`·`corrupt-container`. `store.listConflicts`: 키 존재 기준, 정상 기록만 일반 충돌, 표식 없는 구형 흔적(판별 불능 원본·legacy 사본만)·손상 컨테이너를 recoveryNeeded 항목으로(fail-closed). `editor.renderLegacyPanel`: 안내 2줄 |
+| D-4 C안 | `store.submit`: 같은 번호 다른 내용 대기 → 덮어쓰지 않고 재시도 가능한 예외(`code:'request-id-busy'`, `retryable:true`, P1 예외 계약 유지 — A안). 같은 내용 대기 → 다시 쓰지 않음(phase1 보존). 쓰기 직후 재읽기 불일치 → `request-overwritten`. 재시도 시 새 requestId 발급(`reissuedFrom`), 편집기 동기화가 진행 중 ID 갱신 |
+| 요청 ID 규칙 | `store.newRequestId`: `crypto.randomUUID()` 만 사용, 없으면 `request-id-unavailable` 오류(저장소 무변경). `Math.random()` 대체 제거. 편집기 동기화는 실패 시 편집을 남기고 저장 실패 표시. `coordinator.requestTime`(옛 ID 해석) 무변경 |
+
+- 기존 테스트 단언 변경: 승인된 3건(`P2DE-B1R5-OCCUPIED-PATCH·IMPORT [foreign-record]` 13개 단언 복원, `P2DE-B1R5-OWN-RETRY 대조` 쓰기 1회 단언 추가)과 승인된 B09 검증 시점 변경뿐. fixture 보강 9곳은 단언·기대·이름 무변경(값은 실제 생성 경로 규칙: 모든 보강 기록은 patch 가 만든 both-modified·deleted-elsewhere 라 `opType:'patch'`, idempotency orphan 은 `requestId:'orphan'`=키 id).
+- **남는 위험:** I13(외부 변경·위조 표지·동시 service worker), D-4 비보장 범위(서로 다른 페이지의 같은 ID 동시 쓰기, 덮인 원문 복구, 닫힌 페이지로의 오류 전달), `request-overwritten` 재발급 기억은 페이지 메모리(다시 열면 사라짐), Chrome·Edge 88~91 에서는 요청 생성 실패(randomUUID 92+), 실제 MV3 런타임 미검증.
+- **결과:** 전체 3회 모두 883/777/106 — B①-R5 기준(795/689/106) 실패 이름 106건과 동일, P1 핵심 91/91, B①-R6 신규·승인 88건 3회 모두 통과, 예상 밖 0. (중간 실측: 반환값 오류로 구현했을 때 P1 resolved-retention:243 이 예외 계약을 요구해 1건 실패 → 사용자 결정 A안으로 예외 계약 유지)
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
