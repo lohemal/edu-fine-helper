@@ -3766,7 +3766,8 @@ test('P2DE-B2-RESTORE-FOREIGN-KEY-MATRIX (B06): 다른 접두·추가 구분자�
 });
 test('P2DE-B2-RESTORE-CORRUPT-BACKUP-MATRIX (B07): 백업 값이 null·배열·필수 누락·항목 손상이면 backup-invalid, bytes 보존', async () => {
   for (const [label, value] of Object.entries({ NULL: null, ARRAY: [1], NO_CONFLICT: { choices: {}, requestId: 'R1' }, BAD_ITEM: { conflict: { id: 'C1', items: [{ kind: 'weird' }] }, choices: {}, requestId: 'R1' } })) {
-    const storage = restoreSeed({ backup: value });
+    const storage = restoreSeed();
+    await storage.set({ 'draftBackup:C1:R1': value }); // null 도 그대로 쓴다(restoreSeed 의 ?? 기본값 회피)
     await assertRestoreRefused(storage, await restoreRequest(storage), 'invalid', 'backup-invalid', label);
   }
 });
@@ -3860,8 +3861,13 @@ test('P2DE-B2-S1-WRITER-POINTER-FAIL (C01): 쓰기 계획은 상세 키와 phase
   assert.deepEqual(clone(plan.writes[`draftOp:${op.requestId}`].phase1)?.hv, 2);
   storage.worker.kill();
   await storage.set(plan.writes);
-  await processOnce(storage).catch(() => {});
+  // 2단계(포인터를 담는 draft 쓰기)가 계속 실패 → 생성 요청이 대기 중으로 남는 동안 미커밋 상세는 보존돼야 한다
+  storage.failWhen = value => Boolean(value.draft);
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' }).catch(() => {});
+  await sleep(150);
+  storage.failWhen = null;
   assert.ok(storage.data[`draftIdentityReview:${op.requestId}:${plan.pointer.gen}`], '미커밋 상세가 생성 요청 종결 전에 지워짐');
+  assert.equal(await listCount(storage), 0, '포인터 없는 미커밋 상세가 Q1 을 바꿈');
 });
 test('P2DE-B2-S1-WRITER-RETRY-DETERMINISTIC-GEN (C03): 같은 요청의 재계획은 같은 키·gen·bytes, 1단계 기록 뒤 재계획은 다시 쓰지 않음(reuse)', async () => {
   const storage = createStorage(seedDraft([plain()]));
@@ -3960,7 +3966,11 @@ test('P2DE-B2-S1-CLEANUP-CREATE-ORDER (C09): 같은 처리 회차에 생성 요�
   const storage = createStorage({ draft: { items: [plain()], updatedAt: 't', seq: 3, revs: { a: 1 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openIdentityReviews: {} }, [`draftOp:${op.requestId}`]: op, [`draftIdentityReview:${op.requestId}:g1`]: s1Detail(op.requestId, 'g1', op.requestId) });
   const detail = JSON.stringify(storage.data[`draftIdentityReview:${op.requestId}:g1`]);
   const writes = countKeyWrites(storage, `draftIdentityReview:${op.requestId}:g1`);
-  await processOnce(storage);
+  // 생성 요청을 대기 중으로 붙잡는다(draft 쓰기 차단) — 종결 뒤 다음 회차의 정리는 규칙상 정당하므로 여기서 보지 않는다
+  storage.failWhen = value => Boolean(value.draft);
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' }).catch(() => {});
+  await sleep(150);
+  storage.failWhen = null;
   assert.ok(!writes.includes('<removed>'), '대기 중 생성 요청의 상세가 정리됨');
   assert.equal(JSON.stringify(storage.data[`draftIdentityReview:${op.requestId}:g1`]), detail);
 });
