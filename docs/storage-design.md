@@ -1542,12 +1542,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - `digest` = `canonDigestSync('legacy-cand:v1', [[키, 값] …](키 사전순))` — 후보 묶음 전체(0개 포함). `gen` = `canonDigestSync('legacy-mark:v1', 표식)` — 표식이 다시 만들어지면 바뀐다(기존 gen/gen0 처럼 "표시한 대상과 지금 대상이 같은가"를 판정).
 - 구형 검토 표식(`draft.openLegacyReviews[id]`)이 열려 있으면 분류와 무관하게 **Q1 Excel 차단 유지**(store `listConflicts` 가 항목을 돌려줌). 정합이 아니면 `missing:true`(복구 필요)로 돌려준다.
 
-**R3-3. 정리 패널과 `legacy-ack` (적용 없는 검토 종결)** **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 
-- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 요청: `{ type:'legacy-ack', reviewId, digest, gen, confirm:{ keepCurrent:true, phrase } }`. `phrase` 는 `HelperUtils.LEGACY_ACK_PHRASE`('현재 데이터 유지')와 정확히 같아야 한다.
-- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 조정자 판정 순서: ① 표식 없음 → `invalid`(`legacy-not-open`) ② 확인(체크·문구) 누락 → `invalid`(`legacy-confirm-required`) ③ 재계산한 `gen` 불일치 → `invalid`(`legacy-gen-mismatch`) ④ 재계산한 `digest` 불일치 → `invalid`(`legacy-digest-mismatch`) — ①~④는 감사 기록 없음, 차단 유지 ⑤ 감사 기록 선기록 ⑥ 정합이면 같은 draft 쓰기로 표식 제거·해결 증거(`resolved[id]={r,at,legacyAck:true}`)·완료 기록(applied) — **값 적용 없음**; 정합이 아니면 종결 `invalid`(`legacy-unrecoverable`, `recoveryNeeded`) — 감사만 남고 차단 유지("복구 근거가 부족하여 Excel 차단을 유지합니다").
-- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 감사 기록 `draftLegacyAudit:<conflictId>:<requestId>` = { conflictId, requestId, state, count, keys, digest, gen, confirm, confirmedAt(요청 생성 시각), recordedAt, effect('close-without-apply'|'none-blocked') }. 결정적 키, 이미 있으면 다시 쓰지 않음(재시도 멱등).
-- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** **원자성:** 차단 해제는 draft 쓰기(표식 제거)로만 일어난다. 감사 기록만 있고 draft 쓰기 전에 실패·중단되면 표식이 남아 차단 유지 → 요청 키(`draftOp:*`)가 남아 재시작·재시도에서 같은 판정을 반복(감사 키 그대로, 효과 1회). 감사 기록은 해제 근거가 아니다.
-- **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 편집기 패널(구형 기록일 때 충돌 창의 기존 선택 버튼 대신): 생성 시각, 후보 수·분류, 현재 목록과 구형 기록 요약, "구형 기록의 값은 자동으로 적용되지 않습니다", 정합이면 "구조가 온전하다는 것은 내용이 정확하다는 뜻이 아닙니다", 정합이 아니면 "복구 근거가 부족하여 Excel 차단을 유지합니다", 체크박스 + 확인 문구 입력 + 버튼. 체크·문구가 없으면 요청을 보내지 않는다(조정자도 ②로 거부).
+**R3-3. 정리 패널과 `legacy-ack` (적용 없는 검토 종결)** — **[폐기 — B①-R4 2026-11-18, 현재 정책은 14-7-9]** 요청 형식(`legacy-ack`)·확인 절차·판정 순서·감사 기록(`draftLegacyAudit:*`)·감사/차단 해제 원자성 세부는 더 이상 유효하지 않아 삭제했다(이력: 커밋 ac58232·1ff128b). 현재 `legacy-ack` 는 항상 `legacy-unsupported` 로 거부되고 감사 기록을 만들지 않는다.
 - 범용 강제 해제·초기화 UI 없음. 복구 불가능 기록의 개발·테스트 환경 정리 절차는 `docs/dev-legacy-reset.md`(제품 코드 아님).
 
 **R3-4. 응답 유실 회수 C4-5 단일 규칙 (14-7-5 C4-5·14-7-6 보완을 대체, B1R2-N3·N4)**
@@ -1653,6 +1648,37 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - `OP_CONTENT_FIELDS` 의 `digest`·`confirm` 은 남긴다(폐기된 `legacy-ack` 요청도 같은 requestId 변형 판정이 되도록 — 기존 요청 hash 불변).
 - **잔여:** 조정자는 분류를 거부 사유 코드 선택에 쓴다(효과 없음). 이전 단계(B①-R3 개발 빌드)에서 생긴 `resolved[id].legacyAck`·`draftLegacyAudit:*` 는 지우지 않는다(개발 브랜치 전용 데이터). 표식이 개발 문서 절차로 지워진 뒤 남은 원본 키는 일반 과거 기록으로 검토 격리될 수 있다(문서에 명시). 실제 MV3 런타임·개발 문서 콘솔 절차 미검증.
 - **결과:** 전체 3회 모두 776/670/106 — B①-R3(690/584/106) 대비 실패 이름 집합 동일(106건, 다른 단위 소유 의도 실패), 신규 86건 3회 모두 통과, 예상 밖 0.
+
+#### 14-7-11. B①-R5 설계 — 충돌 키 덮어쓰기 방지(형식 유지)·정보 패널 후보별 표시 (2026-11-18, Codex B①-R4 검증 B1R4-N1~N4·WEAK 2)
+
+> **저장 형식 변경 없음.** 키 이름(`draftConflict:<requestId>`, `draftOpRejected:<requestId>[:<n>]`), 완료 기록(`done`·`opResults`) 구조, 충돌 기록 구조를 그대로 쓴다. 새 namespace·마이그레이션 없음.
+
+**R5-1. 경쟁 상태 분석 — 누가 `draftConflict:*` 를 쓰는가**
+
+| 쓰기 주체 | 쓰는 키 | 직렬화 근거 |
+|---|---|---|
+| popup·편집기(store) | `draftOp:<requestId>` 만 (`store.submit` 의 `chrome.storage.local.set`) | 충돌 키를 쓰지 않는다(코드상 유일한 쓰기 지점) |
+| background 조정자(`DraftCoordinator`, `background.js` 만 로드) | `draftConflict:*`(새 충돌·stale 갱신·`ensureGen` 이관), `draftBackup:*`, `draftConflictReview:*`, `draftOpRejected:*`, `draft` | 모든 적용·이관이 `processPending`/`requeue` 안에서 실행되고, 이 둘은 `enqueue`(Promise 체인)로 한 번에 하나씩 실행된다 → 한 service worker 안에서 "존재 확인 → 쓰기" 사이에 다른 적용이 끼어들지 않는다 |
+| service worker 재시작 | 같은 조정자 코드 | MV3 확장은 service worker 인스턴스가 한 번에 하나다(재시작은 이전 인스턴스 종료 뒤). 종료 시점의 미완료 요청은 `draftOp:*` 가 남아 새 인스턴스가 처음부터 다시 처리한다(같은 판정) |
+| 여러 창·탭 | `draftOp:*` 만 | 위와 같음 — 조정자 하나로 모인다 |
+
+- `chrome.storage.local` 이 보장하는 것: 한 번의 `set` 에 담긴 키 묶음은 함께 반영된다(이 설계의 I1 전제). 비교·교환(CAS)·조건부 쓰기는 **없다.** 따라서 "키가 없을 때만 쓰기"는 저장소가 보장하지 못하고, 위의 **단일 작성자 직렬화**가 보장한다.
+- 남는 구간(보장 밖): ① 확장 밖에서 저장소를 직접 고치는 경우(개발자 콘솔 — `docs/dev-legacy-reset.md` 절차, 다른 프로필 동기화 없음) ② 브라우저가 두 service worker 인스턴스를 동시에 실행하는 경우(MV3 계약상 없음, 실제 런타임 미검증). 이 두 경우는 제품 코드로 막을 수 없으며 문서화만 한다.
+
+**R5-2. 새 충돌 기록의 키 점유 판정 (B1R4-N1)** — 조정자가 새 충돌 기록 `draftConflict:<id>`(id = 요청 requestId)를 선기록하기 **직전에**, 같은 직렬화 안에서 판정한다. 아래 중 하나라도 해당하면 **점유**:
+1. `draft.openLegacyReviews[id]` 가 있다(구형 검토 — 원본 키가 없거나 검토 사본만 있어도)
+2. `draft.openConflicts[id]` 또는 `draft.resolved[id]` 가 있다(그 id 의 충돌이 이미 열렸거나 해결됨)
+3. `draftConflict:<id>` 가 이미 있고, 그것이 **이 요청 자신이 앞선 시도에서 쓴 기록**이 아니다 — "자신의 기록" = `items` 배열(itemized) + `requestId === id` + `opType === op.type`. (선기록 뒤 draft 쓰기 전에 중단된 같은 요청의 재처리는 지금처럼 같은 키를 다시 쓴다 — B② 복구 계약 유지)
+- import·patch 모두 같은 경로(`applyOne` 의 충돌 선기록)를 지나므로 같은 판정을 받는다. resolve 는 새 충돌을 만들지 않는다.
+
+**R5-3. 점유 시 결과 — 확정 거부, 사용자 값 보존, 회수 가능, 재전송 멱등**
+- 요청 원문을 기존 격리 기록 `draftOpRejected:<id>`(이미 같은 내용이 있으면 다시 쓰지 않음 — 재처리 멱등)에 보존한 뒤, 같은 직렬화 안에서 종결 기록: `done[id] = { s:'rejected', e:'conflict-key-occupied', h, hv }`, `opResults[id] = { status:'rejected', kind:'conflict-key-occupied', reason, code:'conflict-key-occupied' }`. 효과 없음(품목·표식·원본·사본·백업 무변경), 충돌 키를 쓰지 않는다.
+- 쓰기 순서와 중단: 격리 기록 → draft(종결). 사이에서 중단되면 `draftOp:<id>` 가 남아 재처리 → 격리 기록은 내용이 같아 재사용 → 같은 종결. 종결 뒤 같은 requestId 재전송은 저장된 rejected(재평가·재격리 없음), 다른 내용이면 기존 변형 3단.
+- 응답 유실: 완료 기록에 hash 가 있으므로 store `recoverResult` 가 같은 내용이면 저장된 rejected 를 회수한다(14-7-7 R3-4). popup·편집기는 rejected 를 "저장되지 않음"으로 표시하고, 편집기 대기열 안내는 보관된 요청 수와 사유를 보여 준다(기존). 사용자가 입력한 값은 `draftOpRejected:<id>.op` 에 그대로 남는다.
+
+**R5-4. 정보 패널 후보별 표시 (B1R4-N2)** — store `listConflicts` 의 구형 항목에 후보별 읽기 결과(`HelperUtils.legacyCandidateView`)를 싣는다: 후보 키, 봉투 `conflictId`, `record.id`, `createdAt`·`source`, base·local·remote 각각 "읽을 수 있음(품목 전체)" 또는 "읽을 수 없음". 편집기는 후보마다 구분해 보여 주고, 읽을 수 없는 스냅샷은 추정·복원하지 않고 "읽을 수 없음"으로 표시한다. "전체 품목 목록"은 세 스냅샷을 모두 읽을 수 있는 후보에만 쓴다. 안내: 후보 간 ID 불일치·중복 여부, 내용 정확성 미확인, 정보 표시 전용(적용·종결 없음), 구형 기록이 있는 동안 Excel 차단. 조작 요소 추가 없음.
+
+**R5-5. 테스트 영향** — 기존 테스트 기대값 변경 없음(점유 판정은 지금까지 덮어쓰던 경우에만 결과가 바뀌며, 그 경우를 기대하던 테스트는 없다. 패널 문구는 기존 테스트가 찾는 문구를 유지).
 
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
