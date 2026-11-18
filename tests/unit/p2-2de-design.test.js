@@ -2420,3 +2420,182 @@ test('P2DE-B1R4-PANEL-INCOMPLETE: 손상·불완전 구형 기록 패널은 "전
   assert.equal(editor.$('conflictDialog').querySelector('#legacyAck'), null);
   editor.close();
 });
+
+// ======================= B①-R5 (Codex B①-R4 검증 B1R4-N1·N2·WEAK 2, 설계 §14-7-11) =======================
+// ---- R5-2·R5-3: 같은 id 의 새 충돌 기록이 기존 키·구형 검토를 덮어쓰지 않는다(patch·import) --------------------------
+const R5_STATES = {
+  'legacy-original-only': { marker: true, data: { 'draftConflict:L1': r3Record() } },
+  'legacy-original+copy': { marker: true, data: { 'draftConflict:L1': r3Record(), 'draftConflictReview:L1': r3Envelope() } },
+  'legacy-copy-only': { marker: true, data: { 'draftConflictReview:L1': r3Envelope() } },
+  'foreign-record': { marker: false, data: { 'draftConflict:L1': r3Record() } },
+  'resolved-id': { marker: false, resolved: true, data: {} }
+};
+function r5Storage(state) {
+  const spec = R5_STATES[state];
+  const current = withM({ option: 'BOX', origin: meta('attr:data-seller=A') });
+  const storage = createStorage({
+    draft: { items: [current], updatedAt: '2026-11-18T00:00:00.000Z', seq: 3, revs: { a: 3 }, done: {}, resolved: spec.resolved ? { L1: { r: 'r-old', at: '2026-11-10T00:00:00.000Z' } } : {}, appliedOps: [], opResults: {}, openConflicts: {}, ...(spec.marker ? { openLegacyReviews: { L1: { t: 1, at: '2026-11-14T00:00:00.000Z' } } } : {}) },
+    ...clone(spec.data)
+  });
+  return { storage, current };
+}
+// 같은 requestId 'L1' 로 새 충돌을 만드는 요청: 낡은 편집(patch, baseRev 0 < rev 3) / 다시 가져오기(import, baseSeq 1 < rev 3)
+const R5_REQUESTS = {
+  patch: () => ({ type: 'patch', source: 'editor', requestId: 'L1', createdAt: '2026-11-18T01:00:00.000Z', baseSeq: 0, changes: [{ id: 'a', item: withM({ option: '사용자가 입력한 규격' }), baseRev: 0 }] }),
+  import: () => ({ type: 'import', source: 'popup', requestId: 'L1', createdAt: '2026-11-18T01:00:00.000Z', mall: 'G마켓', baseSeq: 1, items: [plain({ id: 'n', name: '새로 가져온 상품' })] })
+};
+const storeSnapshot = (storage, prefixes) => clone(Object.fromEntries(Object.keys(storage.data).filter(key => prefixes.some(prefix => key.startsWith(prefix))).sort().map(key => [key, storage.data[key]])));
+const R5_PROTECTED = ['draftConflict:', 'draftConflictReview:', 'draftBackup:'];
+const rejectedOps = (storage, requestId) => storage.keys('draftOpRejected:').map(key => storage.data[key]).filter(entry => entry?.op?.requestId === requestId);
+async function assertOccupiedRefusal(storage, current, before, request, result, label) {
+  assert.equal(result.status, 'rejected', `${label}: ${result.status}`);
+  assert.equal(result.code, 'conflict-key-occupied', `${label}: 사유 코드 ${result.code}`);
+  assert.equal(storage.data.draft.done?.L1?.s, 'rejected', `${label}: 종결 기록 없음(응답 유실 시 회수 불가)`);
+  assert.equal(storage.data.draft.done?.L1?.e, 'conflict-key-occupied');
+  assert.deepEqual(storeSnapshot(storage, R5_PROTECTED), before, `${label}: 기존 충돌 원본·검토 사본·백업이 바뀜`);
+  assert.ok(!storage.data.draft.openConflicts?.L1, `${label}: 같은 id 로 새 충돌이 열림(이중 등록)`);
+  assert.deepEqual(clone(itemIn(storage)), clone(current), `${label}: 현재 품목·식별 메타데이터가 바뀜`);
+  const kept = rejectedOps(storage, 'L1');
+  assert.equal(kept.length, 1, `${label}: 새 요청 원문(사용자 입력값) 보관 ${kept.length}건`);
+  assert.deepEqual(clone(kept[0].op.changes ?? kept[0].op.items), clone(request.changes ?? request.items), `${label}: 보관된 사용자 입력값이 다름`);
+}
+for (const state of Object.keys(R5_STATES)) {
+  for (const [kind, make] of Object.entries(R5_REQUESTS)) {
+    test(`P2DE-B1R5-OCCUPIED-${kind.toUpperCase()} [${state}]: 같은 id 의 기존 충돌 키·구형 검토가 있으면 새 충돌 기록이 덮어쓰지 않고 확정 거부(conflict-key-occupied) — 원본·사본 불변, 사용자 입력값 보관, Q1 유지`, async () => {
+      const { storage, current } = r5Storage(state);
+      const before = storeSnapshot(storage, R5_PROTECTED);
+      const DS = await storeClient(storage);
+      const request = make();
+      const result = await DS.submit(clone(request));
+      await settle(storage);
+      await assertOccupiedRefusal(storage, current, before, request, result, `${state}·${kind}`);
+      if (R5_STATES[state].marker) {
+        assert.ok(storage.data.draft.openLegacyReviews?.L1, '구형 검토 표식이 사라짐');
+        const list = await DS.listConflicts();
+        assert.equal(list.length, 1, `Q1 목록 ${list.length}건`);
+        assert.equal(list[0].legacyReview, true);
+      }
+    });
+  }
+}
+test('P2DE-B1R5-OCCUPIED-RESEND: 거부된 같은 요청 재전송은 저장된 결과(rejected)를 돌려주고 원문 보관을 늘리지 않는다', async () => {
+  const { storage } = r5Storage('legacy-original-only');
+  const DS = await storeClient(storage);
+  const request = R5_REQUESTS.patch();
+  assert.equal((await DS.submit(clone(request))).status, 'rejected');
+  await settle(storage);
+  const doneBefore = clone(storage.data.draft.done.L1);
+  const again = await DS.submit(clone(request));
+  await settle(storage);
+  assert.equal(again.status, 'rejected', `재전송: ${again.status}`);
+  assert.equal(again.code, 'conflict-key-occupied');
+  assert.deepEqual(clone(storage.data.draft.done.L1), doneBefore, '완료 기록이 바뀜');
+  assert.equal(rejectedOps(storage, 'L1').length, 1, '재전송이 원문 보관을 늘림');
+});
+test('P2DE-B1R5-OCCUPIED-LOST-RESPONSE: 응답이 유실돼도 저장된 거부(conflict-key-occupied)를 회수한다', async () => {
+  const { storage } = r5Storage('legacy-original+copy');
+  const { DS } = await popupWithLostResponse(storage);
+  const result = await DS.submit(R5_REQUESTS.import());
+  assert.equal(result.status, 'rejected', `응답 유실 뒤: ${result.status}`);
+  assert.equal(result.code, 'conflict-key-occupied');
+});
+test('P2DE-B1R5-OCCUPIED-RESTART: 원문 보관 직후 worker 가 중단돼도 원본 불변·요청 키 유지, 재시작 뒤 같은 거부로 종결(원문 보관 1건)', async () => {
+  const { storage, current } = r5Storage('legacy-original-only');
+  const before = storeSnapshot(storage, R5_PROTECTED);
+  const DS = await storeClient(storage);
+  const request = R5_REQUESTS.patch();
+  storage.afterSet = value => {
+    if (Object.keys(value).some(key => key.startsWith('draftOpRejected:'))) { storage.afterSet = null; storage.worker.kill(); }
+  };
+  await DS.submit(clone(request), { timeout: 300 });
+  await sleep(100);
+  assert.ok(storage.data['draftOp:L1'], '전제: 처리 중 중단(요청 키 남음)');
+  assert.deepEqual(storeSnapshot(storage, R5_PROTECTED), before, '중단 시점에 원본이 바뀜');
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(storage);
+  const result = { ...storage.data.draft.opResults?.L1, requestId: 'L1' };
+  await assertOccupiedRefusal(storage, current, before, request, { ...result, code: result.code }, '재시작 뒤');
+});
+test('P2DE-B1R5-OWN-RETRY 대조: 일반 충돌 선기록 뒤 draft 쓰기 전에 중단된 같은 요청의 재처리는 지금처럼 자기 충돌 키를 다시 써서 적용된다(B② 복구 경로 유지)', async () => {
+  const current = withM({ option: 'BOX' });
+  const storage = createStorage({ draft: { items: [current], updatedAt: '2026-11-18T00:00:00.000Z', seq: 3, revs: { a: 3 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {} } });
+  const DS = await storeClient(storage);
+  const request = { ...R5_REQUESTS.patch(), requestId: 'R1' };
+  storage.afterSet = value => {
+    if (Object.keys(value).some(key => key.startsWith('draftConflict:'))) { storage.afterSet = null; storage.worker.kill(); }
+  };
+  await DS.submit(clone(request), { timeout: 300 });
+  await sleep(100);
+  assert.ok(storage.data['draftConflict:R1'] && !storage.data.draft.openConflicts?.R1, '전제: 선기록 뒤 draft 쓰기 전 중단');
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(storage);
+  assert.equal(storage.data.draft.done?.R1?.s, 'applied', `자기 충돌 키 재처리: ${storage.data.draft.done?.R1?.s}`);
+  assert.ok(storage.data.draft.openConflicts?.R1, '충돌이 열리지 않음');
+  assert.equal(storage.keys('draftOpRejected:').length, 0);
+});
+test('P2DE-B1R5-INTERLEAVE: 여러 창의 요청이 한 처리 회차에 섞여도(구형 격리·같은 id 새 충돌·다른 가져오기) 원본 불변, 같은 id 는 거부, 다른 요청은 적용', async () => {
+  const current = withM({ option: 'BOX', origin: meta('attr:data-seller=A') });
+  const storage = createStorage({
+    draft: { items: [current], updatedAt: '2026-11-18T00:00:00.000Z', seq: 3, revs: { a: 3 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: { L1: { t: 1 } } },
+    'draftConflict:L1': r3Record(), // 아직 격리 전인 열린 구형 기록
+    'draftOp:L1': { ...R5_REQUESTS.patch() },
+    'draftOp:r1-other': { type: 'import', source: 'popup', requestId: 'r1-other', createdAt: '2026-11-18T01:00:01.000Z', mall: '11번가', baseSeq: 3, items: [plain({ id: 'z', name: '다른 창 상품', source: '11번가' })] }
+  });
+  const original = JSON.stringify(storage.data['draftConflict:L1']);
+  let failedIsolation = false;
+  storage.failWhen = value => { if (!failedIsolation && Object.keys(value).some(key => key.startsWith('draftConflictReview:'))) { failedIsolation = true; return true; } return false; };
+  await processOnce(storage);
+  storage.failWhen = null;
+  await processOnce(storage);
+  assert.ok(failedIsolation, '전제: 처리 시작 격리 실패 주입(구형 기록이 열린 일반 충돌로 남은 채 같은 id 요청 처리)');
+  assert.equal(JSON.stringify(storage.data['draftConflict:L1']), original, '원본 구형 기록이 덮어써짐');
+  assert.equal(storage.data.draft.done?.L1?.s, 'rejected', `같은 id 요청: ${storage.data.draft.done?.L1?.s}`);
+  assert.equal(storage.data.draft.done?.['r1-other']?.s, 'applied', '다른 창 요청이 적용되지 않음');
+  assert.ok(storage.data.draft.openLegacyReviews?.L1, '구형 검토 표식 없음');
+  assert.equal(rejectedOps(storage, 'L1').length, 1);
+});
+
+// ---- R5-4: 정보 패널 후보별 표시(불일치·중복·부분 손상) ----------------------------------------------------------
+const named = (prefix, n = 3) => Array.from({ length: n }, (_, index) => plain({ id: `${prefix}${index}`, name: `${prefix}상품${index}` }));
+const r5Record = (prefix, extra = {}) => r3Record({ base: { items: named(`${prefix}B`) }, local: { items: named(`${prefix}L`) }, remote: { items: named(`${prefix}R`) }, ...extra });
+async function legacyPanelText(entries) {
+  const storage = createStorage({
+    draft: { items: [withM({ option: 'BOX' })], updatedAt: '2026-11-18T00:00:00.000Z', seq: 3, revs: { a: 3 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, openLegacyReviews: { L1: { t: 1, at: 't' } } },
+    ...entries
+  });
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.$('conflictDialog').open, 2000);
+  const text = editor.$('conflictDialog').textContent;
+  assert.equal(editor.$('conflictDialog').querySelectorAll('input').length, 0, '조작 요소가 생김');
+  editor.close();
+  return text;
+}
+const allNames = prefix => ['B', 'L', 'R'].flatMap(part => [0, 1, 2].map(index => `${prefix}${part}상품${index}`));
+test('P2DE-B1R5-PANEL-MISMATCH: ID 가 다르지만 구조가 온전한 후보도 base·local·remote 품목을 모두 보여 주고 ID 불일치·정확성 미확인·정보 전용·Excel 차단을 안내한다', async () => {
+  const text = await legacyPanelText({ 'draftConflictReview:L1': r3Envelope(r5Record('M', { id: 'OTHER' })) });
+  for (const name of allNames('M')) assert.ok(text.includes(name), `불일치 후보 품목 ${name} 미표시`);
+  assert.match(text, /ID 불일치|기록 번호가 서로 다름/);
+  assert.match(text, /OTHER/, '후보의 기록 번호 미표시');
+  assert.match(text, /정확성은 확인되지 않/);
+  assert.match(text, /적용하거나 검토를 종결하는 기능은 제공하지 않습니다/);
+  assert.match(text, /Excel 생성이 차단/);
+});
+test('P2DE-B1R5-PANEL-DUPLICATE: 구조가 온전한 중복 후보 둘을 각각 구분해(키 표시) 모든 품목을 보여 주고 중복임을 안내한다', async () => {
+  const text = await legacyPanelText({ 'draftConflictReview:L1': r3Envelope(r5Record('X')), 'draftConflictReview:L1:2': r3Envelope(r5Record('Y')) });
+  for (const name of [...allNames('X'), ...allNames('Y')]) assert.ok(text.includes(name), `중복 후보 품목 ${name} 미표시`);
+  assert.match(text, /draftConflictReview:L1:2/, '후보 구분(키) 미표시');
+  assert.match(text, /후보 기록 2건/);
+  assert.match(text, /중복/);
+});
+test('P2DE-B1R5-PANEL-PARTIAL: 일부 스냅샷이 손상된 후보는 읽을 수 있는 품목만 보이고 손상 부분은 "읽을 수 없음"으로 표시하며 "전체 품목 목록"이라고 하지 않는다', async () => {
+  const text = await legacyPanelText({ 'draftConflictReview:L1': r3Envelope(r5Record('P', { base: { items: 'broken' }, remote: { items: [{ name: 'id 없는 품목' }] } })) });
+  for (const name of [0, 1, 2].map(index => `PL상품${index}`)) assert.ok(text.includes(name), `읽을 수 있는 local 품목 ${name} 미표시`);
+  assert.match(text, /읽을 수 없음/, '손상 스냅샷 표시 없음');
+  assert.ok(!text.includes('id 없는 품목'), '손상 스냅샷 내용을 추정해 표시');
+  assert.ok(!/전체 품목 목록/.test(text), '부분 손상 후보를 전체 목록이라고 표시');
+});
+test('P2DE-B1R5-PANEL-UNREADABLE: record 자체가 없는 후보는 품목을 추정하지 않고 읽을 수 없음으로 표시한다', async () => {
+  const text = await legacyPanelText({ 'draftConflictReview:L1': r3Envelope(null) });
+  assert.match(text, /읽을 수 없음/);
+  assert.match(text, /draftConflictReview:L1/);
+});
