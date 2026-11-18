@@ -87,6 +87,9 @@ function renderLegacyPanel(record) {
   const notes = [];
   if (record.legacyState === 'duplicate') notes.push(`같은 기록에 후보가 ${candidates.length}건 있습니다(중복). 어느 후보가 맞는지 판단하지 않고 모두 보여 줍니다.`);
   if (candidates.some(candidate => candidate.conflictId !== record.id || candidate.recordId !== record.id)) notes.push('후보의 기록 번호가 검토 대상 번호와 서로 다릅니다(ID 불일치).');
+  // B①-R6: 표식 없는 구형·판별 불능 흔적, 손상된 저장 상태 목록 안내(조작 요소 없음)
+  if (record.unmarked) notes.push('검토 표식이 없는 구형·판별 불능 충돌 기록이 발견되어 복구가 필요한 상태로 다룹니다.');
+  if (record.corruptContainer) notes.push(`저장 상태 목록(${record.corruptContainer})이 손상되어 백그라운드 저장을 멈췄습니다. 손상된 값은 그대로 보존됩니다(복구 필요).`);
   $('conflictSummary').innerHTML = `<p>이전 버전 형식의 구형 충돌 기록 ${legacyCount}건이 남아 있습니다. 이 기록: 생성 시각 ${escapeHtml(String(created))} · 후보 기록 ${record.candidateCount ?? 0}건 · 분류: ${escapeHtml(LEGACY_STATE_LABEL[record.legacyState] || '알 수 없음')}</p>`
     + (consistent ? '' : `<p>기록 정보가 불완전하거나 서로 맞지 않아 아래 후보별 내용을 그대로 보여 줄 뿐, 어느 내용이 맞는지 판단하지 않습니다.${notes.length ? ` ${escapeHtml(notes.join(' '))}` : ''}</p>`)
     + '<p>구형 기록 내용의 정확성은 확인되지 않았습니다. 이 화면은 정보 표시 전용입니다.</p>'

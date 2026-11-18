@@ -447,6 +447,36 @@
     const complete = Boolean(record) && Object.values(snapshots).every(snapshot => snapshot.readable) && Boolean(text('id') && text('createdAt') && text('source'));
     return { key, conflictId: envelope && typeof envelope.conflictId === 'string' ? envelope.conflictId : null, recordId: text('id'), createdAt: text('createdAt'), source: text('source'), readable: Boolean(record), complete, snapshots };
   }
+  // B①-R6(§14-7-13): 저장 키 존재·정상 일반 충돌 기록 판별(조정자·store 공용, 저장 형식 무관).
+  //  키 존재는 값과 무관하게 own-property 로 본다(I1).
+  const hasKey = (object, key) => object !== null && typeof object === 'object' && Object.prototype.hasOwnProperty.call(object, key);
+  const CONFLICT_ENTRY_KINDS = ['both-modified', 'deleted-elsewhere', 'deleted-here', 'both-added', 'import-replace'];
+  const optionalObject = value => value === undefined || value === null || isPlainObject(value);
+  const optionalRev = value => value === undefined || value === null || Number.isFinite(value);
+  // D-3: P1-R3 이후 실제 생성 경로(조정자 선기록 {id, createdAt, source, requestId, opType, items} + B① v·createdSeq·metaSchema·gen·gen0,
+  //  ensureGen 의 mig, stale 갱신의 refreshedAt)가 쓰는 형식만 정상으로 본다. 하나라도 어긋나면 구형·판별 불능(원본 보존·격리·Q1).
+  function isRegularConflictRecord(value, conflictId) {
+    if (!isPlainObject(value) || typeof conflictId !== 'string' || !conflictId) return false;
+    if (value.id !== conflictId || value.requestId !== conflictId) return false;
+    if (typeof value.createdAt !== 'string' || typeof value.source !== 'string') return false;
+    if (value.opType !== 'patch' && value.opType !== 'import') return false;
+    if (!Array.isArray(value.items) || !value.items.length) return false;
+    const entryOk = entry => isPlainObject(entry) && typeof entry.itemId === 'string' && Boolean(entry.itemId) && CONFLICT_ENTRY_KINDS.includes(entry.kind)
+      && optionalObject(entry.current) && optionalObject(entry.incoming) && optionalRev(entry.currentRev) && optionalRev(entry.baseRev);
+    if (!value.items.every(entryOk)) return false;
+    if (value.v !== undefined && value.v !== 2) return false;
+    if (value.gen !== undefined && typeof value.gen !== 'string') return false;
+    if (value.gen0 !== undefined && value.gen0 !== null && typeof value.gen0 !== 'string') return false;
+    if (value.createdSeq !== undefined && !Number.isInteger(value.createdSeq)) return false;
+    if (value.metaSchema !== undefined && value.metaSchema !== 1) return false;
+    if (value.mig !== undefined && typeof value.mig !== 'string') return false;
+    if (value.refreshedAt !== undefined && typeof value.refreshedAt !== 'string') return false;
+    return true;
+  }
+  // canonical 동일 비교(사본 중복 확인). canonical 계산이 안 되는 값은 JSON 문자열로 비교한다.
+  function sameCanonical(a, b) {
+    try { return canon(a) === canon(b); } catch (error) { if (!error?.canonCode) throw error; return JSON.stringify(a) === JSON.stringify(b); }
+  }
   // 같은 requestId 변형의 격리 원문 보관 상한(저장소 전체 draftOpRejected:* 키 수, §14-3-3). 조정자는 이 수에 이르면 새 변형을
   // 원문 없이 요약만 기록하고, store 대기열 상태는 같은 기준으로 사용자에게 알린다(기존 기록은 지우지 않음).
   const QUARANTINE_BUDGET = 200;
@@ -455,5 +485,5 @@
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical };
 })();

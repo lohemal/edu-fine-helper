@@ -334,16 +334,19 @@
       draft.openConflicts = {};
       for (const conflictId of context.conflictIds) {
         if (draft.openLegacyReviews?.[conflictId]) continue; // B①-R4(R4-3): 보존된 구형 원본 키는 구형 검토로만 센다
+        if (context.irregularIds?.has(conflictId)) continue; // B①-R6(D-3): 정상 일반 충돌 기록이 아닌 키는 구형 격리 경로로
         if (!resolvedEvidence(draft, conflictId)) draft.openConflicts[conflictId] = { t: requestTime({ requestId: conflictId }), migrated: true };
       }
     }
     // 해결 여부를 증명할 수 없는 충돌 기록: 데이터를 바꾸지 않고 검토 대상(draftConflictReview:*)으로 옮긴다.
+    //  B①-R6(I5·D-3): 정상 일반 충돌 기록에만 쓴다(구형·판별 불능 원본은 지우지 않음 — 호출하지 않는다).
     async function isolateForReview(conflictId, record, reason) {
+      if (!U().isRegularConflictRecord(record, conflictId)) return;
       const all = (await S.get(null)) || {};
-      const exists = Object.entries(all).some(([key, value]) => key.startsWith(REVIEW_PREFIX) && value?.conflictId === conflictId && JSON.stringify(value.record) === JSON.stringify(record));
+      const exists = Object.entries(all).some(([key, value]) => key.startsWith(REVIEW_PREFIX) && value?.conflictId === conflictId && U().sameCanonical(value.record ?? null, record));
       if (!exists) {
         let key = REVIEW_PREFIX + conflictId;
-        for (let n = 2; all[key]; n++) key = `${REVIEW_PREFIX}${conflictId}:${n}`;
+        for (let n = 2; U().hasKey(all, key); n++) key = `${REVIEW_PREFIX}${conflictId}:${n}`;
         await S.set({ [key]: { conflictId, record, reason, at: now() } });
       }
       await safeRemove(CONFLICT_PREFIX + conflictId);
@@ -443,7 +446,8 @@
     // 기존 itemized 충돌 기록 이관(§14-3-13): v:2·gen, 갱신 이력(refreshedAt)이 있으면 gen0 = null(최초 세대 불명).
     //  세대를 계산할 수 없는 기록(canonical 도메인 밖)은 그대로 두고 P1 규칙으로 처리한다(데이터 무변경).
     async function ensureGen(conflictId, record) {
-      if (!Array.isArray(record?.items) || record.gen !== undefined) return record;
+      if (!U().isRegularConflictRecord(record, conflictId) || record.gen !== undefined) return record; // B①-R6(D-3): 정상 기록만 이관
+
       let gen;
       try { gen = await genOf(record); } catch (error) { if (error?.canonCode) return record; throw error; }
       const migrated = { ...record, v: 2, gen, gen0: record.refreshedAt ? null : gen, mig: 'p2-2d' };
@@ -452,21 +456,42 @@
     }
     // 정책 ②(§14-3-2): 열린 P1-R2 형식 기록을 검토 격리 — 기록 전체를 draftConflictReview:* 에 보존하고
     //  열린 표식을 openConflicts → openLegacyReviews 로 옮긴다(draft 쓰기는 호출자가 한 번에). 최신 품목·메타데이터는 건드리지 않는다.
-    async function isolateLegacy(draft, conflictId, record) {
-      const all = (await S.get(null)) || {};
-      const exists = Object.entries(all).some(([key, value]) => key.startsWith(REVIEW_PREFIX) && value?.conflictId === conflictId && value?.kind === 'legacy-p1r2' && JSON.stringify(value.record) === JSON.stringify(record));
+    //  B①-R6(I5·I7·I8): 구형·판별 불능(D-3) 값 모두 대상. 원본 키는 쓰지도 지우지도 않는다. 사본은 batch 에 담기만 하고
+    //  (같은 내용 사본이 있으면 만들지 않음 — canonical 비교), 호출자가 갱신 draft 와 함께 한 번의 set 으로 쓴다.
+    function isolateLegacy(draft, conflictId, record, all, batch) {
+      const pool = { ...all, ...batch };
+      const value = record === undefined ? null : record;
+      const exists = Object.entries(pool).some(([key, entry]) => key.startsWith(REVIEW_PREFIX) && entry?.conflictId === conflictId && entry?.kind === 'legacy-p1r2' && U().sameCanonical(entry.record === undefined ? null : entry.record, value));
       if (!exists) {
         let key = REVIEW_PREFIX + conflictId;
-        for (let n = 2; all[key]; n++) key = `${REVIEW_PREFIX}${conflictId}:${n}`;
-        await S.set({ [key]: { conflictId, kind: 'legacy-p1r2', record, reason: LEGACY_REVIEW_MESSAGE, at: now() } });
+        for (let n = 2; U().hasKey(pool, key); n++) key = `${REVIEW_PREFIX}${conflictId}:${n}`;
+        batch[key] = { conflictId, kind: 'legacy-p1r2', record: value, reason: LEGACY_REVIEW_MESSAGE, at: now() };
       }
       draft.openLegacyReviews = draft.openLegacyReviews || {};
-      draft.openLegacyReviews[conflictId] = { t: draft.openConflicts?.[conflictId]?.t ?? requestTime({ requestId: conflictId }), at: now() };
+      if (!draft.openLegacyReviews[conflictId]) draft.openLegacyReviews[conflictId] = { t: draft.openConflicts?.[conflictId]?.t ?? requestTime({ requestId: conflictId }), at: now() };
       if (draft.openConflicts) delete draft.openConflicts[conflictId];
     }
     // B①-R3·R4: 구형 기록 분류(store 와 같은 함수) — 거부 사유 코드 선택에만 쓴다(적용·해제 판단 없음).
     async function classifyLegacy(draft, conflictId) {
       return U().legacyCandidatesOf((await S.get(null)) || {}, conflictId, draft.openLegacyReviews?.[conflictId]);
+    }
+    // B①-R6(§14-7-13 D-1 (c)) 1단계 표지 재처리 확인: 기존 충돌 기록이 정상 기록이고, 지금 대기 원문에 유효한 phase1 표지가 있으며
+    //  phase1.h 가 그 원문(phase1 제외 내용)의 hv:2 와 같고, 다시 계산한 기록이 바이트까지 같을 때만 true. 하나라도 확인 불가면 false(안전 거부).
+    async function phase1Matches(op, h, existing, created) {
+      const id = op.requestId;
+      if (!U().isRegularConflictRecord(existing, id)) return false;
+      const pendingKey = OP_PREFIX + id;
+      let got;
+      try { got = await S.get(pendingKey); } catch (error) { return false; }
+      if (!U().hasKey(got, pendingKey)) return false;
+      const pending = got[pendingKey];
+      const phase1 = pending?.phase1;
+      if (!U().isPlainObject(phase1) || phase1.hv !== HV || typeof phase1.h !== 'string') return false;
+      try {
+        const pendingH = await hashOpV2(pending);
+        if (pendingH !== h || phase1.h !== h) return false;
+        return U().canon(existing) === U().canon(created);
+      } catch (error) { return false; }
     }
     function prune(draft, protectedOps, presentConflicts) {
       const ids = Object.keys(draft.done);
@@ -511,7 +536,12 @@
           return { ...(draft.opResults[id] || {}), status: draft.opResults[id]?.status || done.s, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
         }
         // 이미 적용됨(정리 전 중단, 재전송) → 다시 적용하지 않고 남은 키만 정리한다.
-        if (done.c && done.s === 'applied' && !draft.openConflicts?.[done.c] && !draft.openLegacyReviews?.[done.c]) await safeRemove(CONFLICT_PREFIX + done.c);
+        if (done.c && done.s === 'applied' && !draft.openConflicts?.[done.c] && !draft.openLegacyReviews?.[done.c]) {
+          // B①-R6(I12): 해결 완료 증거는 정상 일반 충돌 기록 정리 근거일 뿐 — 구형·판별 불능 원본은 지우지 않는다
+          const leftKey = CONFLICT_PREFIX + done.c;
+          const left = await S.get(leftKey);
+          if (U().hasKey(left, leftKey) && U().isRegularConflictRecord(left[leftKey], done.c)) await safeRemove(leftKey);
+        }
         await safeRemove(opKey);
         return { ...(draft.opResults[id] || {}), status: 'duplicate', original: done.s, conflictKey: done.k || draft.opResults[id]?.conflictKey || null, requestId: id, draft };
       }
@@ -530,9 +560,9 @@
       const seq = draft.seq + 1;
       let outcome;
       let record = null;
-      const terminal = async (result, doneStatus) => {
+      const terminal = async (result, doneStatus, extraKeys = {}) => {
         recordTerminal(draft, op, h, result, context, doneStatus);
-        await S.set({ [KEY]: draft });
+        await S.set({ ...extraKeys, [KEY]: draft });
         await safeRemove(opKey);
         return { ...result, draft };
       };
@@ -542,7 +572,10 @@
         // B①-R3(R3-1) 정책 ④ 폐기, B①-R4(R4-1) 수동 종결(legacy-ack) 폐기 — 분류·확인·표식과 무관하게 확정 거부, 데이터·표식 무변경
         return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, recoveryNeeded: true, legacyReview: true, requestId: id });
       } else {
-        record = (await S.get(CONFLICT_PREFIX + op.conflictId))[CONFLICT_PREFIX + op.conflictId];
+        const recordKey = CONFLICT_PREFIX + op.conflictId;
+        const gotRecord = await S.get(recordKey);
+        const present = U().hasKey(gotRecord, recordKey);
+        record = gotRecord[recordKey];
         ensureOpen(draft, context);
         if (draft.openLegacyReviews?.[op.conflictId]) {
           // 검토 격리된 P1-R2 기록(정책 ②). B①-R(B1-N1): 상세 기록(draftConflictReview)이 없으면 어떤 선택(current 포함)도
@@ -554,30 +587,32 @@
             return terminal({ status: 'missing-conflict', recoveryNeeded: true, legacyReview: true, legacyState: cls.state, code: 'missing-conflict', requestId: id }, 'invalid');
           }
           return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, recoveryNeeded: true, legacyReview: true, requestId: id });
+        } else if (present && !U().isRegularConflictRecord(record, op.conflictId)) {
+          // B①-R6(I5·I7, D05·D-3): 정상 일반 충돌 기록이 아닌 원본(P1-R2·판별 불능·손상) — 열림 여부·해결 증거와 무관하게
+          //  원본은 그대로 두고 구형 사본+표식을 종결 기록과 같은 set 으로 쓴 뒤 확정 거부(recoveryNeeded, Q1 유지).
+          const batch = {};
+          isolateLegacy(draft, op.conflictId, record, (await S.get(null)) || {}, batch);
+          return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, recoveryNeeded: true, legacyReview: true, requestId: id }, undefined, batch);
         } else {
           if (!draft.openConflicts[op.conflictId]) {
             // P1-R5: 열린 충돌이 아니면 해결을 적용하지 않는다(과거 선택값 재적용 금지).
             //  해결 증거가 있으면 이미 해결된 것, 없으면 해결 여부 불명 → 기록은 검토 대상으로 격리(데이터 변경 없음).
             await safeRemove(opKey);
             if (resolvedEvidence(draft, op.conflictId)) {
-              if (record) await safeRemove(CONFLICT_PREFIX + op.conflictId);
+              if (present) await safeRemove(recordKey); // 여기 오는 기록은 정상 일반 충돌 기록뿐(위 분기)
               return { status: 'already-resolved', requestId: id, draft };
             }
-            if (record) await isolateForReview(op.conflictId, record, '해결 여부를 확인할 수 없는 과거 충돌 기록에 대한 해결 요청');
-            if (record) return { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft };
+            if (present) await isolateForReview(op.conflictId, record, '해결 여부를 확인할 수 없는 과거 충돌 기록에 대한 해결 요청');
+            if (present) return { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft };
             return terminal({ status: 'missing-conflict', code: 'missing-conflict', requestId: id }, 'invalid');
           }
-          if (!record) {
+          if (!present) {
             // 열린 충돌인데 상세 기록이 없음(R12) → 해결 성공을 추정하지 않고 열린 표식도 지우지 않는다.
             //  B①-R2(N5): 종결 결과로 영속(invalid + missing-conflict) — 응답 유실 뒤에도 회수 가능.
             return terminal({ status: 'missing-conflict', recoveryNeeded: true, code: 'missing-conflict', requestId: id }, 'invalid');
           }
-          if (!Array.isArray(record.items)) {
-            // 처리 시작 때 격리되지 않은 열린 P1-R2 기록 → 지금 격리하고 검토 규칙 적용(같은 draft 쓰기로 표식 이동)
-            //  B①-R4(R4-3): 원본 draftConflict 키는 지우지 않는다(검토 사본만 만들고 표식 이동).
-            await isolateLegacy(draft, op.conflictId, record);
-            return terminal({ status: 'invalid', error: LEGACY_UNSUPPORTED.invalid, code: LEGACY_UNSUPPORTED.code, recoveryNeeded: true, legacyReview: true, requestId: id });
-          } else {
+          {
+            // (P1-R2·판별 불능 기록은 위 분기에서 격리·거부됨 — 여기는 정상 일반 충돌 기록)
             record = await ensureGen(op.conflictId, record);
             outcome = applyResolve(draft, op, record, seq);
             if (outcome.stale) {
@@ -599,10 +634,20 @@
       // B①-R5(§14-7-11 R5-2): 새 충돌 기록 키(draftConflict:<requestId>) 점유 판정 — 조정자 단일 작성자 직렬화(enqueue) 안에서
       //  확인과 쓰기 사이에 다른 쓰기가 끼지 않는다. 구형 검토 표식·열린/해결된 같은 id·이 요청 자신이 쓴 것이 아닌 기존 기록이 있으면
       //  덮어쓰지 않고 확정 거부(요청 원문은 격리 기록에 보존). 같은 요청의 선기록 뒤 중단 재처리(자기 기록)는 그대로 다시 쓴다.
+      //  B①-R6(§14-7-13 I1·I3·I4, D-1 (c)): 키 존재는 값과 무관(own-property). 기존 키가 있으면 1단계 표지 재처리 확인(정상 기록 + 표식 없음 +
+      //  대기 원문의 phase1 표지가 그 원문 hv:2 와 일치 + 다시 계산한 기록 canonical 일치)이 모두 맞을 때만 키를 다시 쓰지 않고 2단계로 진행.
+      //  표지가 없거나 손상·불일치·확인 불가면 안전 거부(원문은 격리 보관).
+      let created = null;
+      let reuseExisting = false;
       if (conflictKey) {
-        const existing = (await S.get(conflictKey))[conflictKey];
-        const own = Boolean(existing) && Array.isArray(existing.items) && existing.requestId === id && existing.opType === op.type;
-        if (draft.openLegacyReviews?.[id] || draft.openConflicts?.[id] || draft.resolved?.[id] || (existing && !own)) {
+        created = { id, createdAt: op.createdAt || now(), source: op.source || '', requestId: id, opType: op.type, items: conflicts, v: 2, createdSeq: seq, metaSchema: 1 };
+        // P2-2 B①: 새 충돌 기록은 세대(gen = gen0)를 갖는다. 계산할 수 없으면(도메인 밖 값) 세대 없이 기존 형식으로 남긴다.
+        try { created.gen = await genOf(created); created.gen0 = created.gen; }
+        catch (error) { if (!error?.canonCode) throw error; delete created.v; }
+        const got = await S.get(conflictKey);
+        const occupiedByMarker = Boolean(draft.openLegacyReviews?.[id] || draft.openConflicts?.[id] || draft.resolved?.[id]);
+        if (!occupiedByMarker && U().hasKey(got, conflictKey)) reuseExisting = await phase1Matches(op, h, got[conflictKey], created);
+        if (occupiedByMarker || (U().hasKey(got, conflictKey) && !reuseExisting)) {
           const reason = '같은 번호의 기존 충돌 기록이 있어 새 충돌 기록으로 덮어쓰지 않고, 이 저장 요청을 적용하지 않고 보관했습니다. 필요한 변경은 편집기에서 다시 입력해 주세요.';
           await quarantineOnce(op, 'conflict-key-occupied', reason);
           const fresh = await readDraft(); // 적용 계산으로 바뀐 메모리 draft 는 버린다(효과 없음)
@@ -614,13 +659,12 @@
       }
       // 1) 충돌 기록·백업을 먼저 쓴다(충돌 키는 요청별로 고정, 백업은 덮어쓰지 않음)
       const extra = {};
-      if (conflictKey) {
-        const created = { id, createdAt: op.createdAt || now(), source: op.source || '', requestId: id, opType: op.type, items: conflicts, v: 2, createdSeq: seq, metaSchema: 1 };
-        // P2-2 B①: 새 충돌 기록은 세대(gen = gen0)를 갖는다. 계산할 수 없으면(도메인 밖 값) 세대 없이 기존 형식으로 남긴다.
-        try { created.gen = await genOf(created); created.gen0 = created.gen; }
-        catch (error) { if (!error?.canonCode) throw error; delete created.v; }
+      if (conflictKey && !reuseExisting) {
+        // D-1 (c): 충돌 기록과 1단계 표지(대기 요청 키의 phase1 = 이 원문의 hv:2)를 같은 set 으로 쓴다 — 함께 반영되거나 함께 없다.
+        //  phase1 은 요청 내용 hash 입력(opContent)에 들어가지 않는다. 처리 뒤 요청 키를 지우면 표지도 함께 사라진다.
         extra[conflictKey] = created;
-      }
+        extra[opKey] = { ...op, phase1: { hv: HV, h } };
+      } // I4: 표지로 재처리가 확인되면 같은 충돌 키를 다시 쓰지 않는다
       if (outcome.backup) {
         const backupKey = outcome.backupKey || BACKUP_PREFIX + record.id;
         const existing = (await S.get(backupKey))[backupKey];
@@ -694,10 +738,19 @@
           .filter(([key, value]) => key.startsWith(OP_PREFIX) && value && value.requestId)
           .map(([, value]) => value)
           .sort((a, b) => (requestTime(a) - requestTime(b)) || String(a.requestId).localeCompare(String(b.requestId)));
+        // B①-R6(D-2): 열린 목록 컨테이너가 손상(평범한 객체 아님)이면 이 회차에 어떤 쓰기도 하지 않는다 — 원값 보존, 대기열 blocked.
+        const rawDraft = all[KEY];
+        const corrupt = U().isPlainObject(rawDraft) ? ['openConflicts', 'openLegacyReviews'].filter(field => rawDraft[field] !== undefined && rawDraft[field] !== null && !U().isPlainObject(rawDraft[field])) : [];
+        if (corrupt.length) {
+          await writeStatus({ state: 'blocked', kind: 'corrupt-container', pending: ops.length, at: now(), reason: `저장 상태 목록(${corrupt.join(', ')})이 손상되어 저장을 멈췄습니다. 손상된 값은 그대로 보존되며 대기 중인 요청도 보관되어 있습니다(복구 필요).` });
+          return {};
+        }
         const context = {
           pendingIds: new Set(ops.map(op => op.requestId)),
           conflictIds: new Set(Object.keys(all).filter(key => key.startsWith(CONFLICT_PREFIX)).map(key => key.slice(CONFLICT_PREFIX.length)))
         };
+        // B①-R6(D-3): 정상 일반 충돌 기록이 아닌 키(P1-R2·판별 불능·손상 — 값이 falsy 여도 키가 있으면 포함)
+        context.irregularIds = new Set([...context.conflictIds].filter(conflictId => !U().isRegularConflictRecord(all[CONFLICT_PREFIX + conflictId], conflictId)));
         activeContext = context;
         // P1-R5 충돌 키 분류(I6~I8): 열린 충돌은 유지, 해결 증거가 있으면 정리, 생성 요청이 대기 중이면 유지,
         // 그 밖(해결 여부를 증명할 수 없음)은 데이터 변경 없이 검토 대상으로 격리한다.
@@ -706,11 +759,12 @@
         ensureOpen(draftNow, context);
         // P1-R6(R12): 열린 표식은 있는데 상세 기록이 없는 충돌 — 표식을 지우거나 해결하지 않고 알리기만 한다
         // (편집기는 이를 미해결·복구 필요로 표시하고 Excel 을 막는다). 생성 요청이 대기 중이면 곧 기록된다.
-        const missingRecords = Object.keys(draftNow.openConflicts).filter(conflictId => !all[CONFLICT_PREFIX + conflictId] && !context.pendingIds.has(conflictId));
+        const missingRecords = Object.keys(draftNow.openConflicts).filter(conflictId => !U().hasKey(all, CONFLICT_PREFIX + conflictId) && !context.pendingIds.has(conflictId));
         if (missingRecords.length) logger.warn?.('[에듀파인 품의 도우미] 상세 기록이 없는 열린 충돌(복구 필요)', missingRecords);
         for (const conflictId of [...context.conflictIds]) {
-          if (draftNow.openConflicts[conflictId]) continue;
           if (draftNow.openLegacyReviews?.[conflictId]) continue; // B①-R4(R4-3 ①): 보존된 구형 원본 키 — 삭제·재격리하지 않는다
+          if (context.irregularIds.has(conflictId)) continue; // B①-R6(I5·I12): 구형·판별 불능 원본은 해결 증거·대기 요청과 무관하게 아래에서 구형 격리
+          if (draftNow.openConflicts[conflictId]) continue;
           if (resolvedEvidence(draftNow, conflictId)) { await safeRemove(CONFLICT_PREFIX + conflictId); continue; }
           if (context.pendingIds.has(conflictId)) continue;
           try {
@@ -720,15 +774,28 @@
         // P2-2 B①(§14-3-13): 이관 — 열린 P1-R2 기록은 검토 격리(정책 ②), 열린 itemized 기록은 v:2·gen·gen0.
         //  B①-R4(R4-3): 구형 원본 draftConflict 키는 격리 뒤에도 지우지 않는다(검토 사본 + 표식 이동만).
         //  결정적이라 중간에 멈춰도 다음 처리에서 같은 결과로 이어진다. 저장소 오류는 다음 처리 때 다시 시도.
+        //  B①-R6(I6·I7·I8): 표식 없는 구형·판별 불능 키는 열림 여부와 무관하게 사본+표식을 한 번의 set 으로(원본 무변경),
+        //  표식 없이 legacy 사본만 남은 id 는 표식만 복구(사본 선택·추가 없음). 이미 표식이 있으면 쓰지 않는다.
         try {
-          const isolated = [];
-          for (const conflictId of [...context.conflictIds]) {
-            const record = all[CONFLICT_PREFIX + conflictId];
-            if (!record || !draftNow.openConflicts[conflictId]) continue;
-            if (!Array.isArray(record.items)) { await isolateLegacy(draftNow, conflictId, record); isolated.push(conflictId); }
-            else await ensureGen(conflictId, record);
+          const batch = {};
+          let changed = false;
+          for (const conflictId of context.irregularIds) {
+            if (draftNow.openLegacyReviews?.[conflictId]) continue;
+            isolateLegacy(draftNow, conflictId, all[CONFLICT_PREFIX + conflictId], all, batch);
+            changed = true;
           }
-          if (isolated.length) await S.set({ [KEY]: draftNow });
+          for (const [key, entry] of Object.entries(all)) {
+            if (!key.startsWith(REVIEW_PREFIX) || entry?.kind !== 'legacy-p1r2' || typeof entry.conflictId !== 'string' || !entry.conflictId) continue;
+            if (draftNow.openLegacyReviews?.[entry.conflictId]) continue;
+            draftNow.openLegacyReviews = draftNow.openLegacyReviews || {};
+            draftNow.openLegacyReviews[entry.conflictId] = { t: requestTime({ requestId: entry.conflictId }), at: now() };
+            changed = true;
+          }
+          for (const conflictId of [...context.conflictIds]) {
+            if (draftNow.openLegacyReviews?.[conflictId] || !draftNow.openConflicts[conflictId] || context.irregularIds.has(conflictId)) continue;
+            await ensureGen(conflictId, all[CONFLICT_PREFIX + conflictId]);
+          }
+          if (changed) await S.set({ ...batch, [KEY]: draftNow });
         } catch (error) {
           if (!error?.storageError) throw error;
         }

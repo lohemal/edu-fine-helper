@@ -15,7 +15,18 @@
   const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
   const now = () => new Date().toISOString();
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const newRequestId = () => `r1-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
+  // B①-R6(§14-7-13 요청 ID 규칙): crypto.randomUUID 로만 만든다. 쓸 수 없으면 약한 난수로 대체하지 않고 요청 생성을 실패시킨다(저장소 무변경).
+  //  기존 ID(옛 형식 포함)를 읽는 경로는 바꾸지 않는다.
+  const newRequestId = () => {
+    const uuid = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : null;
+    if (!uuid) {
+      const error = new Error('요청 번호를 만들 수 없어(crypto.randomUUID 사용 불가) 저장하지 않았습니다. 브라우저를 최신 버전으로 업데이트해 주세요.');
+      error.code = 'request-id-unavailable';
+      error.retryable = false;
+      throw error;
+    }
+    return `r1-${Date.now().toString(36)}-${uuid}`;
+  };
   const REJECTED_PREFIX = 'draftOpRejected:';
   const REVIEW_PREFIX = 'draftConflictReview:';
   const QUEUE_STATUS_KEY = 'draftQueueStatus';
@@ -114,14 +125,64 @@
       if (error?.canonCode) return { status: 'error', error: `invalid-payload:${error.canonCode}`, requestId: op?.requestId || null };
       throw error;
     }
-    const request = { ...clone(op), requestId: op.requestId || newRequestId(), createdAt: op.createdAt || now() };
+    let request = { ...clone(op), requestId: op.requestId || newRequestId(), createdAt: op.createdAt || now() };
+    // B①-R6(§14-7-13 D-4): 이 페이지에서 'request-overwritten' 을 받은 요청의 재시도는 새 requestId 로 보낸다
+    //  (원래 ID 에는 이 내용의 결과가 없음을 다시 확인한 뒤). 같은 원래 ID 의 이후 재시도는 같은 새 ID 로 이어진다.
+    let reissuedFrom = null;
+    const content = contentKey(request);
+    const mapped = reissued.get(request.requestId);
+    if (mapped && mapped.content === content) { reissuedFrom = request.requestId; request = mapped.request; }
+    else if (overwritten.get(request.requestId) === content) {
+      const raw = (await chrome.storage.local.get(KEY))[KEY];
+      const prior = raw?.done?.[request.requestId];
+      const mine = globalThis.HelperUtils.canonDigestSync('op:v1', globalThis.HelperUtils.opContent(request));
+      overwritten.delete(request.requestId);
+      if (!(prior && prior.h === mine)) {
+        const fresh = { ...request, requestId: newRequestId(), createdAt: now() };
+        reissued.set(request.requestId, { content, request: fresh });
+        reissuedFrom = request.requestId;
+        request = fresh;
+      }
+    }
+    const result = await submitRequest(request, timeout, confirmWait);
+    return reissuedFrom ? { ...result, reissuedFrom } : result;
+  }
+  const overwritten = new Map(); // requestId → 덮인 요청 내용(canonical) — 이 페이지 메모리
+  const reissued = new Map(); // 원래 requestId → { content, request(새 ID) }
+  async function submitRequest(request, timeout, confirmWait) {
     const before = await chrome.storage.local.get([OP_PREFIX + request.requestId, KEY]);
     const existing = before[OP_PREFIX + request.requestId];
-    if (existing && contentKey(existing) !== contentKey(request)) {
-      throw new Error('같은 요청 번호로 처리 대기 중인 다른 내용의 요청이 있어 덮어쓰지 않았습니다. 다시 시도해 주세요.');
+    // B①-R6(§14-7-13 D-4 C안 ①②): 같은 번호의 다른 내용 대기 요청이 보이면 덮어쓰지 않고 재시도 가능한 예외(P1 계약 유지:
+    //  code 'request-id-busy', retryable true). retryable 은 "같은 ID 그대로 다시 보내도 된다"는 뜻이 아니다 — 이 페이지에서 같은 내용을
+    //  다시 보내면 새 requestId 로 바꿔 보낸다(아래 overwritten 기억 → 재발급). 같은 내용이면 다시 쓰지 않는다(조정자의 phase1 표지 보존).
+    //  서로 다른 페이지의 동시 쓰기는 이 확인으로 막을 수 없다(보장 밖 — 아래 재읽기로 탐지만).
+    let sameExisting = false;
+    if (existing !== undefined) {
+      try { sameExisting = contentKey(existing) === contentKey(request); } catch (error) { sameExisting = false; }
+      if (!sameExisting) {
+        overwritten.set(request.requestId, contentKey(request));
+        const busy = new Error('같은 요청 번호로 처리 대기 중인 다른 내용의 요청이 있어 덮어쓰지 않았습니다. 다시 시도하면 새 요청 번호로 보냅니다.');
+        busy.code = 'request-id-busy';
+        busy.retryable = true;
+        busy.requestId = request.requestId;
+        throw busy;
+      }
     }
     const info = rememberSubmitted(request, before[KEY]);
-    await chrome.storage.local.set({ [OP_PREFIX + request.requestId]: request });
+    if (!sameExisting) await chrome.storage.local.set({ [OP_PREFIX + request.requestId]: request });
+    // B①-R6(D-4 C안 ③④, A11): 같은 requestId 로 다른 페이지의 다른 내용이 요청 키를 덮었는지 곧바로 다시 읽어 확인한다.
+    //  CAS 가 없어 탐지만 가능하다 — 덮어쓰기 방지·덮인 원문 복구·닫힌 페이지로의 전달은 보장하지 않는다.
+    const after = await chrome.storage.local.get([OP_PREFIX + request.requestId, KEY]);
+    const stored = after[OP_PREFIX + request.requestId];
+    if (stored !== undefined) {
+      let same = false;
+      try { same = contentKey(stored) === contentKey(request); } catch (error) { same = false; }
+      const done = after[KEY]?.done?.[request.requestId];
+      if (!same && !(done && done.h === info.h2)) {
+        overwritten.set(request.requestId, contentKey(request));
+        return { status: 'error', retryable: true, code: 'request-overwritten', error: '같은 요청 번호로 다른 창의 요청이 기록되어 이 요청이 저장되지 않았습니다. 다시 시도하면 새 요청 번호로 보냅니다.', requestId: request.requestId };
+      }
+    }
     let response = null;
     try {
       response = await Promise.race([
@@ -176,24 +237,27 @@
   //  조회 자체가 실패하면 예외를 그대로 던진다(호출 측이 "확인 불가"로 처리).
   async function listConflicts() {
     const all = (await chrome.storage.local.get(null)) || {};
-    const draft = all[KEY] || {};
-    const open = draft.openConflicts && typeof draft.openConflicts === 'object' ? draft.openConflicts : null;
-    const resolved = draft.resolved || {};
+    const U = globalThis.HelperUtils;
+    const draft = U.isPlainObject(all[KEY]) ? all[KEY] : {};
+    // B①-R6(§14-7-13 D-2·I11): 열린 목록 컨테이너가 손상되면 recoveryNeeded 항목으로 Excel 을 막는다(원값은 건드리지 않음).
+    const corrupt = ['openConflicts', 'openLegacyReviews'].filter(field => draft[field] !== undefined && draft[field] !== null && !U.isPlainObject(draft[field]));
+    const open = U.isPlainObject(draft.openConflicts) ? draft.openConflicts : null;
+    const resolved = U.isPlainObject(draft.resolved) ? draft.resolved : {};
     // B①-R4(§14-7-9 R4-3): 구형 원본 draftConflict 키는 보존된다 — 구형 검토 표식이 있는 id 는 일반 충돌로 세지 않는다(구형 항목 하나로만).
-    const legacyOpen = draft.openLegacyReviews && typeof draft.openLegacyReviews === 'object' ? draft.openLegacyReviews : {};
-    const records = new Map(Object.entries(all)
-      .filter(([key, value]) => key.startsWith(CONFLICT_PREFIX) && value)
-      .map(([key, value]) => [key.slice(CONFLICT_PREFIX.length), { key, value }]));
+    const legacyOpen = U.isPlainObject(draft.openLegacyReviews) ? draft.openLegacyReviews : {};
+    // B①-R6(I1·D-3): 키 존재 기준(값이 falsy 여도 포함). 정상 일반 충돌 기록만 일반 충돌로 보고, 그 밖은 구형 흔적으로 본다.
+    const records = new Map(Object.keys(all).filter(key => key.startsWith(CONFLICT_PREFIX)).map(key => [key.slice(CONFLICT_PREFIX.length), { key, value: all[key] }]));
+    const regular = (id, found) => U.isRegularConflictRecord(found.value, id);
     const list = [];
     if (open) {
       for (const [id, mark] of Object.entries(open)) {
         if (legacyOpen[id]) continue;
         const found = records.get(id);
-        if (found) list.push({ key: found.key, id: found.value.id || id, ...found.value });
-        else list.push({ key: CONFLICT_PREFIX + id, id, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
+        if (found && regular(id, found)) list.push({ key: found.key, id: found.value.id || id, ...found.value });
+        else if (!found) list.push({ key: CONFLICT_PREFIX + id, id, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
       }
     } else {
-      for (const [id, found] of records) if (!resolved[id] && !legacyOpen[id]) list.push({ key: found.key, id: found.value.id || id, ...found.value });
+      for (const [id, found] of records) if (regular(id, found) && !resolved[id] && !legacyOpen[id]) list.push({ key: found.key, id: found.value.id || id, ...found.value });
     }
     // P2-2 B①(정책 ②): 검토 격리된 P1-R2 기록(openLegacyReviews)도 미해결로 돌려준다 — 일반 충돌과 구분되게 legacyReview 표식을 달고,
     //  기록 내용(base/local/remote)은 그대로 보여 준다(자동 해결·덮어쓰기 없음). 미해결로 세므로 Excel 차단(Q1)이 유지된다.
@@ -205,6 +269,17 @@
       if (cls.state === 'consistent') list.push({ ...cls.candidates[0].value.record, key: cls.keys[0], ...info });
       else list.push({ key: cls.keys[0] || REVIEW_PREFIX + id, ...info, missing: true, items: [], createdAt: Number.isFinite(mark?.t) ? new Date(mark.t).toISOString() : '' });
     }
+    // B①-R6(I6·I11): 표식 없는 구형 흔적 — 정상 기록이 아닌 원본 키, legacy 사본만 남은 id — 도 조정자가 표식을 복구하기 전부터 recoveryNeeded 로 센다.
+    const traces = new Map();
+    for (const [id, found] of records) if (!legacyOpen[id] && !regular(id, found)) traces.set(id, found.key);
+    for (const [key, entry] of Object.entries(all)) {
+      if (key.startsWith(REVIEW_PREFIX) && entry?.kind === 'legacy-p1r2' && typeof entry.conflictId === 'string' && entry.conflictId && !legacyOpen[entry.conflictId] && !traces.has(entry.conflictId)) traces.set(entry.conflictId, key);
+    }
+    for (const [id, key] of traces) {
+      const cls = U.legacyCandidatesOf(all, id, undefined);
+      list.push({ key, id, legacyReview: true, recoveryNeeded: true, unmarked: true, missing: true, legacyState: cls.state, candidateCount: cls.count, candidateKeys: cls.keys, candidates: cls.candidates.map(U.legacyCandidateView), items: [], createdAt: '' });
+    }
+    for (const field of corrupt) list.push({ key: KEY, id: `corrupt:${field}`, legacyReview: true, recoveryNeeded: true, missing: true, corruptContainer: field, legacyState: 'damaged', candidateCount: 0, candidateKeys: [], candidates: [], items: [], createdAt: '' });
     // 해결할 수 있는 정상 충돌을 먼저, 상세 기록이 없는 충돌은 뒤에(오래된 순)
     return list.sort((a, b) => (Number(Boolean(a.missing)) - Number(Boolean(b.missing)))
       || String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)));
@@ -346,6 +421,11 @@
     async function send() {
       inflight.op ??= { type: 'patch', source: 'editor', requestId: inflight.requestId, createdAt: now(), baseSeq, changes: [...inflight.changes.values()] };
       const result = await submit(inflight.op);
+      if (result.reissuedFrom && inflight && inflight.requestId === result.reissuedFrom) {
+        // B①-R6(D-4): 덮였던 요청의 재시도가 새 requestId 로 나갔다 — 진행 중 요청을 새 ID 로 이어 간다
+        inflight.requestId = result.requestId;
+        inflight.op = { ...inflight.op, requestId: result.requestId };
+      }
       if (!inflight || inflight.requestId !== result.requestId) return; // 저장소 변경 통지로 이미 처리됨
       handleResult(result, result.draft);
     }
@@ -368,7 +448,15 @@
         }
         const diff = changes();
         if (!diff.size) { emit(); return; }
-        inflight = { requestId: newRequestId(), changes: diff, sent: new Map([...diff].map(([id, change]) => [id, cmp(change.item)])), waiting: false };
+        let requestId;
+        try { requestId = newRequestId(); }
+        catch (error) {
+          // B①-R6: 요청 번호를 만들 수 없음 → 아무것도 쓰지 않고 저장 실패로 표시(편집 내용은 편집기에 남는다)
+          lastError = error;
+          emit();
+          return;
+        }
+        inflight = { requestId, changes: diff, sent: new Map([...diff].map(([id, change]) => [id, cmp(change.item)])), waiting: false };
         emit();
         try {
           await send();
