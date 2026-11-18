@@ -3368,15 +3368,22 @@ test('P2DE-B1R6-PHASE1-SAME-ID-OTHER-REQUEST-AFTER-PHASE1: 1단계 뒤 같은 id
   const pendingBefore = JSON.stringify(storage.data['draftOp:RO']);
   const popup = await openPopup(storage, { ok: true, mall: 'G마켓', items: [] });
   popup.window.chrome.runtime.sendMessage = async () => null;
-  const other = await popup.window.DraftStore.submit({ ...r6Patch('RO'), changes: [{ id: 'a', item: withM({ option: '다른 창 값' }), baseRev: 0 }] }, { timeout: 0, confirmWait: 0 });
+  // B①-R6(사용자 승인 2026-11-18 A안): 같은 번호·다른 내용 대기 중 제출은 재시도 가능한 예외(code request-id-busy, retryable true)
+  let thrown = null;
+  let resolved = null;
+  try { resolved = await popup.window.DraftStore.submit({ ...r6Patch('RO'), changes: [{ id: 'a', item: withM({ option: '다른 창 값' }), baseRev: 0 }] }, { timeout: 0, confirmWait: 0 }); }
+  catch (error) { thrown = error; }
   popup.close();
-  assert.equal(other.status, 'error', `다른 요청 결과 ${other.status}`);
-  assert.equal(other.retryable, true);
-  assert.equal(other.code, 'request-id-busy');
+  assert.ok(thrown, `예외가 발생하지 않음(결과 ${resolved?.status})`);
+  assert.equal(thrown.code, 'request-id-busy');
+  assert.equal(thrown.retryable, true);
   assert.equal(JSON.stringify(storage.data['draftOp:RO']), pendingBefore, '기존 대기 원문(표지)이 덮임');
   await processOnce(storage);
   assert.equal(storage.data.draft.done?.RO?.s, 'applied');
+  assert.equal(storage.data.draft.done.RO.h, await opHash(request), '완료 기록이 기존 요청 원문의 결과가 아님');
+  assert.ok(!storage.data.draft.done.RO.x, 'done.x 변형 기록이 생김(예외로 거부한 요청이 기록됨)');
   assert.equal(JSON.stringify(storage.data['draftConflict:RO']), JSON.stringify(record));
+  assert.ok(!JSON.stringify(storage.data.draft.items).includes('다른 창 값'), '예외로 거부한 요청이 적용됨');
 });
 test('P2DE-B1R6-SAME-PAGE-SEQUENTIAL-DIFFERENT-CONTENT: 같은 페이지에서 같은 id·다른 내용을 순차 제출하면 기존 요청 키를 덮지 않고 재시도 가능 오류(성공 표시 없음)', async () => {
   const storage = createStorage(seedDraft([plain()]));
@@ -3386,15 +3393,26 @@ test('P2DE-B1R6-SAME-PAGE-SEQUENTIAL-DIFFERENT-CONTENT: 같은 페이지에서 �
   const first = collideOp('RS', '첫 내용');
   assert.equal((await DS.submit(clone(first), { timeout: 0, confirmWait: 0 })).status, 'pending');
   const keyBefore = JSON.stringify(storage.data['draftOp:RS']);
-  const second = await DS.submit(collideOp('RS', '둘째 내용'), { timeout: 0, confirmWait: 0 });
-  assert.equal(second.status, 'error', `둘째 결과 ${second.status}`);
-  assert.equal(second.retryable, true);
-  assert.equal(second.code, 'request-id-busy');
+  // B①-R6(사용자 승인 2026-11-18 A안): 재시도 가능한 예외(code request-id-busy, retryable true)
+  let thrown = null;
+  let resolved = null;
+  try { resolved = await DS.submit(collideOp('RS', '둘째 내용'), { timeout: 0, confirmWait: 0 }); }
+  catch (error) { thrown = error; }
+  assert.ok(thrown, `예외가 발생하지 않음(결과 ${resolved?.status})`);
+  assert.equal(thrown.code, 'request-id-busy');
+  assert.equal(thrown.retryable, true);
   assert.equal(JSON.stringify(storage.data['draftOp:RS']), keyBefore, '기존 요청 키가 덮임');
+  assert.equal(storage.data['draftOp:RS'].items[0].name, '첫 내용', '기존 요청 원문이 바뀜');
   const same = await DS.submit(clone(first), { timeout: 0, confirmWait: 0 });
   assert.equal(same.status, 'pending', '같은 내용 재시도가 거부됨');
   assert.equal(JSON.stringify(storage.data['draftOp:RS']), keyBefore);
   popup.close();
+  await processOnce(storage);
+  assert.equal(storage.data.draft.done?.RS?.s, 'applied');
+  assert.equal(storage.data.draft.done.RS.h, await opHash(first), '완료 기록이 기존 요청 원문의 결과가 아님');
+  assert.ok(!storage.data.draft.done.RS.x, 'done.x 변형 기록이 생김');
+  const names = storage.data.draft.items.map(item => item.name);
+  assert.ok(names.includes('첫 내용') && !names.includes('둘째 내용'), `예외로 거부한 요청이 적용됨: ${names.join(',')}`);
 });
 test('P2DE-B1R6-OVERWRITE-DETECTED-DONE-X-CONSISTENT: 쓰기 뒤 재읽기 불일치를 탐지한 요청은 완료 기록을 남기지 않고 성공으로 보고되지 않으며, 같은 id 로 다시 오면 변형(done.x)으로만 기록된다', async () => {
   const storage = createStorage(seedDraft([plain()]));
