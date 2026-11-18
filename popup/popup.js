@@ -51,6 +51,16 @@ function importedMessage(applied, delayed = false) {
   return `${added}개 품목을 저장했습니다${skipped ? ` (중복 ${skipped}개 제외)` : ''}${delayed ? ' — 지연 처리 완료' : ''}.`
     + (conflicts ? ` 그사이 편집기에서 수정된 품목 ${conflicts}개는 지우지 않고 보존했습니다. 편집기에서 확인해 주세요.` : '');
 }
+// B①-R2(§14-7-5 C6): 종결 결과 안내 — 직접 응답과 지연 수신(watchApplied)이 같은 분기를 쓴다.
+//  applied·duplicate 만 "저장했습니다". 거부·invalid·stale·missing-conflict·검증 불가는 저장 성공으로 표시하지 않는다.
+//  반환 null = 아직 종결이 아님(대기). done = 다음 클릭을 새 요청으로 할지(검증 불가면 같은 요청으로 다시 확인).
+function terminalMessage(result, delayed = false) {
+  if (result.status === 'applied' || result.status === 'duplicate') return { done: true, error: false, text: importedMessage(result, delayed) };
+  if (result.status === 'rejected') return { done: true, error: true, text: `저장되지 않음: ${result.reason || '요청이 적용되지 않고 보관되었습니다.'} 장바구니를 다시 가져와 주세요.` };
+  if (['invalid', 'stale', 'missing-conflict'].includes(result.status)) return { done: true, error: true, text: `저장되지 않음: ${result.error || result.reason || '요청이 적용되지 않았습니다.'} 장바구니를 다시 가져와 주세요.` };
+  if (result.status === 'error' && result.unverified) return { done: false, error: true, text: `저장 결과를 확인하지 못했습니다(${result.error}). 같은 장바구니로 다시 가져오면 중복 없이 다시 확인합니다.` };
+  return null;
+}
 $('extractBtn').addEventListener('click', async () => {
   message('장바구니 상품을 읽는 중…');
   try {
@@ -84,22 +94,20 @@ $('extractBtn').addEventListener('click', async () => {
     } catch (error) {
       throw new Error(`저장 실패: 가져온 품목을 저장하지 못했습니다(${error.message}). 다시 시도해 주세요.`);
     }
-    if (applied.status === 'applied' || applied.status === 'duplicate') {
-      importRequest.done = true;
-      await refresh();
+    const settled = terminalMessage(applied);
+    if (settled) {
+      importRequest.done = settled.done; // 거부 등 종결이면 다음 시도는 새 요청으로
       // 확인 필요 건수는 refresh() 가 #review 영역에 표시한다.
-      message(importedMessage(applied));
+      if (!settled.error) await refresh();
+      message(settled.text, settled.error);
       return;
     }
-    if (applied.status === 'rejected') {
-      importRequest.done = true; // 다음 시도는 새 요청으로
-      throw new Error(`저장되지 않음: ${applied.reason || '요청이 적용되지 않고 보관되었습니다.'} 장바구니를 다시 가져와 주세요.`);
-    }
-    // 요청은 기록됐지만 반영을 확인하지 못함 → 성공으로 표시하지 않는다. 이 창이 열려 있으면 반영 시 알린다.
+    // 요청은 기록됐지만 반영을 확인하지 못함 → 성공으로 표시하지 않는다. 이 창이 열려 있으면 종결 결과를 같은 분기로 알린다.
     DraftStore.watchApplied(applied.requestId, async later => {
-      importRequest.done = true;
+      const delayed = terminalMessage(later, true) || { done: false, error: true, text: '저장 결과를 확인하지 못했습니다. 다시 가져와 주세요.' };
+      importRequest.done = delayed.done;
       await refresh();
-      message(importedMessage(later, true));
+      message(delayed.text, delayed.error);
     });
     message(applied.status === 'error'
       ? `저장 실패: 백그라운드에서 적용하지 못했습니다(${applied.error || '저장소 오류'}). 요청은 보관되어 자동으로 다시 시도합니다. 다시 시도 버튼을 눌러도 중복 저장되지 않습니다.`

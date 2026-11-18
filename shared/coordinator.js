@@ -317,12 +317,8 @@
   const VARIANT_CAP = 8;
   const VARIANT_DIGEST_CAP = 64;
   // 재전송 판별용 내용 해시(createdAt 등 재전송 때 바뀌는 값 제외) — P1·업그레이드 전 완료 기록(hv 없음) 비교 전용
-  const hashOp = op => {
-    const text = JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
-    let hash = 5381;
-    for (let index = 0; index < text.length; index++) hash = ((hash * 33) ^ text.charCodeAt(index)) >>> 0;
-    return hash.toString(36);
-  };
+  //  B①-R2: store(응답 유실 회수)와 같은 공용 구현(HelperUtils.legacyOpHash)을 쓴다.
+  const hashOp = op => U().legacyOpHash(op);
   const storageError = error => {
     const wrapped = error instanceof Error ? error : new Error(String(error));
     wrapped.storageError = true;
@@ -400,8 +396,9 @@
     }
     // P2-2 B①(L7, §14-3-3): applied 가 아닌 종결 결과(invalid·stale·rejected)의 완료 기록 — 효과 없음, appliedOps 에 넣지 않는다.
     //  같은 requestId 재전송은 이 기록으로 저장 결과를 돌려준다(재평가·재격리 없음).
-    function recordTerminal(draft, op, h, result, context) {
-      draft.done[op.requestId] = { t: requestTime(op), h, hv: HV, s: result.status, ...(result.code ? { e: result.code } : {}) };
+    //  doneStatus: 완료 기록 상태가 응답 상태와 다를 때(B①-R2: missing-conflict 는 기존 invalid 상태 + 사유 코드로 종결, §14-7-5 C3).
+    function recordTerminal(draft, op, h, result, context, doneStatus = result.status) {
+      draft.done[op.requestId] = { t: requestTime(op), h, hv: HV, s: doneStatus, ...(result.code ? { e: result.code } : {}) };
       const results = { ...draft.opResults, [op.requestId]: result };
       const keys = Object.keys(results);
       draft.opResults = Object.fromEntries(keys.slice(-MAX_RESULTS).map(key => [key, results[key]]));
@@ -489,10 +486,10 @@
       draft.openLegacyReviews[conflictId] = { t: draft.openConflicts?.[conflictId]?.t ?? requestTime({ requestId: conflictId }), at: now() };
       if (draft.openConflicts) delete draft.openConflicts[conflictId];
     }
+    // B①-R2(§14-7-5 C1): 유효성은 store 와 같은 단일 판정(HelperUtils.legacyReviewOf) — 봉투만·record 손상도 없는 것으로 본다.
     async function findLegacyReview(conflictId) {
-      const all = (await S.get(null)) || {};
-      const found = Object.entries(all).filter(([key, value]) => key.startsWith(REVIEW_PREFIX) && value?.conflictId === conflictId && value?.kind === 'legacy-p1r2');
-      return found.length ? found[0][1] : null;
+      const found = U().legacyReviewOf((await S.get(null)) || {}, conflictId);
+      return found.state === 'valid' ? found.entry : null;
     }
     function prune(draft, protectedOps, presentConflicts) {
       const ids = Object.keys(draft.done);
@@ -532,9 +529,9 @@
       if (done) {
         if (!sameAsOriginal(done, op, h)) return recordVariant(draft, op, h);
         if (done.s && done.s !== 'applied') {
-          // 종결 결과(invalid·stale·rejected) 재전송 → 저장 결과(재평가 없음)
+          // 종결 결과(invalid·stale·rejected·missing-conflict) 재전송 → 저장 결과(재평가 없음). 응답 상태는 opResults 우선.
           await safeRemove(opKey);
-          return { ...(draft.opResults[id] || {}), status: done.s, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
+          return { ...(draft.opResults[id] || {}), status: draft.opResults[id]?.status || done.s, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
         }
         // 이미 적용됨(정리 전 중단, 재전송) → 다시 적용하지 않고 남은 키만 정리한다.
         if (done.c && done.s === 'applied' && !draft.openConflicts?.[done.c]) await safeRemove(CONFLICT_PREFIX + done.c);
@@ -557,8 +554,8 @@
       let outcome;
       let record = null;
       let isolatedLegacy = null;
-      const terminal = async result => {
-        recordTerminal(draft, op, h, result, context);
+      const terminal = async (result, doneStatus) => {
+        recordTerminal(draft, op, h, result, context, doneStatus);
         await S.set({ [KEY]: draft });
         if (isolatedLegacy) await safeRemove(CONFLICT_PREFIX + isolatedLegacy);
         await safeRemove(opKey);
@@ -576,8 +573,8 @@
           // 검토 격리된 P1-R2 기록(정책 ②). B①-R(B1-N1): 상세 기록(draftConflictReview)이 없으면 어떤 선택(current 포함)도
           //  적용하지 않는다 — 일반 충돌의 상세 누락(R12)과 같이 missing-conflict·recoveryNeeded, 열린 표식·Q1 차단 유지, 데이터 무변경.
           if (!(await findLegacyReview(op.conflictId))) {
-            await safeRemove(opKey);
-            return { status: 'missing-conflict', recoveryNeeded: true, legacyReview: true, requestId: id, draft };
+            // B①-R2(N5): 응답이 유실돼도 회수할 수 있게 종결 결과로 영속(invalid + missing-conflict). 표식·데이터는 그대로.
+            return terminal({ status: 'missing-conflict', recoveryNeeded: true, legacyReview: true, code: 'missing-conflict', requestId: id }, 'invalid');
           }
           outcome = applyLegacyReviewResolve(op);
         } else {
@@ -590,14 +587,13 @@
               return { status: 'already-resolved', requestId: id, draft };
             }
             if (record) await isolateForReview(op.conflictId, record, '해결 여부를 확인할 수 없는 과거 충돌 기록에 대한 해결 요청');
-            return record
-              ? { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft }
-              : { status: 'missing-conflict', requestId: id, draft };
+            if (record) return { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft };
+            return terminal({ status: 'missing-conflict', code: 'missing-conflict', requestId: id }, 'invalid');
           }
           if (!record) {
             // 열린 충돌인데 상세 기록이 없음(R12) → 해결 성공을 추정하지 않고 열린 표식도 지우지 않는다.
-            await safeRemove(opKey);
-            return { status: 'missing-conflict', recoveryNeeded: true, requestId: id, draft };
+            //  B①-R2(N5): 종결 결과로 영속(invalid + missing-conflict) — 응답 유실 뒤에도 회수 가능.
+            return terminal({ status: 'missing-conflict', recoveryNeeded: true, code: 'missing-conflict', requestId: id }, 'invalid');
           }
           if (!Array.isArray(record.items)) {
             // 처리 시작 때 격리되지 않은 열린 P1-R2 기록 → 지금 격리하고 검토 규칙 적용(같은 draft 쓰기로 표식 이동)
@@ -792,7 +788,7 @@
       if (recent.has(requestId)) return recent.get(requestId);
       const draft = await readDraft();
       const done = draft.done[requestId];
-      if (done && done.s && done.s !== 'applied') return { ...(draft.opResults[requestId] || {}), status: done.s, ...(done.e ? { code: done.e } : {}), requestId, draft };
+      if (done && done.s && done.s !== 'applied') return { ...(draft.opResults[requestId] || {}), status: draft.opResults[requestId]?.status || done.s, ...(done.e ? { code: done.e } : {}), requestId, draft };
       if (done) return { ...(draft.opResults[requestId] || {}), status: 'duplicate', original: done.s, requestId, draft };
       return { status: 'missing', requestId };
     }

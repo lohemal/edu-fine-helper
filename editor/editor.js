@@ -112,7 +112,7 @@ async function resolveCurrent(choices) {
     return renderConflictDialog();
   }
   const result = await sync.resolve(record.id, choices, record.gen);
-  conflictMessage = result.status === 'applied' || result.status === 'duplicate' || result.status === 'missing-conflict' ? ''
+  conflictMessage = result.status === 'applied' || result.status === 'duplicate' ? ''
     : result.status === 'already-resolved' ? '이 충돌은 이미 다른 창에서 해결되었습니다. 목록을 최신 상태로 다시 표시했습니다.'
     : result.status === 'missing-conflict' ? '충돌 기록을 찾을 수 없어 적용하지 않았습니다(해결 완료로 추정하지 않음). 목록을 다시 확인해 주세요.'
     : result.status === 'rejected' && result.kind === 'not-open' ? '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다. 현재 목록은 바뀌지 않았습니다.'
