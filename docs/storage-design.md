@@ -1497,6 +1497,28 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - gen/gen0·legacy 격리(14-3-2·14-3-13): 유효성 판정만 엄격해짐(손상 = missing).
 - Excel ②(14-3-9): 변경 없음(P2-2e2).
 
+#### 14-7-6. B①-R2 구현 기록 (2026-11-18, 14-7-5 계약 C1~C6)
+
+> 순서: 계약(14-7-5) → 재현 테스트 27건(수정 전 24 실패) → 일괄 구현. 저장 형식(`done`·`opResults` 구조, hv, 충돌 기록 형식) 변경 없음. manifest·content·background 변경 없음.
+
+| 결함 | 수정(파일·함수) | 재현 테스트 |
+|---|---|---|
+| B1R-N1 손상·봉투만 있는 구형 검토가 current 로 닫힘(Q1 우회) | `utils.legacyReviewOf` 신설(C1 단일 판정). `coordinator.findLegacyReview`·`store.listConflicts` 가 같은 함수 사용 — 손상 = missing | `P2DE-B1R2-N1-LEGACY-*`(current·incoming × 손상 유형), `-N1-LEGACY-APPLY-DAMAGED` |
+| B1R-N2 watchApplied 등록 전 저장된 결과 유실 | `store.watchApplied`: listener 먼저 등록 → 즉시 `readRaw` 판정, `fired` 로 1회(C5) | `P2DE-B1R2-N2-WATCH-BEFORE`·`-AFTER`·`-DURING`×2 |
+| B1R-N3 응답 유실 시 변형·hv 없는 기록을 applied 로 회수 | `store.rememberSubmitted`(보내기 전 hv:2·옛 hash·기존 done·`capped.rn` 기억)·`recoverResult`(C4). `utils.sha256`·`canonDigestSync`(순수 JS 동기 SHA-256, 조정자와 같은 값)·`legacyOpHash`(조정자 `hashOp` 와 같은 함수) | `P2DE-B1R2-N3-VARIANT-LOST`, `-N3-UNVERIFIABLE-LOST`, `-N3-HVLESS-LOST` |
+| B1R-N4 popup 지연 수신 rejected 를 "저장했습니다"로 표시 | `popup.terminalMessage` 신설 — 직접 응답·`watchApplied` 같은 분기(C6) | `P2DE-B1R2-N4-POPUP-DELAYED-REJECTED`·`-UNVERIFIED` |
+| B1R-N5 missing-conflict 미영속(응답 유실 시 회수 불가) | `coordinator.recordTerminal(…, doneStatus)`: legacy 상세 누락·R12 열린 충돌 상세 누락·열리지 않은 충돌 상세 없음 → `done={s:'invalid',e:'missing-conflict'}` + `opResults.status='missing-conflict'`(C3). 재전송·`resultFor` 는 `opResults.status` 우선 | `P2DE-B1R2-N5-MISSING-LEGACY-LOST`, `-N5-MISSING-R12-LOST` |
+| B1R-N6 정확 재전송 응답 유실 시 duplicate 가 아닌 applied | `recoverResult`: 보내기 전 done 이 있었고 내용 같음 → `duplicate`(`original:'applied'`) | `P2DE-B1R2-N6-EXACT-DUPLICATE-LOST` |
+| B1R-N7 openLegacyReviews 만 바뀌면 안내 미갱신 | `createEditorSync.onStorageChanged`: draft 의 `openLegacyReviews` 변경 시 `onQueue()` | `P2DE-B1R2-N7-LEGACY-NOTICE-LIVE` |
+| B1R-N8 편집기 missing-conflict 안내 도달 불가 | `editor.resolveCurrent` 안내 삼항식 첫 조건에서 `missing-conflict` 제거(분기 순서만) | `P2DE-B1R2-N8-EDITOR-MISSING-MESSAGE` |
+| B1R-N9 editor-ui 비결정 실패 | 원인: 테스트가 백그라운드 저장 완료를 고정 `sleep(50)` 으로 기다림 — 전체 병렬 실행 부하에서 저장이 50ms 를 넘으면 실패(저장소 지연 60ms 재현에서 실패, 조건 대기로 통과). 수정: 같은 조건(`totalPrice === 3000`)을 `waitFor` 로 대기, 단언·기대값 그대로 | `editor-ui` '미확인 배송비에 금액을 직접 입력하면…' |
+
+- **C4-5 구현 세부(계약 보완):** 내용 동일성을 확인할 수 없을 때(`h` 없음, 또는 이 페이지에서 보내지 않은 requestId) **저장 실패 종결(rejected·invalid·stale·missing-conflict)은 그대로 돌려준다** — 조정자가 같은 requestId 재전송에 돌려줄 결과와 같고 성공으로 오인될 위험이 없기 때문이다. **성공(applied)만** `{status:'error', unverified:true}` 로 보류한다. (B①-R 의 `P2DE-B1R-N2-WATCH-TERMINAL-ONCE` — invalid-payload rejected `h:null` — 유지 근거.)
+- `store.isTerminal` 은 `recoverResult` 로 대체되어 제거했다(호출부 waitApplied·watchApplied·편집기 동기화 모두 recoverResult 사용).
+- 편집기 저장: `send()` 직접 응답과 저장소 변경 통지가 `handleResult` 하나를 쓴다(applied·duplicate → 반영, 실패 종결 → `settleTerminal`, 그 밖 → 대기).
+- **결과(2026-11-18):** 전체 3회 모두 654/548/106, 3b4a2dc(627/521/106) 대비 실패 이름 집합 동일, 신규 27건 통과, editor-ui 실패 재발 없음, 예상 밖 0.
+- **잔여 위험:** expired·unknown type·already-resolved·not-open(상세 있음, 격리) 결과는 여전히 완료 기록을 남기지 않아 응답 유실 시 회수되지 않는다(대기 유지, 성공 표시 없음). 편집기 inflight 가 검증 불가(`error unverified`)로 회수되면 대기 상태로 남는다(같은 requestId 재확인). 실제 MV3 service worker·확장 페이지 동작은 미검증(단위 테스트 하네스 기준).
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
