@@ -1771,6 +1771,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 | D-4 C안 | `store.submit`: 같은 번호 다른 내용 대기 → 덮어쓰지 않고 재시도 가능한 예외(`code:'request-id-busy'`, `retryable:true`, P1 예외 계약 유지 — A안). 같은 내용 대기 → 다시 쓰지 않음(phase1 보존). 쓰기 직후 재읽기 불일치 → `request-overwritten`. 재시도 시 새 requestId 발급(`reissuedFrom`), 편집기 동기화가 진행 중 ID 갱신 |
 | 요청 ID 규칙 | `store.newRequestId`: `crypto.randomUUID()` 만 사용, 없으면 `request-id-unavailable` 오류(저장소 무변경). `Math.random()` 대체 제거. 편집기 동기화는 실패 시 편집을 남기고 저장 실패 표시. `coordinator.requestTime`(옛 ID 해석) 무변경 |
 
+- 승인된 신규 테스트 단언 변경 2건(A안, 9374a70): `P2DE-B1R6-SAME-PAGE-SEQUENTIAL-DIFFERENT-CONTENT`·`P2DE-B1R6-PHASE1-SAME-ID-OTHER-REQUEST-AFTER-PHASE1` — 반환값 오류 단언을 예외 발생·`code`·`retryable` 단언으로 바꾸고 원문 보존·done.x 일관성·미적용 단언을 보강.
 - 기존 테스트 단언 변경: 승인된 3건(`P2DE-B1R5-OCCUPIED-PATCH·IMPORT [foreign-record]` 13개 단언 복원, `P2DE-B1R5-OWN-RETRY 대조` 쓰기 1회 단언 추가)과 승인된 B09 검증 시점 변경뿐. fixture 보강 9곳은 단언·기대·이름 무변경(값은 실제 생성 경로 규칙: 모든 보강 기록은 patch 가 만든 both-modified·deleted-elsewhere 라 `opType:'patch'`, idempotency orphan 은 `requestId:'orphan'`=키 id).
 - **남는 위험:** I13(외부 변경·위조 표지·동시 service worker), D-4 비보장 범위(서로 다른 페이지의 같은 ID 동시 쓰기, 덮인 원문 복구, 닫힌 페이지로의 오류 전달), `request-overwritten` 재발급 기억은 페이지 메모리(다시 열면 사라짐), Chrome·Edge 88~91 에서는 요청 생성 실패(randomUUID 92+), 실제 MV3 런타임 미검증.
 - **결과:** 전체 3회 모두 883/777/106 — B①-R5 기준(795/689/106) 실패 이름 106건과 동일, P1 핵심 91/91, B①-R6 신규·승인 88건 3회 모두 통과, 예상 밖 0. (중간 실측: 반환값 오류로 구현했을 때 P1 resolved-retention:243 이 예외 계약을 요구해 1건 실패 → 사용자 결정 A안으로 예외 계약 유지)
