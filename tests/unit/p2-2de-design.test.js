@@ -4846,11 +4846,16 @@ test('P2DE-B3-RESOLVE-PRESERVES-PROVENANCE (X1): 충돌을 incoming 으로 해�
   assert.equal(itemIn(ctx.storage, id).option, 'SET');
   assert.deepEqual(clone(itemIn(ctx.storage, id).provenance), prov, 'resolve 가 provenance 를 지우거나 바꿈');
 });
-test('P2DE-B3-EDITOR-ADD-NO-PROVENANCE 대조: 편집기 신규 추가 품목은 provenance 가 없다(보낸 사본에 있어도 무시)', async () => {
+// B④(사용자 승인 Q6 2026-11-19): 편집기 추가 품목은 조정자 생성 기록(provenance.creation, E-M)을 갖지만 관측 provenance 는 없다.
+//  전: provenance === undefined. 후: (a) creation 존재(조정자 값) (b) 관측 필드 없음 (c) 보낸 사본의 위조 값 무시.
+test('P2DE-B3-EDITOR-ADD-NO-PROVENANCE 대조: 편집기 신규 추가 품목은 관측 provenance 가 없다(생성 기록만, 보낸 사본의 값은 무시)', async () => {
   const storage = createStorage(seedDraft([]));
   const DS = await storeClient(storage);
-  await patch(DS, storage, { id: 'm', item: plain({ id: 'm', source: '직접 추가', provenance: { requestId: 'forged' } }), baseRev: null });
-  assert.equal(itemIn(storage, 'm')?.provenance, undefined, '편집기 사본의 provenance 를 받아들임');
+  const added = await patch(DS, storage, { id: 'm', item: plain({ id: 'm', source: '직접 추가', provenance: { requestId: 'forged' } }), baseRev: null });
+  const prov = clone(itemIn(storage, 'm')?.provenance);
+  assert.ok(prov?.creation && prov.creation.channel === 'editor-add' && prov.creation.requestId === added.requestId, '(a) 조정자 생성 기록 없음');
+  for (const field of ['requestId', 'appliedSeq', 'extractedAt', 'clock', 'receivedAt', 'oh', 'ohv']) assert.ok(!(field in prov), `(b) 관측 provenance 필드 ${field} 가 있음`);
+  assert.ok(!JSON.stringify(prov).includes('forged'), '(c) 편집기 사본의 provenance 를 받아들임');
 });
 
 // ---- P1 경계·G0 ---------------------------------------------------------------------------------------------------------
@@ -5050,4 +5055,450 @@ test('P2DE-B3R-N1-CONTROL-MIXED-BOTH-NO-TIME (대조 3 보강, 사용자 결정 
   await storage.set({ draft });
   const op = await b3Op(B3_CART_3500(), { requestMs: t + 5000, tag: 'n1legacy2', baseSeq: storage.data.draft.seq, oh: false });
   await n1AssertHeld({ storage, DS }, op, '혼재 + 둘 다 시각 없음');
+});
+
+
+// ======================= B④ 삭제 증거·생성 기록·검증 가능한 복원·provenance 승계 B′ (§14-7-21, Codex B④ 반례 50건·Y1~Y4) =======================
+const B4_OBS_FIELDS = ['requestId', 'appliedSeq', 'extractedAt', 'clock', 'receivedAt', 'oh', 'ohv'];
+const b4Tombs = (storage, id) => clone(storage.data.draft?.metaTombstone?.[id] || []);
+const b4Last = (storage, id) => { const list = b4Tombs(storage, id); return list[list.length - 1]; };
+function b4Snapshot(storage) {
+  const d = clone(storage.data.draft || {});
+  const pick = prefix => Object.fromEntries(Object.keys(storage.data).filter(key => key.startsWith(prefix)).sort().map(key => [key, clone(storage.data[key])]));
+  return { items: d.items, revs: d.revs, born: d.born, seq: d.seq, metaTombstone: d.metaTombstone, openConflicts: d.openConflicts, openIdentityReviews: d.openIdentityReviews, conflicts: pick('draftConflict:'), backups: pick('draftBackup:'), reviews: pick('draftConflictReview:') };
+}
+const withProduct = (product, extra = {}) => withM({ origin: { ...meta(null), product }, ...extra });
+// 삭제 → 낡은 편집 → deleted-elsewhere 충돌 (편집기 삭제 원인)
+async function b4DeletedElsewhere({ seed = withM(), stale = plain({ option: 'SET' }) } = {}) {
+  const storage = createStorage(seedDraft([seed]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: seed.id, item: null, baseRev: 0 });
+  const conflict = await patch(DS, storage, { id: seed.id, item: stale, baseRev: 0 });
+  return { storage, DS, conflict };
+}
+async function b4AssertRefused(storage, DS, conflictId, choices, code, label) {
+  const before = b4Snapshot(storage);
+  const q1 = await listCount(storage);
+  const result = await resolve(DS, storage, conflictId, choices);
+  assert.equal(result.status, 'invalid', `${label}: ${result.status}`);
+  assert.equal(result.code, code, `${label}: 사유 ${result.code}/${result.error}`);
+  const after = b4Snapshot(storage);
+  for (const field of ['items', 'revs', 'born', 'metaTombstone', 'conflicts', 'backups', 'reviews']) assert.deepEqual(after[field], before[field], `${label}: ${field} 가 바뀜`);
+  assert.ok(storage.data.draft.openConflicts?.[conflictId], `${label}: 충돌이 닫힘`);
+  assert.equal(await listCount(storage), q1, `${label}: Q1 이 바뀜`);
+  return result;
+}
+
+// ---- A. 삭제 증거(세 경로·원자성·손상·세대) ------------------------------------------------------------------------
+test('P2DE-B4-TOMBSTONE-PATCH-ATOMIC (B4-01·B4-05·R9-I1): 편집기 삭제·tombstone·완료 기록은 한 draft set — 쓰기 실패 순간 셋 다 없고 재시도 뒤 함께 반영', async () => {
+  const storage = createStorage(seedDraft([withM()]));
+  const DS = await storeClient(storage);
+  const sets = trackSets(storage, value => Boolean(value.draft));
+  let atFailure = null;
+  storage.failWhen = value => { if (!atFailure && value.draft) { atFailure = clone(storage.data.draft); return true; } return false; };
+  const result = await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: null, baseRev: 0 }] }, { timeout: 500 });
+  storage.failWhen = null;
+  await processOnce(storage);
+  assert.ok(atFailure, '전제: draft 쓰기 실패 주입');
+  assert.ok(atFailure.items.some(item => item.id === 'a'), '실패 순간 품목이 이미 삭제됨');
+  assert.equal(atFailure.metaTombstone?.a, undefined, '실패 순간 tombstone 만 남음');
+  const final = sets.find(value => value.draft.done?.[result.requestId]);
+  assert.ok(final, '완료 기록 set 없음');
+  assert.ok(!final.draft.items.some(item => item.id === 'a') && final.draft.metaTombstone?.a?.length === 1, '삭제·tombstone·완료 기록이 한 set 이 아님');
+  const t = b4Last(storage, 'a');
+  assert.deepEqual(clone(t.deletedBy), { requestId: result.requestId, opType: 'patch', cause: 'editor-delete' });
+  assert.equal(t.hadMeta, true);
+  assert.deepEqual(clone(t.origin), meta(null));
+});
+test('P2DE-B4-TOMBSTONE-IMPORT-REMOVE (B4-03·B4-44): 가져오기 교체 제거도 tombstone(cause import-replace, 관측 provenance 포함) — 실제 삭제 판정·S1 은 만들지 않음', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const t = Date.now() - 3 * 3600000;
+  const first = await b3Op(extract(twoProducts([601, 602])), { requestMs: t, extractedMs: t - 500, tag: 'b4imp1' });
+  first.items.forEach(item => { item.id = item.name; });
+  await DS.submit(first);
+  await settle(storage);
+  const gone = clone(itemIn(storage, '[테스트] 상품601'));
+  const second = await b3Op(extract(twoProducts([602])), { requestMs: t + 5000, extractedMs: t + 4500, tag: 'b4imp2', baseSeq: storage.data.draft.seq });
+  second.items.forEach(item => { item.id = item.name; });
+  await DS.submit(second);
+  await settle(storage);
+  assert.equal(itemIn(storage, '[테스트] 상품601'), null, '전제: P1 교체 제거');
+  const tomb = b4Last(storage, '[테스트] 상품601');
+  assert.ok(tomb, '가져오기 교체 제거에 tombstone 없음');
+  assert.equal(tomb.deletedBy.cause, 'import-replace');
+  assert.equal(tomb.deletedBy.opType, 'import');
+  assert.equal(tomb.source, 'G마켓');
+  assert.equal(tomb.provenance?.requestId, gone.provenance.requestId, '관측 provenance 가 보존되지 않음');
+  assert.deepEqual(storage.keys('draftIdentityReview:'), [], 'tombstone 기록이 S1 을 만듦');
+});
+test('P2DE-B4-TOMBSTONE-RESOLVE-DELETE (B4-04): 충돌을 incoming=삭제로 해결하면 tombstone(cause resolve-delete)', async () => {
+  const storage = createStorage(seedDraft([withM()]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'a', item: withM({ option: 'BOX' }), baseRev: 0 });
+  const conflict = await patch(DS, storage, { id: 'a', item: null, baseRev: 0 }); // deleted-here
+  assert.equal((await resolve(DS, storage, conflict.requestId, { a: 'incoming' })).status, 'applied');
+  assert.equal(itemIn(storage), null);
+  assert.equal(b4Last(storage, 'a')?.deletedBy?.cause, 'resolve-delete');
+  assert.equal(b4Last(storage, 'a')?.deletedBy?.opType, 'resolve');
+});
+for (const [label, container] of Object.entries({ ARRAY: [], STRING: 'x', ENTRY_NOT_ARRAY: { a: { itemBorn: 0 } } })) {
+  test(`P2DE-B4-TOMBSTONE-CONTAINER-CORRUPT-MATRIX [${label}] (B4-07·R9-I3): metaTombstone 손상 → 처리 중단(blocked)·원값·대기 요청 보존·Q1 recoveryNeeded`, async () => {
+    const storage = createStorage({ draft: { items: [withM()], updatedAt: 't', seq: 1, revs: { a: 1 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, metaTombstone: container } });
+    const op = { type: 'patch', source: 'editor', requestId: 'r1-b4corrupt-1', createdAt: new Date().toISOString(), changes: [{ id: 'a', item: null, baseRev: 1 }] };
+    await storage.set({ [`draftOp:${op.requestId}`]: op });
+    const before = JSON.stringify(storage.data.draft);
+    await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+    await sleep(150);
+    assert.equal(JSON.stringify(storage.data.draft), before, '손상 컨테이너가 있는데 draft 를 씀');
+    assert.ok(storage.data[`draftOp:${op.requestId}`], '대기 요청이 사라짐');
+    assert.equal((await (await storeClient(storage)).queueStatus()).kind, 'corrupt-container');
+    assert.ok((await (await storeClient(storage)).listConflicts()).some(entry => entry.recoveryNeeded), 'Q1 recoveryNeeded 없음');
+  });
+}
+test('P2DE-B4-TOMBSTONE-REPEAT-GENERATIONS (B4-08·R9-I2·I22): 같은 ID 삭제→재추가 3세대 — 세대별 append, 이전 entry bytes 불변', async () => {
+  const storage = createStorage(seedDraft([withM()]));
+  const DS = await storeClient(storage);
+  const snapshots = [];
+  for (let gen = 0; gen < 3; gen++) {
+    if (gen) await patch(DS, storage, { id: 'a', item: withProduct(`goodscode:g${gen}`), baseRev: null });
+    await patch(DS, storage, { id: 'a', item: null, baseRev: storage.data.draft.revs.a ?? 0 });
+    snapshots.push(JSON.stringify(b4Tombs(storage, 'a')));
+  }
+  const list = b4Tombs(storage, 'a');
+  assert.equal(list.length, 3, `세대 수 ${list.length}`);
+  assert.equal(JSON.stringify(list.slice(0, 1)), JSON.stringify(JSON.parse(snapshots[0])), '1세대 entry 가 바뀜');
+  assert.equal(JSON.stringify(list.slice(0, 2)), JSON.stringify(JSON.parse(snapshots[1])), '2세대 entry 가 바뀜');
+  assert.ok(list[1].itemBorn > list[0].deletedSeq - 1 && list[2].itemBorn >= list[1].deletedSeq, '세대 범위가 겹침');
+});
+test('P2DE-B4-UPGRADE-BORN-ZERO (B4-09): born 없는 업그레이드 전 품목의 삭제 기록은 itemBorn 0·metaSchema 1(조정자 기록)로 남는다', async () => {
+  const storage = createStorage(seedDraft([withM()]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'a', item: null, baseRev: 0 });
+  const t = b4Last(storage, 'a');
+  assert.equal(t?.itemBorn, 0);
+  assert.equal(t?.metaSchema, 1);
+  assert.ok(Number.isInteger(t?.deletedSeq) && t.deletedSeq > 0);
+});
+test('P2DE-B4-QUOTA-FAIL-CLOSED (B4-10·R9-I21): tombstone 포함 draft 쓰기가 계속 QUOTA 면 삭제·tombstone·완료 기록 모두 없음, 요청 대기·blocked', async () => {
+  const storage = createStorage(seedDraft([withM()]));
+  const DS = await storeClient(storage);
+  storage.failWhen = value => Boolean(value.draft);
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: null, baseRev: 0 }] }, { timeout: 300 });
+  assert.ok(await waitFor(async () => (await DS.queueStatus()).state === 'blocked', 15000));
+  assert.ok(itemIn(storage), '품목이 삭제됨');
+  assert.equal(storage.data.draft.metaTombstone, undefined, 'tombstone 만 기록됨');
+  assert.equal(storage.keys('draftOp:').length, 1);
+  storage.failWhen = null;
+});
+test('P2DE-B4-NO-EVICTION-SIZE-METRICS (B4-06·B4-47·Q7 측정): 305개 삭제 + 같은 ID 3세대 — 자동 정리 0, 건수·bytes 기록', async () => {
+  const items = Array.from({ length: 305 }, (_, i) => withProduct(`goodscode:${i}`, { id: `m${i}` }));
+  const storage = createStorage(seedDraft(items));
+  const DS = await storeClient(storage);
+  await DS.submit({ type: 'patch', source: 'editor', changes: items.map(item => ({ id: item.id, item: null, baseRev: 0 })) });
+  await settle(storage);
+  const tombs = storage.data.draft.metaTombstone || {};
+  const entries = Object.values(tombs).reduce((sum, list) => sum + list.length, 0);
+  const bytes = JSON.stringify(tombs).length;
+  const draftBytes = JSON.stringify(storage.data.draft).length;
+  console.log(`[B4-METRICS] tombstone itemIds=${Object.keys(tombs).length} entries=${entries} bytes=${bytes} draftBytes=${draftBytes} ratio=${(bytes / draftBytes).toFixed(3)} perEntry=${Math.round(bytes / Math.max(entries, 1))}`);
+  assert.equal(entries, 305, '자동 정리 또는 누락');
+  assert.ok(bytes > 0);
+});
+test('P2DE-B4-PRIVACY-SCHEMA (B4-46·Q7): tombstone entry 는 계약 whitelist 필드만 — 사용자 입력·url·품목 전체 없음', async () => {
+  const storage = createStorage(seedDraft([withM({ name: '비공개 메모 품명', url: 'https://item.example/secret' })]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'a', item: null, baseRev: 0 });
+  const t = b4Last(storage, 'a');
+  assert.deepEqual(Object.keys(t).sort(), ['creation', 'deletedBy', 'deletedSeq', 'extracted', 'group', 'hadMeta', 'itemBorn', 'metaSchema', 'origin', 'provenance', 'source'].sort());
+  const text = JSON.stringify(t);
+  assert.ok(!text.includes('https://item.example/secret') && !text.includes('"option"') && !text.includes('"totalPrice":1000,"source"'), 'url·사용자 필드가 tombstone 에 들어감');
+});
+
+// ---- B. 복원 사전 검증 -------------------------------------------------------------------------------------------
+test('P2DE-B4-CONFLICT-RECORD-EVIDENCE (B4-20): deleted-elsewhere 충돌 항목에 조정자가 요청 baseRev(정수)를 기록', async () => {
+  const { storage } = await b4DeletedElsewhere();
+  const [record] = storage.keys('draftConflict:').map(key => storage.data[key]);
+  assert.equal(record.items[0].kind, 'deleted-elsewhere');
+  assert.equal(record.items[0].baseRev, 0, 'baseRev 기록 없음');
+});
+test('P2DE-B4-IDENTITY-MISMATCH-PRODUCT (B4-17·B4-35·Codex probe): 상품 A 를 지운 뒤 같은 ID 에 상품 B 를 담은 낡은 수정 → meta-conflict 전체 거부, provenance·메타 복사 없음', async () => {
+  const { storage, DS, conflict } = await b4DeletedElsewhere({ seed: withProduct('goodscode:A'), stale: withProduct('goodscode:B', { option: 'SET' }) });
+  await b4AssertRefused(storage, DS, conflict.requestId, { a: 'incoming' }, 'meta-conflict', '상품 A/B');
+  assert.equal(itemIn(storage), null);
+});
+for (const [label, mutate] of [
+  ['SELLER', item => { item.origin.seller = 'attr:data-seller=OTHER'; }],
+  ['LINE', item => { item.origin.line = 'basket:999'; item.origin.lineEvidence = 'basket_sequence'; }],
+  ['EXTRACTED', item => { item.extracted = { ...item.extracted, name: '다른 관측 품명' }; }],
+  ['SOURCE', item => { item.source = '11번가'; }]
+]) {
+  test(`P2DE-B4-IDENTITY-MISMATCH-MATRIX [${label}] (B4-19·B4-41): 식별 메타·source 한 축이라도 tombstone 과 다르면 meta-conflict 전체 거부`, async () => {
+    const stale = withM({ option: 'SET' });
+    mutate(stale);
+    const { storage, DS, conflict } = await b4DeletedElsewhere({ stale });
+    await b4AssertRefused(storage, DS, conflict.requestId, { a: 'incoming' }, 'meta-conflict', label);
+  });
+}
+test('P2DE-B4-IDENTITY-MISMATCH-MATRIX [GROUP] (B4-24): 배송 행의 shipping.group 이 tombstone 과 다르면 meta-conflict', async () => {
+  const group = { v: 1, mall: 'G마켓', seller: 'attr:data-seller=A', sellerEvidence: 'attr', members: ['goodscode:1|-|-'], memberEvidence: 'seller-row' };
+  const ship = g => ({ id: 's', name: '배송비', option: '', quantity: 1, totalPrice: 3000, source: 'G마켓', url: '', shipping: { status: 'paid', sellerKey: 'k', evidence: 'e', group: g } });
+  const { storage, DS, conflict } = await b4DeletedElsewhere({ seed: ship(group), stale: ship({ ...group, sellerEvidence: 'none', seller: null }) });
+  await b4AssertRefused(storage, DS, conflict.requestId, { s: 'incoming' }, 'meta-conflict', 'group');
+});
+test('P2DE-B4-INCOMING-META-CONFLICT (B4-18): 원래 무메타(hadMeta false) 품목의 복원 incoming 에 식별 메타가 있으면 meta-conflict', async () => {
+  const { storage, DS, conflict } = await b4DeletedElsewhere({ seed: plain(), stale: withM({ option: 'SET' }) });
+  await b4AssertRefused(storage, DS, conflict.requestId, { a: 'incoming' }, 'meta-conflict', '무메타 원본 + 메타 incoming');
+});
+test('P2DE-B4-INCOMING-META-ABSENT-CONTROL (B4-40·R9-I15): 무메타 incoming + 세대 일치 tombstone → 메타는 tombstone, 사용자 필드는 incoming', async () => {
+  const { storage, DS, conflict } = await b4DeletedElsewhere({ stale: plain({ option: 'SET', name: '사용자 품명', quantity: 3, totalPrice: 9000 }) });
+  assert.equal((await resolve(DS, storage, conflict.requestId, { a: 'incoming' })).status, 'applied');
+  const item = itemIn(storage);
+  assert.deepEqual([item.name, item.option, item.quantity, item.totalPrice], ['사용자 품명', 'SET', 3, 9000]);
+  assert.deepEqual(item.origin, meta(null));
+  assert.deepEqual(item.extracted, EXT);
+});
+test('P2DE-B4-TOMBSTONE-ENTRY-STRICT (B4-22): 필수 필드가 빠진 tombstone entry 는 무메타 증거가 아니다(restore-base-missing, 기본값 보충 없음)', async () => {
+  const record = { v: 2, id: 'CX', createdAt: '2026-11-19T00:00:00.000Z', source: 'editor', requestId: 'CX', opType: 'patch', items: [{ itemId: 'a', kind: 'deleted-elsewhere', incoming: plain({ option: 'SET' }), current: null, currentRev: null, baseRev: 0 }] };
+  const storage = createStorage({ draft: { items: [], updatedAt: 't', seq: 5, revs: {}, born: {}, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: { CX: { t: 1 } }, metaTombstone: { a: [{ itemBorn: 0, deletedSeq: 2, hadMeta: false, source: 'G마켓' }] } }, 'draftConflict:CX': record });
+  const DS = await storeClient(storage);
+  await b4AssertRefused(storage, DS, 'CX', { a: 'incoming' }, 'restore-base-missing', '손상 entry');
+});
+test('P2DE-B4-LATEST-GENERATION-NO-INHERIT (B4-21·B4-39): 최신 세대가 아닌 tombstone 은 쓰지 않는다 — 메타 incoming 은 L2 로 복원되더라도 provenance·creation 승계 없음', async () => {
+  const storage = createStorage(seedDraft([withM()]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'a', item: null, baseRev: 0 });
+  await patch(DS, storage, { id: 'a', item: withM(), baseRev: null });
+  await patch(DS, storage, { id: 'a', item: null, baseRev: storage.data.draft.revs.a });
+  const conflict = await patch(DS, storage, { id: 'a', item: withM({ option: 'SET' }), baseRev: 0 });
+  assert.equal((await resolve(DS, storage, conflict.requestId, { a: 'incoming' })).status, 'applied');
+  assert.equal(itemIn(storage)?.provenance, undefined, '세대가 다른 tombstone 의 creation/provenance 를 승계');
+});
+test('P2DE-B4-MULTI-RESOLVE-ALL-OR-NOTHING (B4-23·B4-50·R9-I14): 두 품목 중 하나라도 검증 실패면 아무것도 복원하지 않는다', async () => {
+  const storage = createStorage(seedDraft([withProduct('goodscode:1'), withProduct('goodscode:2', { id: 'b' })]));
+  const DS = await storeClient(storage);
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: null, baseRev: 0 }, { id: 'b', item: null, baseRev: 0 }] });
+  await settle(storage);
+  const conflict = await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: plain({ option: 'SET' }), baseRev: 0 }, { id: 'b', item: withProduct('goodscode:OTHER', { id: 'b' }), baseRev: 0 }] });
+  await settle(storage);
+  await b4AssertRefused(storage, DS, conflict.requestId, { a: 'incoming', b: 'incoming' }, 'meta-conflict', '두 품목');
+  assert.equal(itemIn(storage, 'a'), null, '유효한 품목만 부분 복원됨');
+});
+test('P2DE-B4-Q1-INVALID-RETRY (B4-48·B4-49·R9-I16): 복원 거부 응답 유실 뒤 같은 requestId 재전송은 같은 invalid, 충돌·Q1 유지', async () => {
+  const { storage, conflict } = await b4DeletedElsewhere({ seed: withProduct('goodscode:A'), stale: withProduct('goodscode:B') });
+  const { DS } = await popupWithLostResponse(storage);
+  const requestId = DS.newRequestId();
+  const op = { type: 'resolve', source: 'editor', conflictId: conflict.requestId, choices: { a: 'incoming' }, requestId };
+  const first = await DS.submit(clone(op));
+  await settle(storage);
+  const again = await DS.submit(clone(op));
+  assert.equal(first.status, 'invalid');
+  assert.equal(again.status, 'invalid');
+  assert.equal(storage.data.draft.done[requestId].e, 'meta-conflict');
+  assert.ok(storage.data.draft.openConflicts?.[conflict.requestId]);
+});
+test('P2DE-B4-STALE-PRIORITY-CONTROL 대조 (B4-25): 충돌 뒤 같은 ID 가 다시 생기면 기존 stale 우선순위 그대로', async () => {
+  const { storage, DS, conflict } = await b4DeletedElsewhere();
+  await patch(DS, storage, { id: 'a', item: withM({ option: 'NEW' }), baseRev: null });
+  assert.equal((await resolve(DS, storage, conflict.requestId, { a: 'incoming' })).status, 'stale');
+  assert.equal(itemIn(storage).option, 'NEW');
+});
+test('P2DE-B4-OTHER-MALL-ISOLATION (B4-41): 복원·거부가 다른 쇼핑몰 품목·provenance·rev 를 바꾸지 않는다', async () => {
+  const other = plain({ id: 'e1', source: '11번가', provenance: { requestId: 'r1-x-e', appliedSeq: 1, extractedAt: null, clock: 'unknown', receivedAt: 't', oh: null, ohv: null } });
+  const storage = createStorage(seedDraft([withProduct('goodscode:A'), other]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'a', item: null, baseRev: 0 });
+  const conflict = await patch(DS, storage, { id: 'a', item: withProduct('goodscode:B'), baseRev: 0 });
+  await resolve(DS, storage, conflict.requestId, { a: 'incoming' });
+  assert.deepEqual(clone(itemIn(storage, 'e1')), clone(other));
+  assert.equal(storage.data.draft.revs.e1 ?? 0, 0);
+});
+
+// ---- C. 생성 기록·provenance 승계(B′)·Y1 ---------------------------------------------------------------------------
+async function b4Imported(codes = [701]) {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const t = Date.now() - 3 * 3600000;
+  const op = await b3Op(extract(twoProducts(codes)), { requestMs: t, extractedMs: t - 500, tag: 'b4src' });
+  op.items.forEach(item => { item.id = item.name; });
+  await DS.submit(op);
+  await settle(storage);
+  return { storage, DS, t };
+}
+const b4StaleCopy = async (item, change) => (await b2Utils()).normalizeItem({ ...clone(item), ...change });
+for (const cause of ['EDITOR-DELETE', 'RESOLVE-DELETE']) {
+  test(`P2DE-B4-PATH2-PROVENANCE-TRANSFER [${cause}] (B4-34·B′): 사용자 동작으로 지워진 관측 품목을 되살리면 검증 뒤 원래 관측 provenance 를 그대로 승계 — 다음 가져오기가 혼재 보류되지 않음`, async () => {
+    const { storage, DS, t } = await b4Imported();
+    const id = '[테스트] 상품701';
+    const original = clone(itemIn(storage, id));
+    const baseRev = storage.data.draft.revs[id];
+    if (cause === 'EDITOR-DELETE') await patch(DS, storage, { id, item: null, baseRev });
+    else {
+      await patch(DS, storage, { id, item: await b4StaleCopy(original, { option: 'BOX' }), baseRev });
+      const del = await patch(DS, storage, { id, item: null, baseRev }); // deleted-here
+      assert.equal((await resolve(DS, storage, del.requestId, { [id]: 'incoming' })).status, 'applied');
+    }
+    assert.equal(b4Last(storage, id)?.deletedBy?.cause, cause === 'EDITOR-DELETE' ? 'editor-delete' : 'resolve-delete');
+    const conflict = await patch(DS, storage, { id, item: await b4StaleCopy(original, { option: 'SET' }), baseRev });
+    assert.equal((await resolve(DS, storage, conflict.requestId, { [id]: 'incoming' })).status, 'applied');
+    const restored = clone(itemIn(storage, id));
+    assert.equal(restored.option, 'SET');
+    for (const field of B4_OBS_FIELDS) assert.deepEqual(restored.provenance?.[field], original.provenance[field], `관측 provenance.${field} 가 승계되지 않음`);
+    const next = await b3Op(extract(twoProducts([701])), { requestMs: t + 9000, extractedMs: t + 8500, tag: 'b4next', baseSeq: storage.data.draft.seq });
+    next.items.forEach(item => { item.id = item.name; });
+    await DS.submit(next);
+    await settle(storage);
+    assert.notEqual(storage.data.draft.opResults[next.requestId]?.observation, 'out-of-order', '승계했는데 다음 가져오기가 혼재 보류');
+  });
+}
+test('P2DE-B4-PATH2-IMPORT-CAUSE-NO-TRANSFER (Y1·B′ 필수): 가져오기 교체로 지워진 품목을 되살리면 관측 provenance 를 승계하지 않는다 — 다음 가져오기가 되살린 품목(사용자 입력)을 S1 없이 다시 지우지 않음', async () => {
+  const { storage, DS, t } = await b4Imported([601, 602]);
+  const id = '[테스트] 상품601';
+  const original = clone(itemIn(storage, id));
+  const baseRev = storage.data.draft.revs[id];
+  const second = await b3Op(extract(twoProducts([602])), { requestMs: t + 5000, extractedMs: t + 4500, tag: 'b4y1a', baseSeq: storage.data.draft.seq });
+  second.items.forEach(item => { item.id = item.name; });
+  await DS.submit(second);
+  await settle(storage);
+  assert.equal(b4Last(storage, id)?.deletedBy?.cause, 'import-replace', '전제: 가져오기 교체 삭제 기록');
+  const conflict = await patch(DS, storage, { id, item: await b4StaleCopy(original, { option: '사용자 규격', quantity: 7 }), baseRev });
+  assert.equal((await resolve(DS, storage, conflict.requestId, { [id]: 'incoming' })).status, 'applied');
+  const restored = clone(itemIn(storage, id));
+  assert.equal(restored?.option, '사용자 규격');
+  assert.ok(!B4_OBS_FIELDS.some(field => restored.provenance && field in restored.provenance), '가져오기 교체 원인인데 관측 provenance 를 승계(Y1)');
+  const third = await b3Op(extract(twoProducts([602])), { requestMs: t + 9000, extractedMs: t + 8500, tag: 'b4y1b', baseSeq: storage.data.draft.seq });
+  third.items.forEach(item => { item.id = item.name; });
+  await DS.submit(third);
+  await settle(storage);
+  const kept = itemIn(storage, id);
+  assert.ok(kept, '되살린 품목이 다음 가져오기에서 S1 없이 다시 삭제됨(Y1 사용자 데이터 손실)');
+  assert.equal(kept.option, '사용자 규격');
+  assert.equal(kept.quantity, 7);
+  assert.equal(storage.data.draft.opResults[third.requestId]?.observation, 'out-of-order', '혼재 보류가 아님');
+});
+test('P2DE-B4-CREATION-RECORDS (B4-16·B4-38·R9-I7): 편집기 추가(editor-add)·가져오기 추가(popup-import) 품목에 조정자 생성 기록 — 품목과 같은 draft set', async () => {
+  const storage = createStorage(seedDraft([]));
+  const DS = await storeClient(storage);
+  const sets = trackSets(storage, value => Boolean(value.draft));
+  const added = await patch(DS, storage, { id: 'm', item: plain({ id: 'm', source: '직접 추가' }), baseRev: null });
+  const creation = clone(itemIn(storage, 'm').provenance?.creation);
+  assert.deepEqual(creation, { requestId: added.requestId, opType: 'patch', channel: 'editor-add', createdSeq: storage.data.draft.seq, metaSchema: 1 });
+  assert.ok(sets.some(value => value.draft.items.some(item => item.id === 'm' && item.provenance?.creation) && value.draft.done?.[added.requestId]), '생성 기록과 품목·완료 기록이 같은 set 이 아님');
+  const t = Date.now() - 3 * 3600000;
+  const op = await b3Op(B3_CART_3000(), { requestMs: t, extractedMs: t - 500, tag: 'b4cr' });
+  await DS.submit(op);
+  await settle(storage);
+  const imported = b3Products(storage)[0];
+  assert.equal(imported.provenance?.creation?.channel, 'popup-import');
+  assert.equal(imported.provenance?.creation?.requestId, op.requestId);
+});
+test('P2DE-B4-FORGED-CREATION-IGNORED (B4-27): 요청자가 보낸 provenance.creation 은 무시하고 조정자 값만 기록', async () => {
+  const storage = createStorage(seedDraft([]));
+  const DS = await storeClient(storage);
+  const added = await patch(DS, storage, { id: 'm', item: plain({ id: 'm', provenance: { creation: { requestId: 'forged', opType: 'patch', channel: 'editor-add', createdSeq: 1, metaSchema: 1 }, requestId: 'forged-obs' } }), baseRev: null });
+  const prov = clone(itemIn(storage, 'm').provenance);
+  assert.equal(prov.creation.requestId, added.requestId);
+  assert.ok(!('requestId' in prov), '위조 관측 필드가 남음');
+});
+test('P2DE-B4-CREATION-AFTER-DONE-PRUNE (B4-26): 생성 요청 완료 기록이 정리돼도 세대 일치 tombstone 의 creation 이 권위 증거 — 복원 허용', async () => {
+  const storage = createStorage(seedDraft([]));
+  const DS = await storeClient(storage);
+  const added = await patch(DS, storage, { id: 'm', item: plain({ id: 'm', source: '직접 추가' }), baseRev: null });
+  const draft = clone(storage.data.draft);
+  delete draft.done[added.requestId];
+  await storage.set({ draft });
+  const rev = storage.data.draft.revs.m;
+  await patch(DS, storage, { id: 'm', item: null, baseRev: rev });
+  const conflict = await patch(DS, storage, { id: 'm', item: plain({ id: 'm', source: '직접 추가', option: 'SET' }), baseRev: rev });
+  assert.equal((await resolve(DS, storage, conflict.requestId, { m: 'incoming' })).status, 'applied');
+  assert.equal(itemIn(storage, 'm')?.provenance?.creation?.requestId, added.requestId, 'creation 이 승계되지 않음');
+});
+test('P2DE-B4-CREATION-ONLY-NOT-OBSERVATION (B4-36·R9-I10·Q5): 생성 기록만 있는 같은 쇼핑몰 행은 관측 출처 행이 아니다 — 혼재로 판정되어 보류', async () => {
+  const { storage, DS, t } = await b4Imported();
+  await patch(DS, storage, { id: 'manual', item: plain({ id: 'manual', name: '쇼핑몰 출처로 저장된 직접 행', source: 'G마켓' }), baseRev: null });
+  assert.ok(itemIn(storage, 'manual')?.provenance?.creation, '전제: 생성 기록');
+  const next = await b3Op(extract(twoProducts([701])), { requestMs: t + 9000, extractedMs: t + 8500, tag: 'b4cronly', baseSeq: storage.data.draft.seq });
+  next.items.forEach(item => { item.id = item.name; });
+  await DS.submit(next);
+  await settle(storage);
+  assert.equal(storage.data.draft.opResults[next.requestId]?.observation, 'out-of-order', 'creation-only 행을 관측 행으로 셈(혼재 아님으로 판정)');
+  assert.ok(itemIn(storage, 'manual'), '생성 기록만 있는 행이 삭제됨');
+});
+test('P2DE-B4-UNCHANGED-PRESERVES-CREATION (B4-37·R9-I11·Q5): B③ unchanged 로 관측 provenance 가 전진해도 생성 기록은 그대로', async () => {
+  const { storage, DS, t } = await b4Imported();
+  const id = '[테스트] 상품701';
+  const creation = clone(itemIn(storage, id).provenance.creation);
+  const same = await b3Op(extract(twoProducts([701])), { requestMs: t + 9000, extractedMs: t + 8500, tag: 'b4same', baseSeq: storage.data.draft.seq });
+  same.items.forEach(item => { item.id = item.name; });
+  await DS.submit(same);
+  await settle(storage);
+  assert.equal(storage.data.draft.opResults[same.requestId]?.unchanged, true, '전제: unchanged');
+  assert.equal(itemIn(storage, id).provenance.requestId, same.requestId, '전제: 관측 전진');
+  assert.deepEqual(clone(itemIn(storage, id).provenance.creation), creation, 'unchanged 전진이 생성 기록을 지움');
+});
+test('P2DE-B4-MANIFEST-VERSION-NOT-PROOF 대조 (B4-28): 조정자는 manifest version 을 증거로 읽지 않는다', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'shared', 'coordinator.js'), 'utf8');
+  assert.ok(!/manifest|getManifest/.test(source));
+});
+
+// ---- REBASE·hash·phase1·백업 ---------------------------------------------------------------------------------------
+test('P2DE-B4-BASEITEM-PRODUCER (B4-29·Q3): 편집기 동기화 요청이 기준 원문(baseItem)을 싣는다', async () => {
+  const storage = createStorage(seedDraft([withM()]));
+  const editor = await openEditor(storage);
+  const input = editor.row(0).querySelector('[data-field="option"]');
+  editor.type(input, 'BOX');
+  editor.commit(input);
+  assert.ok(await waitFor(() => opsWritten(storage).some(op => op.type === 'patch'), 3000), '전제: 편집 저장 요청');
+  const op = opsWritten(storage).find(item => item.type === 'patch');
+  assert.deepEqual(clone(op.changes[0].baseItem), clone(withM()), 'baseItem 이 기준 원문이 아님');
+  editor.close();
+});
+test('P2DE-B4-REBASE-UNVERIFIED-BASEITEM (Q3): baseItem 이 현재와 사용자 필드·상품이 다르면 rebase 하지 않고 기존 충돌 규칙', async () => {
+  for (const [label, remote, baseItem] of [
+    ['USER-FIELD', withM({ option: 'REMOTE' }), withM()],
+    ['PRODUCT', withProduct('goodscode:Z'), withProduct('goodscode:Y')]
+  ]) {
+    const storage = createStorage(seedDraft([withM()]));
+    const DS = await storeClient(storage);
+    await patch(DS, storage, { id: 'a', item: remote, baseRev: 0 });
+    await patch(DS, storage, { id: 'a', item: withM({ option: 'BOX' }), baseRev: 0, baseItem });
+    assert.equal(storage.keys('draftConflict:').length, 1, `${label}: 검증되지 않은 baseItem 으로 rebase`);
+  }
+});
+test('P2DE-B4-BASEITEM-LEGACY-HASH (B4-30·hv:2): baseItem 없는 기존 patch 의 hv:2 고정값 불변, 같은 requestId 에 baseItem 만 다른 요청은 rejected', async () => {
+  const U = await b2Utils();
+  const legacy = { type: 'patch', source: 'editor', requestId: 'r1-x-2', baseSeq: 3, changes: [{ id: 'a', item: { id: 'a', name: '풀', option: 'SET', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }, baseRev: 3 }] };
+  assert.equal(U.canonDigestSync('op:v1', U.opContent(legacy)), 's256:MC6IXhBWg6fKQeH7YYzn3k8fvot7VAPFoUYy5fVLK9I');
+  const storage = createStorage(seedDraft([withM()]));
+  const DS = await storeClient(storage);
+  const requestId = DS.newRequestId();
+  const op = { type: 'patch', source: 'editor', requestId, changes: [{ id: 'a', item: withM({ option: 'BOX' }), baseRev: 0, baseItem: withM() }] };
+  assert.equal((await DS.submit(clone(op))).status, 'applied');
+  assert.equal((await DS.submit(clone(op))).status, 'duplicate');
+  assert.equal((await DS.submit({ ...clone(op), changes: [{ ...op.changes[0], baseItem: withM({ name: '다른 기준' }) }] })).status, 'rejected');
+});
+test('P2DE-B4-PHASE1-RECORD-DETERMINISTIC (B4-32): baseRev 가 든 새 충돌 기록은 phase1 뒤 중단·재처리에도 같은 bytes(재기록 0)', async () => {
+  const storage = createStorage(seedDraft([withM()]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'a', item: null, baseRev: 0 });
+  const writes = [];
+  const realSet = storage.set.bind(storage);
+  storage.set = value => { for (const key of Object.keys(value)) if (key.startsWith('draftConflict:')) writes.push(JSON.stringify(value[key])); return realSet(value); };
+  let killed = false;
+  storage.afterSet = value => { if (!killed && Object.keys(value).some(key => key.startsWith('draftConflict:'))) { killed = true; storage.worker.kill(); } };
+  await DS.submit({ type: 'patch', source: 'editor', changes: [{ id: 'a', item: plain({ option: 'SET' }), baseRev: 0 }] }, { timeout: 500 });
+  storage.afterSet = null;
+  await processOnce(storage);
+  assert.ok(killed);
+  assert.equal(writes.length, 1, `충돌 기록 쓰기 ${writes.length}회`);
+  assert.equal(storage.keys('draftConflict:').length, 1);
+});
+test('P2DE-B4-BACKUP-COMPAT (B4-33·R9-I18): 복원 해결 백업은 결정적 키·충돌 기록 원문, restore-backup 은 tombstone 을 소비·변경하지 않는다', async () => {
+  const { storage, DS, conflict } = await b4DeletedElsewhere();
+  const tombBefore = JSON.stringify(storage.data.draft.metaTombstone);
+  const result = await resolve(DS, storage, conflict.requestId, { a: 'incoming' });
+  const key = `draftBackup:${conflict.requestId}:${result.requestId}`;
+  assert.ok(storage.data[key], '결정적 백업 키 없음');
+  assert.equal(storage.data[key].conflict.items[0].baseRev, 0);
+  assert.equal(JSON.stringify(storage.data.draft.metaTombstone), tombBefore, '복원이 tombstone 을 바꿈');
 });
