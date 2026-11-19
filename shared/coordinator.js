@@ -156,6 +156,9 @@
     } else {
       if (!generationOk) return { code: tomb && Number.isInteger(baseRev) ? 'tombstone-generation-mismatch' : 'restore-base-missing' };
       if (incoming.source !== tomb.source) return { code: 'meta-conflict' };
+      // B④-R(B4-N1): 삭제 기록에 배송 그룹이 있는데 incoming 에 배송 객체가 없거나 평범한 객체가 아니면 group 을 둘 곳이 없다 —
+      //  배송 객체를 만들거나 기본값을 채우지 않고 복원 요청 전체를 거부(restore-base-missing)
+      if (tomb.group && !U().isPlainObject(incoming.shipping)) return { code: 'restore-base-missing' };
       if (tomb.hadMeta) {
         if (tomb.origin) incoming.origin = clone(tomb.origin);
         if (tomb.extracted) incoming.extracted = clone(tomb.extracted);

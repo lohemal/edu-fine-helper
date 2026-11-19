@@ -540,8 +540,10 @@
   const isObservationProvenance = p => isPlainObject(p) && typeof p.requestId === 'string' && Boolean(p.requestId) && Number.isInteger(p.appliedSeq)
     && ['trusted', 'untrusted', 'unknown'].includes(p.clock) && typeof p.receivedAt === 'string';
   const observationOf = p => Object.fromEntries(OBSERVATION_FIELDS.filter(field => p[field] !== undefined).map(field => [field, p[field]]));
+  // B④-R(B4-N2): 생성 기록은 계약의 (요청 종류, 생성 경로) 쌍만 — patch/editor-add, import/popup-import
+  const CREATION_PAIRS = { patch: 'editor-add', import: 'popup-import' };
   const isCreationRecord = c => isPlainObject(c) && typeof c.requestId === 'string' && Boolean(c.requestId) && typeof c.opType === 'string'
-    && typeof c.channel === 'string' && Number.isInteger(c.createdSeq) && c.metaSchema === 1;
+    && typeof c.channel === 'string' && CREATION_PAIRS[c.opType] === c.channel && Number.isInteger(c.createdSeq) && c.metaSchema === 1;
   const TOMBSTONE_CAUSES = { 'editor-delete': 'patch', 'import-replace': 'import', 'resolve-delete': 'resolve' };
   const nullOrObject = value => value === null || isPlainObject(value);
   function isTombstoneEntry(t) {
@@ -552,6 +554,9 @@
     if (!nullOrObject(t.origin) || !nullOrObject(t.extracted) || !nullOrObject(t.group)) return false;
     if (t.creation !== null && !isCreationRecord(t.creation)) return false;
     if (t.provenance !== null && !isObservationProvenance(t.provenance)) return false;
+    // B④-R(B4-N2): 필드 간 의미 일관성 — hadMeta 와 실제 식별 메타 존재 일치, 세대 순서(생성 < 삭제). 모순이면 entry 전체 불신(보정 없음).
+    if (t.hadMeta !== (t.origin !== null || t.extracted !== null || t.group !== null)) return false;
+    if (t.itemBorn >= t.deletedSeq) return false;
     return true;
   }
   // metaTombstone 컨테이너 손상(D-2): 평범한 객체가 아니거나 값 중 배열이 아닌 것이 있음. 없음(undefined·null)은 손상 아님.
