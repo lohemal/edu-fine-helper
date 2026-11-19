@@ -5162,7 +5162,7 @@ test('P2DE-B4-TOMBSTONE-REPEAT-GENERATIONS (B4-08·R9-I2·I22): 같은 ID 삭제
   const snapshots = [];
   for (let gen = 0; gen < 3; gen++) {
     if (gen) await patch(DS, storage, { id: 'a', item: withProduct(`goodscode:g${gen}`), baseRev: null });
-    await patch(DS, storage, { id: 'a', item: null, baseRev: storage.data.draft.revs.a ?? 0 });
+    await patch(DS, storage, { id: 'a', item: null, baseRev: storage.data.draft.revs?.a ?? 0 });
     snapshots.push(JSON.stringify(b4Tombs(storage, 'a')));
   }
   const list = b4Tombs(storage, 'a');
@@ -5259,7 +5259,7 @@ test('P2DE-B4-INCOMING-META-ABSENT-CONTROL (B4-40·R9-I15): 무메타 incoming +
   assert.deepEqual(item.extracted, EXT);
 });
 test('P2DE-B4-TOMBSTONE-ENTRY-STRICT (B4-22): 필수 필드가 빠진 tombstone entry 는 무메타 증거가 아니다(restore-base-missing, 기본값 보충 없음)', async () => {
-  const record = { v: 2, id: 'CX', createdAt: '2026-11-19T00:00:00.000Z', source: 'editor', requestId: 'CX', opType: 'patch', items: [{ itemId: 'a', kind: 'deleted-elsewhere', incoming: plain({ option: 'SET' }), current: null, currentRev: null, baseRev: 0 }] };
+  const record = { v: 2, id: 'CX', createdAt: '2026-11-19T00:00:00.000Z', source: 'editor', requestId: 'CX', opType: 'patch', gen: 'g1', gen0: 'g1', items: [{ itemId: 'a', kind: 'deleted-elsewhere', incoming: plain({ option: 'SET' }), current: null, currentRev: null, baseRev: 0 }] };
   const storage = createStorage({ draft: { items: [], updatedAt: 't', seq: 5, revs: {}, born: {}, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: { CX: { t: 1 } }, metaTombstone: { a: [{ itemBorn: 0, deletedSeq: 2, hadMeta: false, source: 'G마켓' }] } }, 'draftConflict:CX': record });
   const DS = await storeClient(storage);
   await b4AssertRefused(storage, DS, 'CX', { a: 'incoming' }, 'restore-base-missing', '손상 entry');
@@ -5388,7 +5388,9 @@ test('P2DE-B4-CREATION-RECORDS (B4-16·B4-38·R9-I7): 편집기 추가(editor-ad
   const op = await b3Op(B3_CART_3000(), { requestMs: t, extractedMs: t - 500, tag: 'b4cr' });
   await DS.submit(op);
   await settle(storage);
-  const imported = b3Products(storage)[0];
+  const importedList = b3Products(storage).filter(item => item.source === 'G마켓'); // 편집기 추가 품목(직접 추가)과 구분
+  assert.equal(importedList.length, 1, `가져오기 생성 품목이 정확히 하나가 아님: ${importedList.length}`);
+  const imported = importedList[0];
   assert.equal(imported.provenance?.creation?.channel, 'popup-import');
   assert.equal(imported.provenance?.creation?.requestId, op.requestId);
 });
