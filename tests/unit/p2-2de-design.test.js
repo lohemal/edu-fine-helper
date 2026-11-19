@@ -982,7 +982,7 @@ test('P2DE-N3-OH-ORDER-INSENSITIVE: 행 순서·unread 순서만 다른 같은 �
   const second = withUnread(base, ['사유 나', '사유 가']);
   second.items = [...second.items].reverse();
   const op = await reuseCase(first, second);
-  assert.deepEqual(op.items.map(item => item.name), first.items.filter(item => item.selected).map(item => item.name), 'DOM 순서만 바뀐 같은 상태에서 이전 op 를 재사용하지 않음(oh 정렬)');
+  assert.deepEqual(clone(op.items.map(item => item.name)), first.items.filter(item => item.selected).map(item => item.name), 'DOM 순서만 바뀐 같은 상태에서 이전 op 를 재사용하지 않음(oh 정렬)');
 });
 test('P2DE-N3-OH-MULTIPLICITY 대조: 같은 상품 행 수가 다르면(1 → 2) 다른 상태 — 새 op', async () => {
   const one = extract(twoProducts([963]));
@@ -4390,15 +4390,15 @@ test('P2DE-B3-SAME-SNAPSHOT (Q1): popup op 의 oh·extractedAt·items 는 같은
   assert.equal(op.extractedAt, ex.extractedAt);
   assert.equal(op.oh, await b3Oh(ex), 'op oh 가 같은 추출 결과의 oh 가 아님');
   assert.equal(op.ohv, 1);
-  assert.deepEqual(op.items.map(item => item.name), ex.items.filter(item => item.selected).map(item => item.name));
+  assert.deepEqual(clone(op.items.map(item => item.name)), ex.items.filter(item => item.selected).map(item => item.name));
 });
 
 // ---- hash(Q1) -------------------------------------------------------------------------------------------------------
 test('P2DE-B3-HV2-COMPAT (D01·D03·Q1): oh·ohv 는 OP_CONTENT_FIELDS 끝에 추가 — 기존 필드·순서·시각 없는 import hash 불변, 새 op 는 고정 hash, 같은 requestId 다른 oh 는 rejected', async () => {
   const U = await b2Utils();
   const before = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest'];
-  assert.deepEqual(U.OP_CONTENT_FIELDS.slice(0, before.length), before, '기존 hash 필드·순서가 바뀜');
-  assert.deepEqual(U.OP_CONTENT_FIELDS.slice(before.length), ['oh', 'ohv']);
+  assert.deepEqual(clone(U.OP_CONTENT_FIELDS.slice(0, before.length)), before, '기존 hash 필드·순서가 바뀜');
+  assert.deepEqual(clone(U.OP_CONTENT_FIELDS.slice(before.length)), ['oh', 'ohv']);
   const legacy = { type: 'import', source: 'popup', requestId: 'r1-x-1', createdAt: '2026-11-19T00:00:00.000Z', mall: 'G마켓', baseSeq: 3, extractedAt: '2026-11-19T00:00:00.000Z', items: [{ id: 'a', name: '풀', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }], coverage: { complete: true } };
   assert.equal(U.canonDigestSync('op:v1', U.opContent(legacy)), 's256:licfqAeBjhrWUzswcao92YOtISOsd1WtzPFmh_iBqVg', 'oh 없는 기존 import 의 hv:2 가 바뀜');
   const withOh = { ...legacy, oh: 's256:abc', ohv: 1 };
@@ -4427,7 +4427,7 @@ test('P2DE-B3-NEWER-SAME-VALUE (A03·B18·R8-I5): 신뢰 가능한 더 새 같�
 });
 for (const [label, spec] of Object.entries({
   OLDER: t => ({ requestMs: t + 5000, extractedMs: t - 5000 }),
-  TIE: t => ({ requestMs: t + 5000, extractedMs: t - 200 }),
+  TIE: t => ({ requestMs: t + 5000, extractedMs: t - 800 }),
   UNTRUSTED: t => ({ requestMs: t + 5000, extractedMs: t + 9000 }),
   UNKNOWN: t => ({ requestMs: t + 5000, noTime: true })
 })) {
@@ -4513,13 +4513,22 @@ test('P2DE-B3-TWO-POPUPS-REVERSE (B19·D07): 서로 다른 popup·requestId, 추
     popup.close();
     await settle(storage);
   }
-  const ops = opsWritten(storage);
-  assert.equal(ops.length, 2);
-  assert.notEqual(ops[0].requestId, ops[1].requestId);
+  // 보류 S1 의 1단계는 같은 요청 키에 phase1 표지를 한 번 더 쓴다(B② 계약) — 쓰기 횟수가 아니라 요청 원문으로 센다
+  const writes = opsWritten(storage);
+  const originals = writes.filter(op => op.phase1 === undefined);
+  const markers = writes.filter(op => op.phase1 !== undefined);
+  const ids = [...new Set(writes.map(op => op.requestId))];
+  assert.equal(ids.length, 2, `서로 다른 요청 id ${ids.length}개`);
+  assert.equal(originals.length, 2, `요청 원문 ${originals.length}건(세 번째 요청 생성)`);
+  assert.equal(markers.length, 1, `추가 쓰기 ${markers.length}건 — phase1 표지 갱신 1회가 아님`);
+  assert.equal(markers[0].requestId, ids[1], 'phase1 표지가 늦게 온 요청이 아닌 곳에 쓰임');
+  const { phase1, ...markerRest } = clone(markers[0]);
+  assert.deepEqual(markerRest, clone(originals.find(op => op.requestId === ids[1])), 'phase1 갱신이 요청 원문(phase1 제외)을 바꿈');
+  assert.deepEqual(clone(originals.map(op => op.extractedAt)), [newer.extractedAt, older.extractedAt], '제출된 요청이 두 추출 결과와 다름(앞선 계산 결과 오제출)');
   assert.equal(b3Products(storage).length, 1);
   assert.equal(b3Products(storage)[0].totalPrice, 3500);
   assert.equal(b3Products(storage)[0].provenance?.extractedAt, newer.extractedAt);
-  assert.ok(storage.data.draft.openIdentityReviews?.[ops[1].requestId], '늦게 온 오래된 관측의 S1 포인터 없음');
+  assert.ok(storage.data.draft.openIdentityReviews?.[ids[1]], '늦게 온 오래된 관측의 S1 포인터 없음');
 });
 test('P2DE-B3-MULTIROW-ATOMIC (C06·R8-I13·Q7): 여러 행 중 한 행만 다른 오래된 관측 → 모든 행 그대로(부분 적용 없음), S1 하나에 incoming 전체·candidates 전체', async () => {
   const base = extract(twoProducts([981, 982, 983]));
