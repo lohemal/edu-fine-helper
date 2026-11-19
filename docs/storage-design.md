@@ -444,7 +444,7 @@ result.coverage = {
 
 ```text
 draftIdentityReview:<requestId> = {
-  id, createdAt, mall, reason: 'multi-candidate'|'count-mismatch'|'partial-not-unique'|'legacy-unmatched'|'removal-unconfirmed'|'key-changed'|'shipping-group'|'observation-out-of-order',   // 뒤 4개: 설계-R2(Q4·관측 순서, §14)
+  id, createdAt, mall, reason: 'multi-candidate'|'count-mismatch'|'partial-not-unique'|'legacy-unmatched'|'removal-unconfirmed'|'key-changed'|'shipping-group'|'observation-out-of-order'|'origin-product-missing',   // 'removal-unconfirmed'~'observation-out-of-order' 4개: 설계-R2(Q4·관측 순서, §14), 'origin-product-missing': P2-2d3 D3-Q1(§14-7-26 3절)
   incoming: [ item… ],                         // 목록에 넣지 않은 새 추출 품목(origin·extracted 포함)
   candidates: [ { itemId, current, currentRev } … ]
 }
@@ -2409,11 +2409,20 @@ Q3에서 d3-1이 `popup.js`에 허용하는 변경:
   - G0 전에 추가 추정으로 완전 판독을 만들지 않는다(G-R1).
 - `complete === false`이면 `partial: 'preview'`로 보낸다. 조정자는 목록을 바꾸지 않는다(13-19 ①, 5절).
   - `partial: 'confirmed'` 요청 생성(확인 버튼)은 P2-2e2 소관이다.
-- 조정자는 `seen`과 `items`의 정합성을 확인한다. `items`의 각 선택 상품 품목은 `seen`에 `selected:true`로 같은 식별 필드를 가져야 한다.
-  - 어긋나면 그 요청은 **불완전 판독으로 처리**한다(목록 무변경 + S3). 보정하지 않는다.
-- 업그레이드 전 형식 요청(`seen`·`complete` 없음)은 필드를 보충·변형하지 않는다.
-  - `complete !== true`로 보아 S3 처리한다. 즉, 옛 요청은 목록을 바꾸지 않는다.
-  - hv:2 해시는 바뀌지 않는다(9절).
+- **요청 형식 6분류(d3-1, 사용자 결정 2026-11-20)** — 조정자는 가져오기 요청을 다음 순서로 판별한다. **invalid 와 S3 를 섞지 않는다**: invalid 는 효과·importStatus 없는 종결(done `s:'invalid'`, `e:<코드>`), S3 는 목록 무변경 + importStatus 기록(done applied).
+
+| # | 판별 | 처리 |
+|---|---|---|
+| ① 정상 이전 형식 | `seen`·`complete`·`partial` 키가 **모두 없음** | **기존 계약 경로**(B③ observationPlan → 현행 처리). 필드를 보충·변형하지 않음, hv:2 `h` 불변(9절) |
+| ② 신규 필드 일부 누락 | 위 셋 중 하나 이상 있으나 `seen`·`complete` 중 하나가 없음, 또는 `complete===false`인데 `partial` 없음 | **invalid**, 코드 `import-fields-incomplete`. 효과·importStatus 없음 |
+| ③ 신규 필드 형식 오류 | `seen` 이 배열이 아님·원소가 `{origin:{product,variant,seller,line,occ}, selected:boolean}` 꼴이 아님(허용 밖 키 포함), `complete` 가 boolean 이 아님, `partial` 이 `'preview'`(d3-1)·`'confirmed'`(e2 전에는 형식 오류) 밖의 값 | **invalid**, 코드 `import-fields-invalid`. 효과·importStatus 없음 |
+| ④ 정상 신규 형식 + `complete===false` | ②③ 아님 | **S3**(5절): 목록·rev·born·사용자 입력·excluded 무변경, `importStatus[mall]`·`importWarnings` 기록 |
+| ⑤ 형식 정상·관측 의미 모순 | `complete===true`인데 `coverage?.complete!==true` / `complete===true`인데 `partial` 있음 / `items` 의 선택 상품 품목(origin 있는 것)과 `seen` 의 `selected:true` 원소가 식별 필드 다중집합으로 일치하지 않음 | **S3**(④와 같은 효과). 모순된 관측 정보는 삭제·동일성 판정의 신뢰 증거로 쓰지 않는다 |
+| ⑥ 정상 신규 형식 + `complete===true` | 위 모두 아님 | **기존 적용 경로**(d3-2 전: B③ 판정 → 현행 처리, d3-2 뒤: 3절 대응) |
+
+  - **해시 불일치**는 형식 판별 전에 B① 계약 그대로다: 같은 requestId 로 내용(`h`)이 다른 재전송은 `rejected`(변형 격리), 대기 중 phase1 `h` 불일치는 `request-id-busy`/보존.
+  - 형식 판별·정합성 검사는 `HelperUtils` 의 순수 함수 하나로 하고 팝업 생산자와 같은 `seen` 생성 함수를 쓴다(같은 정의).
+- **이전 형식 위장(d3-2 전 별도 결정)**: `seen`·`complete` 를 지운 신규 요청은 B③~d3-0 개발 빌드가 만든 정상 이전 형식(`coverage`·`oh` 있음, `seen` 없음)과 필드 구성이 같아 요청 내용만으로 구분할 수 없다(requestId 형식·manifest version 은 근거가 아님). 출시본(main=P1-R6) 형식은 `coverage`·`extractedAt`·`oh` 가 없어 구분된다. 강화안 "`coverage`/`oh` 가 있는데 `seen`·`complete` 가 없으면 S3" 는 `b3Op` 기반 B③·B④ 테스트 기대를 바꾸므로(E9) **d3-2 구현 전 사용자 결정 대상**이다. 그때까지 위장 요청은 ①로 처리되며, 현행 처리 이상의 새 위험은 없다(팝업 생산자 테스트로 우발적 누락을 막는다).
 
 **3. 품목 대응 — 1·2·3차와 4분류(Q7)**
 
@@ -2446,8 +2455,11 @@ Q3에서 d3-1이 `popup.js`에 허용하는 변경:
 - **legacy**(origin 없는 기존 품목, 결정 ① B):
   - URL 상품 번호 + `optionText`가 서로 정확히 하나씩일 때만 승격한다.
   - 아니면 목록에 그대로 두고 S1 `legacy-unmatched`로 둔다. 그 쇼핑몰의 미대응 새 품목도 같은 S1에 둔다.
-- **origin.product 없는 새 품목**: 계약 공백이다. **안전 기본값**은 목록에 추가하지 않고 S1(`legacy-unmatched`와 같은 기록)에 보존하는 것이다.
-  - 별도 사유 코드 도입 여부는 d3-2 전에 사용자 결정이 필요하다(질문 D3-Q1).
+- **origin.product 없는 새 품목(D3-Q1, 사용자 결정 2026-11-20)**: S1 사유 `origin-product-missing`(13-8 허용 목록).
+  - 적용: 새 관측 품목에 `origin.product` 가 없음, 또는 그 품목의 안전한 동일성 판단에 필요한 핵심 식별 증거가 부족함.
+  - 처리: 기존 품목 자동 교체·삭제 금지, 새 관측 품목 자동 적용(목록 추가·기존 품목 갱신) 금지, 새 품목의 필요한 원문(정규화 품목 전체 — 출처·품명·수량·금액·옵션 원문·추출 시각·관측 근거)을 S1 상세 `incoming` 에 보존, 기존 사용자 입력·rev 보존, 이름·금액만으로 임의 대응 금지.
+  - `legacy-unmatched` 와 구분: `legacy-unmatched` 는 **기존 품목**(origin 없는 업데이트 전 품목)이 보조 대응되지 않은 경우, `origin-product-missing` 은 **새 관측 품목**의 식별 증거가 없는 경우다. 해결 화면 안내·증거 요구가 다르다(P2-2e1).
+  - 생성 경로는 d3-2 대응 엔진에 속한다 — d3-1 은 계약과 기대 테스트(d3-2 소유, 구현 전 실패)만 둔다.
 - **공용 필드 3자 비교**: 기준 = `extracted`, 현재 저장값, 새 관측값.
   - 사용자만 바꿈 → 현재 유지.
   - 장바구니만 바꿈 → 새 값.
@@ -2624,6 +2636,16 @@ E5~E9(**변경하지 않음** — d3 구현 시 개별 사전 승인 대상):
 | C37 | 옛 요청 불변(d3-1) | `P2DE-D3-CONTROL-HV2-OLD-QUEUE` | — |
 | C39 | importStatus D-2(d3-1) | `P2DE-D3-IMPORTSTATUS-CORRUPT` 2건 | — |
 | C40 | 비보장 | — | CAS·다중 worker |
+
+**15. d3-1 보강(2026-11-20, Codex d3-0 사전 검증 76f54e2 CONDITIONAL PASS, 사용자 결정 a~d)**
+
+- **S3 표현**: S3 처리된 요청은 done `s:'applied'` 이고 결과에 `importStatus:'incomplete'` 를 담는다(효과 = 상태 기록뿐). 팝업은 승인된 13-19 ② 문구 "장바구니 일부를 읽지 못해 적용하지 않았습니다." 로 안내하고 다음 시도는 새 요청이다. 미리보기 상세·확인 버튼은 P2-2e2.
+- **S3 해제**: 같은 쇼핑몰의 ⑥ 요청이 B③ apply 또는 unchanged 로 처리되면 `importStatus[mall]` 을 같은 draft set 에서 지운다(hold 는 해제하지 않음).
+- **clockMark**: S3·invalid 요청은 관측 순서 판정(B③)을 하지 않고 clockMark·provenance 를 바꾸지 않는다(판독을 믿지 않으므로 관측 증거로 쓰지 않음).
+- **팝업 동일 스냅샷**: `seen`·`items`·선택 여부·`coverage`·`complete`·`partial`·`extractedAt`·`oh` 는 한 번의 추출 응답 객체에서 만들고, 비동기 `oh` 계산 뒤 클릭 세대(B③ Q8 `clickGen`)가 바뀌었으면 요청을 만들지 않는다(현행 규칙). 같은 `oh` 재시도는 처음 만든 요청을 그대로 재전송한다.
+- **complete 근거**: `complete=true` 는 추출기 `coverage.complete===true` 일 때만이다. 추출기의 판정 조건(G마켓 `content/extractors/gmarket.js:394-395`, 11번가 `content/extractors/elevenst.js:197-198`)은 합성 DOM 으로만 검증됐다 — 실제 장바구니에서 true 가 나오는 비율은 **미검증(G0)**.
+- **테스트 도우미 변경(E10, 사용자 승인 a)**: `tests/unit/helpers/editor-page.js` `extraction(mall, items, { coverage })` — 기본값은 실제 추출기 coverage 구조의 최소 근거(`complete:true`, `unread:[]`, `mergedCards:0`, `rowEvidence:'quantity-controls'` 등), `coverage:null` 이면 coverage 없음. origin 은 추가하지 않는다(불승인).
+- **d3-2 구현 전 필수 조건(사용자 결정 d)**: G0 수동 점검 G1(행 구조)·G2(중첩·숨김 행)·G7(수량·옵션 표시)을 G마켓·11번가 각각 수행하고, 실제 장바구니에서 `coverage.complete` 가 true/false 가 되는 근거(어느 조건이 깨지는지)를 기록한다. 실행 시점·범위는 별도 승인. 그 밖에 d3-2 전 결정: 이전 형식 위장 강화안(2절), E5~E9 개별 승인, E1·E2 S1 원문 보존 단언(d3-3 또는 P2-2e1 전 필수, Codex d3-0 보고 §3).
 
 **14. 구현 단위·순서**
 
