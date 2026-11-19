@@ -600,7 +600,12 @@
       const matches = [];
       for (let i = 0; i < index; i++) if (isPlainObject(list[i]) && list[i].itemBorn === fromItemBorn && list[i].deletedSeq === fromDeletedSeq) matches.push(i);
       if (matches.length !== 1) return { corrupt: true };
+      // B④-R3(B4R2-N1): 근거 기록은 직전 삭제 기록이어야 한다 — 위치상 사이에 다른 entry 가 있거나, 세대상 (근거 삭제 세대, 현재 생성 세대] 에
+      //  다른 삭제 세대가 있으면(중간 기록의 생성 기록이 같든 다르든) 손상 계보. 복원 증거 없는 같은 세대 가져오기 교체는 위 목록 문맥 검사만 받는다.
+      if (matches[0] !== index - 1) return { corrupt: true };
       const parent = list[matches[0]];
+      if (list.some((entry, i) => i !== matches[0] && i !== index && isPlainObject(entry) && Number.isInteger(entry.deletedSeq)
+        && entry.deletedSeq > parent.deletedSeq && entry.deletedSeq <= current.itemBorn)) return { corrupt: true };
       if (!isTombstoneEntry(parent) || !sameCanonical(parent.creation, current.creation)) return { corrupt: true };
       current = parent;
       index = matches[0];
