@@ -2136,6 +2136,72 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 
 **11. 보장·비보장** — 단일 조정자 처리 순서 안에서 삭제·tombstone·완료 기록이 한 draft set(실제 MV3 set 원자성 미검증). 비보장: 두 worker 동시 실행·외부 저장소 변경(CAS 없음 — tombstone append 유실 가능), 업그레이드 전 삭제(tombstone 없음)의 증거, 교차-ID 대응(P2-2d3), 장바구니 실제 삭제 판정(G0·P2-2d3). Release·배포 금지 조건 유지(14-7-15~20).
 
+#### 14-7-22. B④ 구현 기록 (2026-11-19, 14-7-21 계약, 사용자 승인 Q1~Q7)
+
+> **Release·배포 금지 조건 유지**(14-7-15~21). H4 Excel(P2-2e2)·P2-2d3 품목 대응·배송비 사용자 입력 소실·의도 밖 PASS 19건은 완료로 보지 않는다.
+
+**구현 위치**
+- `shared/utils.js`: `OBSERVATION_FIELDS`·`isObservationProvenance`·`observationOf`·`isCreationRecord`·`isTombstoneEntry`(필드별 엄격 검증)·`isCorruptTombstoneContainer`.
+- `shared/coordinator.js`: `appendTombstone`(세 삭제 경로 공용 — `applyPatch` 편집기 삭제·`applyImport` P1 교체 제거·`applyResolve` incoming=null 삭제), `creationOf`(편집기 추가 `editor-add`·가져오기 추가 `popup-import`), deleted-elsewhere 충돌 항목 `baseRev`, `restorationOf`(복원 사전 검증·조건부 승계, 요청 전체 preflight 뒤 적용), `rebaseVerified`·`rebased`(REBASE), B③ `observationPlan` refs = 관측 provenance 만·unchanged 전진의 creation 보존, D-2 손상 목록에 `metaTombstone`.
+- `shared/store.js`: 편집기 동기화 변경에 `baseItem`(기준 원문 사본) 추가, `listConflicts` 손상 목록에 `metaTombstone`. `editor/editor.js`·`popup/popup.js` 무변경.
+
+**커밋** — 5b42a2d(계약) → 9fd3a96(재현 테스트 40 + Q6 기존 테스트 1건 변경, 수정 전 신규 32 fail / 8 대조, 기존 B④ 소유 11 중 10 fail) → 718fa45(신규 테스트 결함 3곳 보정 — 사용자 조건부 승인: REPEAT-GENERATIONS revs 옵셔널, CREATION-RECORDS 대상 품목 명시 선택 + 정확히 하나 단언, ENTRY-STRICT fixture gen·gen0) → a0cfdf1(구현) → 이 기록.
+
+**Q6 기존 테스트 변경(`P2DE-B3-EDITOR-ADD-NO-PROVENANCE`)** — 전: `provenance === undefined`. 후: (a) `provenance.creation`(channel `editor-add`, requestId = 그 요청) 존재 (b) 관측 provenance 필드 7종 없음 (c) 보낸 사본의 위조 값('forged') 없음. 기존 불변식(편집기 사본의 provenance 무시)은 (c) 로 유지·강화.
+
+**B① ensureGen 이관 현상(Codex 독립 검증 필수 항목, 실측)** — 세대 정보(gen) 없는 열린 충돌 기록이 있으면, 요청 처리와 무관하게 **처리 회차 시작 단계**(processPending 의 열린 충돌 이관 루프)에서 `ensureGen` 이 그 기록을 한 번 다시 저장한다(추가 필드 `gen`·`gen0`·`mig:'p2-2d'`, 기존 필드·`items` 내용 그대로). 실측(gen 없는 deleted-elsewhere 기록 + 손상 tombstone entry, 복원 요청 거부): 이관 쓰기 1회(대기 요청 없는 회차 시작), 이어 복원 요청은 `invalid restore-base-missing`, draft 품목·rev·born·seq(5→5)·metaTombstone·충돌 기록 `items` 불변, 충돌 열린 채. 즉 거부된 복원 요청이 사용자 데이터를 바꾸지는 않지만 충돌 기록 bytes 는 이관으로 바뀐다(B① 계약대로의 이관 — B④ 가 만든 쓰기 아님, 제품 코드로 우회하지 않음). 신규 `P2DE-B4-TOMBSTONE-ENTRY-STRICT` 는 이 이관을 피하려고 현재 형식(gen 있음) fixture 를 쓴다.
+
+**용량 측정(Q7)** — `P2DE-B4-NO-EVICTION-SIZE-METRICS`(출력 `[B4-METRICS]`): 메타데이터 품목 305개 삭제 → tombstone 305 entry, **159,601 bytes(entry 평균 약 523 bytes)**, 그 시점 draft 160,178 bytes(품목이 모두 삭제돼 draft 의 99.6%). 자동 삭제 없음. 저장 한도는 브라우저별 `chrome.storage.local` 정책(unlimitedStorage 권한 여부 포함)과 실제 사용량에 따라 다르므로 **고정 값으로 단정하지 않고 후속 검증 대상**으로 둔다. 보존 기간·정리 정책은 결정 ① 측정 뒤 후속 과제.
+- quota(저장 한도 초과) 시 소실 방지 관련 테스트 위치: `P2DE-B4-QUOTA-FAIL-CLOSED`(삭제·tombstone·완료 기록 모두 없음·요청 대기·blocked), `P2DE-B4-TOMBSTONE-PATCH-ATOMIC`(쓰기 실패 순간 셋 다 없음), B② `P2DE-B2-PREWRITE-QUOTA-SNAPSHOT`·`P2DE-FAIL-PHASE1-QUOTA`·`P2DE-B2-PHASE2-QUOTA-PERSISTENT`, P1 concurrency·idempotency 의 저장 실패 테스트. 실제 브라우저 quota 동작은 미검증.
+
+**검증 결과(구현 a0cfdf1)** — 전체 `npm test` 3회 각 **1080 / 1027 / 53**, 실패 이름 집합 3회 동일. B③-R 이후 63건 대비: 새 실패 0, 빠진 10 = B④ 소유 해결 전부(`P2DE-C4B-DEL`·`P2DE-C4B-DEL-SHIPPING`·`P2DE-DER-H1-LEGACY-NOMETA-ISOLATE`·`P2DE-POL3-MANUAL-CREATION-PROOF`·`P2DE-POL3-SOURCE-FIELD-NOT-PROOF`·`P2DE-POLICY1-GENERATION-MISMATCH`·`P2DE-POLICY1-NO-PROOF`·`P2DE-POLICY4-NO-EVICTION`·`P2DE-REBASE`·`P2DE-UPG-V1-NOMETA-REFUSED`). 공식 기준 98건 대비 새 실패 0(빠진 45 = B③ 해결 16 + 의도 밖 PASS 19 + B④ 해결 10). 신규 테스트 결함 3건(718fa45 보정) 통과. 의도 밖 PASS 19건 상태 변화 없음, 새 의도 밖 PASS 없음. P1 핵심 91/91, B②·B②-R 89/89, B③·B③-R 영역은 `P2DE-H4-OBSERVATION-ORDER-POPUP` Excel 단언 1건만 실패(P2-2e2 알려진 미완성 — 전체 PASS 아님). B④ 신규 40 + Q6 = 41/41. 남은 53 실패 = 기존 미완성(P2-2d3·P2-2e1·P2-2e2 소유 등) — 공식 기준 갱신은 Codex 검토 후.
+
+**Codex 반례 50건 + Y1~Y4 대응**
+| 반례 | 분류 | 대응 테스트 |
+|---|---|---|
+| B4-01 | 실행 | `P2DE-C4B-DEL`, `P2DE-B4-TOMBSTONE-PATCH-ATOMIC` |
+| B4-02 | 실행 | `P2DE-C4B-DEL-SHIPPING` |
+| B4-03·B4-44 | 코드·G0 | `P2DE-B4-TOMBSTONE-IMPORT-REMOVE`(cause import-replace, S1 없음 — 실제 삭제 판정은 P2-2d3·G0) |
+| B4-04 | 코드 | `P2DE-B4-TOMBSTONE-RESOLVE-DELETE` |
+| B4-05·B4-32 | 코드·이론 | `P2DE-B4-TOMBSTONE-PATCH-ATOMIC`, `P2DE-B4-PHASE1-RECORD-DETERMINISTIC` |
+| B4-06·B4-47 | 실행·이론 | `P2DE-POLICY4-NO-EVICTION`, `P2DE-B4-NO-EVICTION-SIZE-METRICS` |
+| B4-07 | 코드 | `P2DE-B4-TOMBSTONE-CONTAINER-CORRUPT-MATRIX`×3 |
+| B4-08·B4-22 | 코드·이론 | `P2DE-B4-TOMBSTONE-REPEAT-GENERATIONS`, `P2DE-B4-TOMBSTONE-ENTRY-STRICT` |
+| B4-09 | 이론 | `P2DE-B4-UPGRADE-BORN-ZERO` |
+| B4-10 | 이론 | `P2DE-B4-QUOTA-FAIL-CLOSED` |
+| B4-11 | 실행 | `P2DE-POLICY1-NO-PROOF` |
+| B4-12·B4-21·B4-39 | 실행·이론 | `P2DE-POLICY1-GENERATION-MISMATCH`, `P2DE-B4-LATEST-GENERATION-NO-INHERIT` |
+| B4-13 | 실행 | `P2DE-DER-H1-LEGACY-NOMETA-ISOLATE` |
+| B4-14 | 실행 | `P2DE-UPG-V1-NOMETA-REFUSED` |
+| B4-15 | 실행 | `P2DE-POL3-SOURCE-FIELD-NOT-PROOF` |
+| B4-16·B4-38 | 실행·이론 | `P2DE-POL3-MANUAL-CREATION-PROOF`, `P2DE-B4-CREATION-RECORDS` |
+| B4-17·B4-35 | 실행·이론 | `P2DE-B4-IDENTITY-MISMATCH-PRODUCT` |
+| B4-18 | 코드 | `P2DE-B4-INCOMING-META-CONFLICT` |
+| B4-19·B4-24·B4-41 | 이론·코드 | `P2DE-B4-IDENTITY-MISMATCH-MATRIX`×5(SELLER·LINE·EXTRACTED·SOURCE·GROUP), `P2DE-B4-OTHER-MALL-ISOLATION` |
+| B4-20 | 코드 | `P2DE-B4-CONFLICT-RECORD-EVIDENCE` |
+| B4-23·B4-50 | 이론·코드 | `P2DE-B4-MULTI-RESOLVE-ALL-OR-NOTHING`(+ 모든 거부 테스트의 공통 snapshot 불변 단언) |
+| B4-25 | 코드 | `P2DE-B4-STALE-PRIORITY-CONTROL`(대조) |
+| B4-26 | 이론 | `P2DE-B4-CREATION-AFTER-DONE-PRUNE` |
+| B4-27 | 이론 | `P2DE-B4-FORGED-CREATION-IGNORED`, Q6 변경 테스트 |
+| B4-28 | 코드 | `P2DE-B4-MANIFEST-VERSION-NOT-PROOF`(대조) |
+| B4-29 | 실행 | `P2DE-REBASE`, `P2DE-B4-BASEITEM-PRODUCER`, `P2DE-B4-REBASE-UNVERIFIED-BASEITEM` |
+| B4-30 | 코드 | `P2DE-B4-BASEITEM-LEGACY-HASH`(기존 patch hv:2 고정값 `s256:MC6IXh…` 불변) |
+| B4-31 | 코드 | 대조 — `mergeItems` 는 편집기 측 병합이라 증거로 쓰지 않음(기존 p2-2c-r 반례6 유지) |
+| B4-33 | 코드 | `P2DE-B4-BACKUP-COMPAT` |
+| B4-34 | 실행(B③-R) | `P2DE-B4-PATH2-PROVENANCE-TRANSFER`×2(편집기·해결 삭제) |
+| B4-36·B4-37 | 코드 | `P2DE-B4-CREATION-ONLY-NOT-OBSERVATION`, `P2DE-B4-UNCHANGED-PRESERVES-CREATION` |
+| B4-40 | 이론 | `P2DE-B4-INCOMING-META-ABSENT-CONTROL` |
+| B4-42·B4-43 | 런타임 | 비보장(CAS 부재·외부 변조) — 문서 |
+| B4-45 | 이론 | P2-2d3(교차-ID 대응) |
+| B4-46 | 이론 | `P2DE-B4-PRIVACY-SCHEMA` |
+| B4-48·B4-49 | 코드 | `P2DE-B4-Q1-INVALID-RETRY` |
+| **Y1** | Claude(High) | **`P2DE-B4-PATH2-IMPORT-CAUSE-NO-TRANSFER`** — 가져오기 교체로 지워진 품목을 되살려도 관측 provenance 미승계 → 다음 가져오기가 되살린 품목(사용자 규격·수량)을 지우지 않고 혼재 보류 |
+| Y2 | Claude | Q6 기존 테스트 변경(위) |
+| Y3 | Claude(Low) | 승계 provenance 의 `appliedSeq` 는 삭제 전 값(변조 금지) — 역행 뒤 복원이면 판정 불가로 더 자주 보류(안전 방향), 테스트 없음(문서) |
+| Y4 | Claude | both-added 의 현재 품목 소멸 → stale(`P2DE-B4-STALE-PRIORITY-CONTROL` 과 같은 경로) |
+
+**남은 한계** — CAS 부재(두 worker 동시 실행·외부 저장소 변경 시 tombstone append 유실 가능), 실제 MV3 set 원자성·quota 동작 미검증, 업그레이드 전 삭제는 tombstone 이 없어 무메타 복원 불가(`restore-base-missing`, 사용자 탈출: current 선택·직접 추가), 가져오기 교체 원인 되살림 품목은 출처 없는 행으로 남아 그 쇼핑몰 가져오기가 계속 보류(B③-R) — 품목 대응·혼재 해소는 P2-2d3, S1 해결 화면은 P2-2e1, 정상 S1 Excel 차단(H4)은 P2-2e2, tombstone 보존 기간·정리 정책·저장 한도 검증은 후속, 교차-ID 대응·장바구니 실제 삭제 판정은 P2-2d3·G0.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
