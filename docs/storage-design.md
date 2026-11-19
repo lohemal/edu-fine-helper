@@ -2004,6 +2004,81 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 
 **11. 보장·비보장** — 보장: 한 service worker 인스턴스의 조정자 처리 순서 안에서, 가져오기가 조정자를 통해서만 저장될 때 위 판정·효과·clockMark·S1 포인터·완료 기록이 한 draft set 으로 쓰인다(한 set 의 반영은 크롬 저장소 동작에 의존 — 실제 MV3 런타임 미검증). 비보장: 두 worker 인스턴스 동시 실행·외부 저장소 변경(CAS 없음), 1초 이하 역행 구간의 순서, 추출 시각 자체의 정확성, 실제 쇼핑몰 화면에서 같은 장바구니가 같은 `oh` 를 만든다는 사실(G0), popup 재열기 뒤 이전 요청 재사용, `oh:v1` whitelist 밖 새 coverage 근거(추출기가 근거를 추가하면 `oh:v2` 필요 — 점검 테스트). 이 단계의 S1 은 Excel 을 막지 않으므로 **P2-2e2 완료·독립 검증 전 Release·배포 금지**(14-7-15·16 과 같음).
 
+#### 14-7-19. B③ 구현 기록 (2026-11-19, 14-7-18 계약, 사용자 승인 Q1~Q8·R1·R2)
+
+> **미완성 중간 단계 — P2-2e2 완료·독립 검증 전 Release·배포 금지(14-7-15·16·18 과 같음).** `P2DE-H4-OBSERVATION-ORDER-POPUP` 은 마지막 Excel 단언(정상 S1 Excel 차단)에서 실패하며, 이는 **알려진 단계 미완성 항목(P2-2e2 완료 조건)**이다 — B③ PASS 로 보지 않는다.
+
+**구현 위치**
+- `shared/utils.js`: `OP_CONTENT_FIELDS` 끝에 `oh`·`ohv`. `OH_VERSION`(1)·`OH_COVERAGE_FIELDS`(14-3-10-3 목록)·`ohInputOf`(행 레코드 — 근거 필드 포함, canon 정렬·개수 유지, coverage whitelist·배열 정렬)·`ohOf`·`observedProjection`(unchanged 보강 투영: 상품 origin·extracted, 배송 상태·금액·group, 관측 정보 없으면 null). extracted 없는 품목(이전 형식·합성)은 품목 값으로 대신한다.
+- `shared/coordinator.js`: `CLOCK_CONFIG`·`clockOf`·`inRollback`·`nextClockMark`·`sameObservation`·`observationPlan`(요청×쇼핑몰 판정), import 분기(apply = 기존 P1 교체 + 추가 품목 provenance / unchanged = 값·id·rev 불변 + 조건부 provenance 전진 / hold = B② `planIdentityGeneration` 으로 S1 상세+phase1 → 포인터·clockMark·완료 기록 한 draft set, 점유면 `rejected identity-detail-occupied`), `keepProvenance`(편집기 patch 교체·resolve incoming 은 현재 provenance 유지, 편집기 신규 추가·deleted-elsewhere 복원은 provenance 없음 — X1), `applyImport` 에 provenance 인자.
+- `popup/popup.js`: 클릭 세대(늦게 끝난 앞선 클릭 폐기·나중 클릭 실패 시 자동 제출 없음), 같은 추출 결과에서 `extractedAt`(그대로)·`oh`(`HelperUtils.canonDigest('oh:v1', ohInputOf(result))`, 실패 시 요청 미생성)·`ohv`, 재사용 = 미완료 && 같은 `oh`·`ohv`, 결과 문구 — unchanged "변경 사항이 없습니다(확인 시각만 갱신).", 관측 순서 보류 "저장하지 않음(확인 대상으로 보관): 관측 순서를 확인할 수 없어 품목을 저장하지 않았습니다. 잠시 뒤 다시 가져올 수 있지만, 기존 보류 기록은 자동으로 해제되지 않습니다."(R2, 이 보류에서만), 저장 성공·오류 문구는 기존 그대로.
+- `editor/editor.js`·`shared/store.js` 무변경(store `contentKey` 는 `OP_CONTENT_FIELDS` 를 따라 `oh`·`ohv` 자동 포함).
+
+**Q5 clockMark 최종 규칙** — `lastReceivedAt` = 지금까지 본 가장 늦은 처리 시각(고수위), 어떤 경우에도 낮추지 않음. 역행 상태 = `receivedAt < lastReceivedAt − 1000ms`, 그 처리마다 `rollbackSeq = seq`(감소 없음), 역행 중 관측은 `untrusted`, `appliedSeq ≤ rollbackSeq` 인 관측과의 비교는 판정 불가. 1초 이하 역행이 쌓여 고수위보다 1초 넘게 뒤처지면 감지(`P2DE-B3-CLOCK-SLOW-DRIFT`), 따라잡으면 역행 상태 종료·rollbackSeq 유지(`…-ROLLBACK-MONOTONIC`). clockMark 갱신은 품목·provenance 를 바꾸지 않음(`…-CLOCKMARK-NO-ITEM-CHANGE`), 효과·S1 포인터·완료 기록과 같은 set(`…-CLOCKMARK-ATOMIC`).
+
+**hash 불변 증거** — `P2DE-B2-HASH-UNCHANGED-EXISTING-OPS`(fe727d1 고정값 4종, 무변경 통과), `P2DE-B3-HV2-COMPAT`(기존 24 필드·순서 그대로 + 끝 `oh`·`ohv`, 시각·oh 없는 import 고정값 `s256:licfq…` 그대로, oh 포함 op 는 다른 hash·같은 고정 op 재계산 동일, 같은 고정 op 재전송 duplicate, 같은 requestId·다른 oh → rejected).
+
+**X1 반례 결과** — `P2DE-B3-PATCH-PRESERVES-PROVENANCE` 8케이스(품명·수량·금액·규격·배송 상태·여러 필드·같은 품목 3회·편집 뒤 늦게 온 오래된 관측)·`RESOLVE-PRESERVES-PROVENANCE`·`EDITOR-ADD-NO-PROVENANCE` 모두 통과(수정 전 모두 실패). 사용자 편집값은 그대로 적용되고 provenance 는 현재 값 유지.
+
+**테스트 커밋** — ef0b420(신규 60 케이스, 수정 전 55 fail/5 대조 pass), 7e6c1d8(사용자 승인 보정 5곳: 기존 N3-OH-ORDER-INSENSITIVE 의 realm 비교 clone, 신규 HV2-COMPAT·SAME-SNAPSHOT clone, TWO-POPUPS-REVERSE 요청 원문·phase1 표지 단언, OLDER-SAME-VALUE[TIE] 입력 t−800 — tieMs 1000 안의 300ms 이른 동률), 02bd394(R2 안내 `P2DE-B3-POPUP-HOLD-GUIDANCE`, 수정 전 fail). 그 밖 기존 테스트 단언·기대 무변경.
+
+**Codex 반례 56건 + X1~X3 대응** — 분류: 재현(Codex 실행) 17 / 코드 확정 12 / 이론 19 / 런타임 1 / G0 1 / 대조 6.
+| 반례 | 분류 | 대응 테스트(결과) |
+|---|---|---|
+| A01·A02 | 재현 | M1-POPUP-EXTRACTEDAT·M1-RETRY-FROZEN-EXTRACTEDAT(통과) |
+| A03·B18 | 재현 | H2-RECLICK-SAME-STATE·B3-NEWER-SAME-VALUE(통과) |
+| A04·A07 | 재현 | H2-RECLICK-COVERAGE-CHANGED·N3-OH-COVERAGE-SENSITIVE(통과) |
+| A05 | 재현 | N3-OH-ORDER-INSENSITIVE(보정 5곳 뒤 통과) |
+| A06 | 대조 | N3-OH-MULTIPLICITY·B3-OH-SHIPPING-MULTIPLICITY(통과) |
+| A08 | 재현 | N3-OH-EVIDENCE-SENSITIVE(통과) |
+| A09·A10·A11·A12 | 코드(R4-N4) | B3-OH-SELLER-EVIDENCE·LINE-EVIDENCE·SHIPPING-EVIDENCE×2(통과) |
+| A13 | 코드 | B3-OH-UNSELECTED-ROW(통과) |
+| A14 | 이론 | B3-OH-COVERAGE-ARRAY-ORDER(통과) |
+| A15 | 이론 | B3-OH-WHITELIST-GUARD(통과) — 추출기 근거 추가 시 oh:v2 필요(한계) |
+| A16 | 이론 | B3-OH-ERROR-FAIL-CLOSED(통과) |
+| A17 | 이론 | B3-POPUP-ASYNC-INVERSION·…-LATER-FAILS(통과) |
+| A18 | 코드 | 한계(popup 재열기 뒤 재사용 없음 — 조정자 판정이 안전망) |
+| B01 | 재현 | H4(Excel 단언 외 통과 — Excel 은 P2-2e2), B3-TWO-POPUPS-REVERSE(통과) |
+| B02·B03 | 재현 | M4-TIE·N5-CLOCK-TIE-1000(통과) |
+| B04·B06·B08·B10 | 대조 | N5-CLOCK 대조 4·B3-CONTROL-PROVENANCE×4(통과) |
+| B05·B07·B09·B11·B13·B14 | 재현 | N5-CLOCK-AFTER-2001·BEFORE-600001·FUTURE-BEYOND/M4-FUTURE·INVALID-ISO·SLEEP-RESUME·ROLLBACK-RESTART(통과) |
+| B12 | 코드 | B3-LEGACY-NO-TIME [CUR_TRUSTED_INC_NOTIME_DIFF](통과) |
+| B15 | 이론 | B3-CLOCK-SLOW-DRIFT·ROLLBACK-MONOTONIC(통과) |
+| B16·B17 | 코드·이론 | B3-OLDER-SAME-VALUE×4(통과) |
+| B19 | 코드 | B3-TWO-POPUPS-REVERSE(통과) |
+| B20·C10 | 이론·코드 | B3-P1-USER-FIELDS(통과 — 현행 P1 교체 의미 유지), 사용자 편집 보존 reconcile 은 P2-2d3 |
+| C01·C09 | 코드·이론 | B3-S1-POINTER-COMMITTED(통과, reviewId = 요청 id) |
+| C02 | 이론 | B3-S1-PHASE1-FAIL(통과) |
+| C03 | 이론 | B3-S1-PHASE2-FAIL-RESTART(통과) |
+| C04 | 이론 | B3-S1-DETAIL-OCCUPIED×3(통과) |
+| C05 | 이론 | B3-S1-CORRUPT-CONTAINER×2(대조 통과 — B② D-2) |
+| C06 | 이론 | B3-MULTIROW-ATOMIC(통과) |
+| C07 | 이론 | B3-S1-POINTER-MISSING-AFTER-IMPORT(통과) |
+| C08 | 이론 | B3-S1-ORPHAN-SAME-ROUND(통과 — B③ 경로 한정, **B② C09 판정 아님**, C09 는 P2-2d3 미검증 유지) |
+| D01·D03·D04 | 코드·이론 | B3-HV2-COMPAT·SAME-SNAPSHOT·POPUP-ASYNC-INVERSION(통과), store 무변경 |
+| D02 | 대조 | H2-SAME-ID-NEW-EXTRACTEDAT(B①, 통과) |
+| D05 | 이론 | B3-CLOCKMARK-ATOMIC×2(통과) |
+| D06 | 런타임 | 한계(CAS 부재·다중 worker) |
+| D07 | 이론 | B3-TWO-POPUPS-REVERSE(통과) |
+| D08 | G0 | B3-G0-NO-POLICY(대조 통과), 실제 DOM 은 G0 |
+| X1 | 코드(Claude) | B3-PATCH-PRESERVES-PROVENANCE×8·RESOLVE-·EDITOR-ADD-(통과) |
+| X2 | 설계 간극 | Q1 op `oh`·`ohv` — B3-HV2-COMPAT·SAME-SNAPSHOT·NEWER/OLDER-SAME-VALUE·UNCHANGED-REQUIRES-OH(통과) |
+| X3 | 소유 정합 | H4 Excel 단언 = P2-2e2 완료 조건(14-7-2 보정) |
+
+**의도 밖 PASS 19건(공식 기준 실패 감소에서 제외 — 원래 검증 경로 해결로 보지 않음)** — 각 테스트 단독 실행 + 조정자 판정 임시 계측(측정 뒤 원상 복구, sha256 동일)으로 확인.
+| 테스트 | B③ 이후 경로 | 시각 관계(dt) | 분류 |
+|---|---|---|---|
+| SPEC-R1 G마켓 BOX / 빈 규격 / 11번가, SPEC-R1/DEDUP, MISS-7 품명만, MISS-8 G마켓 판매자 순서, R-H1 대조 11번가 (7) | unchanged(oh·값 투영 같음, 시각과 무관) | 224~367ms | 같은 장바구니 재가져오기 → 변경 없음(B③ 정상 동작)으로 그 시나리오는 해소되나, 원래 검증 대상(§13 품목 대응·reconcile)은 미실행 — 바뀐 장바구니의 검증 공백 |
+| D4 ×2, MISS-7 수량 같은 값, MISS-7/M2 수량 4·3, MISS-8/NEW-M1 11번가, MISS-9 ×2, R-M2 ×3(·Q4), P2DE-R2H1, P2DE-R2H1-FAILURE (12) | hold(S1 observation-out-of-order) — 1초 이내 연속 가져오기의 동률 판정 불가 | 89~305ms | **우회 PASS**(원래 대상: 대응·key-changed S1·배송비 사용자 입력 보존·일반 S1 generation 미실행). 1.2초 간격 실측: 배송비 사용자 입력 3,000 이 P1 교체로 소실(B③ 이전과 같음) |
+- **P2-2d3 필수 조건**: (1) 위 19건의 원래 결함 경로를 관측 간격 1초 초과로 검증하는 테스트 추가, (2) 시간 간격만 늘린 테스트가 실제 품목 대응·병합 기능을 검증하는지 Codex 확인. 위 19건은 P2-2d3 완료 조건으로 그대로 남는다.
+- **P2-2d3 미해결 결함(사용자 결정 R3 불승인)**: 같은 장바구니를 1초 넘게 지나 다시 가져오면 배송 행 사용자 입력(금액 3,000·무료배송 확인)이 P1 교체로 소실된다. B③ unchanged 비교는 "선택 품목 값 일치"(배송 행의 사용자 금액·상태 포함)를 유지하며 비교 규칙으로 우회하지 않는다.
+
+**사용자 영향(P2-2e1·e2 설계에서 반드시 검토)** — (1) 같은 장바구니 재가져오기 → 변경 없음(시각 무관). (2) 값이 바뀐 장바구니를 1초 이내 다시 가져오면 S1 보류(저장하지 않음 안내). (3) 1초 이내 반복하면 보류가 반복되어 S1 이 쌓일 수 있다. (4) 이후 정상 저장이 성공해도 기존 S1 은 자동 종료되지 않는다(Q6). (5) P2-2e2 구현 뒤에는 미해결 S1 이 Excel 을 막을 수 있다. 검토 후보(이번 B③ 미구현): 같은 popup 의 클릭 순서 등 추가 근거를 쓴 관측 순서 판정.
+
+**검증 결과(구현 b1f5a55)** — 전체 `npm test` 3회 각 **1033 / 970 / 63**, 실패 이름 집합 3회 동일. 공식 기준 실패 98건(14-7-16·B② 보고서) 대비 테스트 ID 단위: **새 실패 0**, 빠진 35건 = **B③ 소유 해결 16**(H2-RECLICK-SAME-STATE·COVERAGE-CHANGED, M1-POPUP-EXTRACTEDAT·RETRY-FROZEN, M4-TIE·FUTURE, N3-OH-COVERAGE·EVIDENCE·ORDER-INSENSITIVE, N5-CLOCK-TIE-1000·AFTER-2001·BEFORE-600001·FUTURE-BEYOND·INVALID-ISO·SLEEP-RESUME·ROLLBACK-RESTART) + **의도 밖 PASS 19**(아래 표, 기준 감소로 계산하지 않음). 남은 63 = 기준 98 − 35 이며 B③ 소유로는 **H4(알려진 단계 미완성, P2-2e2)** 1건. P1 핵심 91/91, B②·B②-R 테스트 89/89, B③ 신규 61 케이스(R2 포함) 모두 통과. 공식 기준 갱신은 Codex 검토 후.
+
+**남은 한계** — CAS 부재(두 worker 동시 실행·외부 저장소 변경 비보장), 실제 MV3 런타임(한 set 원자성·worker 중단 시점·onChanged 순서) 미검증, 실제 쇼핑몰 DOM 의 `oh` 안정성·근거 변화 빈도·coverage 완전성(G0), 1초 이하 역행 구간 순서, popup 재열기 뒤 이전 요청 재사용 없음, `oh:v1` whitelist 밖 새 근거(oh:v2 필요), P2-2d3 이관(품목 대응 reconcile·일반 S1·배송비 사용자 입력 보존·C09·위 19건), P2-2e1(S1 해결·자동 종료 정책), P2-2e2(정상 S1 Excel 차단·H4).
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
