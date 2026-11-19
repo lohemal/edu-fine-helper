@@ -5171,13 +5171,14 @@ test('P2DE-B4-TOMBSTONE-REPEAT-GENERATIONS (B4-08·R9-I2·I22): 같은 ID 삭제
   assert.equal(JSON.stringify(list.slice(0, 2)), JSON.stringify(JSON.parse(snapshots[1])), '2세대 entry 가 바뀜');
   assert.ok(list[1].itemBorn > list[0].deletedSeq - 1 && list[2].itemBorn >= list[1].deletedSeq, '세대 범위가 겹침');
 });
-test('P2DE-B4-UPGRADE-BORN-ZERO (B4-09): born 없는 업그레이드 전 품목의 삭제 기록은 itemBorn 0·metaSchema 1(조정자 기록)로 남는다', async () => {
+test('P2DE-B4-UPGRADE-BORN-ZERO (B4-09): born 없는 업그레이드 전 품목의 삭제 기록은 itemBorn 0·metaSchema 2(조정자 기록, B④-R2 삭제 기록 형식)로 남는다', async () => {
   const storage = createStorage(seedDraft([withM()]));
   const DS = await storeClient(storage);
   await patch(DS, storage, { id: 'a', item: null, baseRev: 0 });
   const t = b4Last(storage, 'a');
   assert.equal(t?.itemBorn, 0);
-  assert.equal(t?.metaSchema, 1);
+  assert.equal(t?.metaSchema, 2);
+  assert.equal(t?.restoration, null, '복원 증거 없는 정상 삭제 기록은 restoration null');
   assert.ok(Number.isInteger(t?.deletedSeq) && t.deletedSeq > 0);
 });
 test('P2DE-B4-QUOTA-FAIL-CLOSED (B4-10·R9-I21): tombstone 포함 draft 쓰기가 계속 QUOTA 면 삭제·tombstone·완료 기록 모두 없음, 요청 대기·blocked', async () => {
@@ -5210,7 +5211,8 @@ test('P2DE-B4-PRIVACY-SCHEMA (B4-46·Q7): tombstone entry 는 계약 whitelist �
   const DS = await storeClient(storage);
   await patch(DS, storage, { id: 'a', item: null, baseRev: 0 });
   const t = b4Last(storage, 'a');
-  assert.deepEqual(Object.keys(t).sort(), ['creation', 'deletedBy', 'deletedSeq', 'extracted', 'group', 'hadMeta', 'itemBorn', 'metaSchema', 'origin', 'provenance', 'source'].sort());
+  assert.deepEqual(Object.keys(t).sort(), ['creation', 'deletedBy', 'deletedSeq', 'extracted', 'group', 'hadMeta', 'itemBorn', 'metaSchema', 'origin', 'provenance', 'restoration', 'source'].sort());
+  assert.equal(t.restoration, null, '복원 증거가 없는 삭제에 restoration 이 생김');
   const text = JSON.stringify(t);
   assert.ok(!text.includes('https://item.example/secret') && !text.includes('"option"') && !text.includes('"totalPrice":1000,"source"'), 'url·사용자 필드가 tombstone 에 들어감');
 });
@@ -5581,8 +5583,8 @@ for (const [label, tomb] of [
 for (const [label, tomb, check] of [
   ['VALID-HADMETA', B4R_TOMB(), item => JSON.stringify(item.origin) === JSON.stringify(meta(null)) && item.provenance === undefined],
   ['VALID-NOMETA', B4R_TOMB({ hadMeta: false, origin: null, extracted: null }), item => item.origin === undefined && item.option === 'SET'],
-  ['VALID-CREATION-PATCH-EDITOR-ADD', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'patch', channel: 'editor-add', createdSeq: 1, metaSchema: 1 } }), item => item.provenance?.creation?.channel === 'editor-add'],
-  ['VALID-CREATION-IMPORT-POPUP-IMPORT', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'import', channel: 'popup-import', createdSeq: 1, metaSchema: 1 } }), item => item.provenance?.creation?.channel === 'popup-import']
+  ['VALID-CREATION-PATCH-EDITOR-ADD', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'patch', channel: 'editor-add', createdSeq: 0, metaSchema: 1 } }), item => item.provenance?.creation?.channel === 'editor-add'],
+  ['VALID-CREATION-IMPORT-POPUP-IMPORT', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'import', channel: 'popup-import', createdSeq: 0, metaSchema: 1 } }), item => item.provenance?.creation?.channel === 'popup-import']
 ]) {
   test(`P2DE-B4R-N2-TOMBSTONE-VALID-CONTROL [${label}] 대조: 의미가 일관된 삭제 기록은 기존과 같이 복원(applied)`, async () => {
     const storage = b4rFixture({ a: [tomb] }, [b4rEntry('a', plain({ option: 'SET' }))]);
@@ -5615,4 +5617,289 @@ test('P2DE-B4R-ENSUREGEN-DISTINCT (§3.13): 현재 형식(gen 있음) 충돌 기
   assert.deepEqual(clone(migrated.items), clone(record.items), '이관이 충돌 의미 정보를 바꿈');
   assert.deepEqual(Object.keys(migrated).filter(key => !(key in record)).sort(), ['gen', 'gen0', 'mig'], '허용되지 않은 이관 필드');
   assert.equal(JSON.stringify(legacy.data.draft.items), itemsBefore, '사용자 데이터가 바뀜');
+});
+
+// ======================= B④-R2: B4R-N3 생성 기록 세대 모순 (Codex B④-R 보고서 §3.2, 사용자 승인 2026-11-19) =======================
+// 승인 규칙: creation.createdSeq 가 있으면 삭제 기록 itemBorn 과 정확히 일치해야 한다. 모순이면 유효한 생성 증거가 아니며 복원 요청 전체 거부, 자동 보정 없음.
+// fixture: itemBorn 2·deletedSeq 4·충돌 항목 baseRev 2(세대 범위 일치), incoming 무메타(T.hadMeta true → T 메타로 복원하는 경로)
+const B4R2_CREATION = (createdSeq, extra = {}) => ({ requestId: 'r1-b4r2-c', opType: 'patch', channel: 'editor-add', createdSeq, metaSchema: 1, ...extra });
+const B4R2_TOMB = creation => B4R_TOMB({ itemBorn: 2, deletedSeq: 4, creation });
+const b4r2Entry = (itemId, incoming) => ({ ...b4rEntry(itemId, incoming), baseRev: 2 });
+for (const [label, createdSeq] of [
+  ['NEGATIVE', -1],
+  ['ZERO-MISMATCH', 0],
+  ['BEFORE-BORN', 1],
+  ['AFTER-BORN', 3],
+  ['AT-DELETE', 4],
+  ['AFTER-DELETE', 5],
+  ['BEYOND-DRAFT-SEQ', 99]
+]) {
+  test(`P2DE-B4R2-N3-CREATION-GENERATION [${label}] (B4R-N3): 생성 기록 createdSeq(${createdSeq}) 가 삭제 기록 itemBorn(2) 과 다르면 생성 증거가 아니다 — 자동 보정 없이 복원 요청 전체 거부(restore-base-missing), 모두 불변`, async () => {
+    const storage = b4rFixture({ a: [B4R2_TOMB(B4R2_CREATION(createdSeq))] }, [b4r2Entry('a', plain({ option: 'SET' }))]);
+    const DS = await storeClient(storage);
+    await b4rAssertRefused(storage, DS, 'CR', { a: 'incoming' }, 'restore-base-missing', label);
+    assert.equal(itemIn(storage), null, `${label}: 품목이 복원됨`);
+  });
+}
+for (const [label, creation] of [
+  ['EXACT-PATCH-EDITOR-ADD', B4R2_CREATION(2)],
+  ['EXACT-IMPORT-POPUP-IMPORT', B4R2_CREATION(2, { opType: 'import', channel: 'popup-import' })]
+]) {
+  test(`P2DE-B4R2-N3-CREATION-GENERATION-CONTROL [${label}] 대조: createdSeq 가 itemBorn 과 정확히 같으면 기존과 같이 복원(applied)하고 생성 기록을 원문 그대로 승계`, async () => {
+    const storage = b4rFixture({ a: [B4R2_TOMB(creation)] }, [b4r2Entry('a', plain({ option: 'SET' }))]);
+    const DS = await storeClient(storage);
+    assert.equal((await resolve(DS, storage, 'CR', { a: 'incoming' })).status, 'applied', label);
+    const item = clone(itemIn(storage));
+    assert.deepEqual(item.provenance?.creation, creation, `${label}: 생성 기록 승계 ${JSON.stringify(item.provenance)}`);
+    assert.equal(item.option, 'SET');
+  });
+}
+test('P2DE-B4R2-N3-NO-CREATION-CONTROL 대조: 생성 기록이 없는 삭제 기록(creation null — 계약 허용)은 기존과 같이 복원(applied), 생성 기록을 만들지 않음', async () => {
+  const storage = b4rFixture({ a: [B4R2_TOMB(null)] }, [b4r2Entry('a', plain({ option: 'SET' }))]);
+  const DS = await storeClient(storage);
+  assert.equal((await resolve(DS, storage, 'CR', { a: 'incoming' })).status, 'applied');
+  const item = clone(itemIn(storage));
+  assert.equal(item.provenance?.creation, undefined);
+  assert.equal(JSON.stringify(item.origin), JSON.stringify(meta(null)));
+});
+test('P2DE-B4R2-N3-MULTI-ONE-CORRUPT (B4R-N3·R9-I14): 두 품목 중 한 품목의 생성 기록만 세대 모순이어도 요청 전체 거부, 유효한 품목도 복원하지 않음', async () => {
+  const storage = b4rFixture({ a: [B4R2_TOMB(B4R2_CREATION(2))], b: [B4R2_TOMB(B4R2_CREATION(-1))] }, [b4r2Entry('a', plain({ option: 'SET' })), b4r2Entry('b', plain({ id: 'b', option: 'SET' }))]);
+  const DS = await storeClient(storage);
+  await b4rAssertRefused(storage, DS, 'CR', { a: 'incoming', b: 'incoming' }, 'restore-base-missing', '두 품목 중 하나 생성 기록 모순');
+  assert.equal(itemIn(storage, 'a'), null, '유효한 품목만 부분 복원됨');
+  assert.equal(itemIn(storage, 'b'), null);
+});
+test('P2DE-B4R2-N3-ENSUREGEN-DISTINCT (§3.13): gen 없는 충돌 기록에서 생성 기록 모순으로 거부되면 이관 필드(v·gen·gen0·mig)만 추가되고 items 등 의미 정보·사용자 데이터·삭제 기록·seq 불변', async () => {
+  const storage = b4rFixture({ a: [B4R2_TOMB(B4R2_CREATION(3))] }, [b4r2Entry('a', plain({ option: 'SET' }))]);
+  const record = clone(storage.data['draftConflict:CR']);
+  delete record.gen; delete record.gen0;
+  await storage.set({ 'draftConflict:CR': record });
+  const before = b4Snapshot(storage);
+  const DS = await storeClient(storage);
+  const result = await resolve(DS, storage, 'CR', { a: 'incoming' });
+  assert.equal(result.status, 'invalid', `거부되지 않음: ${result.status}`);
+  assert.equal(result.code, 'restore-base-missing');
+  const migrated = storage.data['draftConflict:CR'];
+  assert.deepEqual(clone(migrated.items), clone(record.items), '이관이 충돌 의미 정보를 바꿈');
+  assert.deepEqual(Object.keys(migrated).filter(key => !(key in record)).sort(), ['gen', 'gen0', 'mig'], '허용되지 않은 이관 필드');
+  const after = b4Snapshot(storage);
+  for (const field of ['items', 'revs', 'born', 'seq', 'metaTombstone', 'backups']) assert.deepEqual(after[field], before[field], `${field} 가 바뀜`);
+  assert.equal(itemIn(storage), null);
+});
+
+
+// ---- B④-R2: 생성·복원 세대 분리(restoration 계보)·삭제 기록 형식 v2·허용 필드·손상 최신 기록 (§14-7-21 §12, 사용자 결정 Q1~Q7) ----
+const B4R2_V2 = (extra = {}) => B4R_TOMB({ metaSchema: 2, restoration: null, ...extra });
+const B4R2_RESTORATION = (restoredSeq, fromItemBorn, fromDeletedSeq, extra = {}) => ({ requestId: 'r1-b4r2-res', restoredSeq, fromItemBorn, fromDeletedSeq, metaSchema: 1, ...extra });
+const B4R2_OBS = (extra = {}) => ({ requestId: 'r1-b4r2-obs', appliedSeq: 1, extractedAt: '2026-11-19T00:00:00.000Z', clock: 'trusted', receivedAt: '2026-11-19T00:00:01.000Z', oh: 'oh-x', ohv: 1, ...extra });
+const b4r2EntryAt = (itemId, incoming, baseRev) => ({ ...b4rEntry(itemId, incoming), baseRev });
+// 정상 계보(A): 최초 세대 P(1→2, creation createdSeq 1) → 복원 세대 T(3→4, restoration 3 ← 1/2)
+const b4r2Lineage = ({ parent = {}, latest = {}, restoration = {} } = {}) => [
+  B4R2_V2({ itemBorn: 1, deletedSeq: 2, creation: B4R2_CREATION(1), ...parent }),
+  B4R2_V2({ itemBorn: 3, deletedSeq: 4, creation: B4R2_CREATION(1), restoration: B4R2_RESTORATION(3, 1, 2, restoration), ...latest })
+];
+const B4R2_RESTORATION_KEYS = ['fromDeletedSeq', 'fromItemBorn', 'metaSchema', 'requestId', 'restoredSeq'];
+// 실제 경로: 삭제 → 낡은 창 저장(deleted-elsewhere) → incoming 복원
+async function b4r2Cycle(storage, DS, id = 'm') {
+  const rev = storage.data.draft.revs[id];
+  await patch(DS, storage, { id, item: null, baseRev: rev });
+  const conflict = await patch(DS, storage, { id, item: plain({ id, source: '직접 추가', option: `S${rev}` }), baseRev: rev });
+  return resolve(DS, storage, conflict.requestId, { [id]: 'incoming' });
+}
+async function b4r2Added() {
+  const storage = createStorage(seedDraft([]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'm', item: plain({ id: 'm', source: '직접 추가' }), baseRev: null });
+  return { storage, DS, creation: clone(itemIn(storage, 'm').provenance.creation) };
+}
+async function b4r2Applied(tombs, entries, choices, label) {
+  const storage = b4rFixture(tombs, entries);
+  const DS = await storeClient(storage);
+  const result = await resolve(DS, storage, 'CR', choices);
+  assert.equal(result.status, 'applied', `${label}: ${result.status}/${result.code}`);
+  return { storage, result };
+}
+async function b4r2Refused(tombs, entries, choices, label) {
+  const storage = b4rFixture(tombs, entries);
+  const DS = await storeClient(storage);
+  await b4rAssertRefused(storage, DS, 'CR', choices, 'restore-base-missing', label);
+  for (const id of Object.keys(choices)) assert.equal(itemIn(storage, id), null, `${label}: ${id} 가 복원됨`);
+}
+
+test('P2DE-B4R2-LINEAGE-FIRST (Q2·Q3 C): 최초 생성 품목의 삭제 기록은 v2(metaSchema 2)·restoration null·createdSeq = itemBorn', async () => {
+  const { storage, DS, creation } = await b4r2Added();
+  await patch(DS, storage, { id: 'm', item: null, baseRev: storage.data.draft.revs.m });
+  const t = b4Last(storage, 'm');
+  assert.equal(t.metaSchema, 2);
+  assert.equal(t.restoration, null);
+  assert.deepEqual(clone(t.creation), creation);
+  assert.equal(t.creation.createdSeq, t.itemBorn);
+});
+test('P2DE-B4R2-LINEAGE-RESTORE (Q3 C): 삭제 후 복원 — 생성 기록 원문 승계 + 복원 증거(restoredSeq = 새 born, from = 근거 삭제 기록), 복원 증거에 개인정보·사용자 입력·추출 원문 없음', async () => {
+  const { storage, DS, creation } = await b4r2Added();
+  const result = await b4r2Cycle(storage, DS);
+  assert.equal(result.status, 'applied');
+  const [t1] = b4Tombs(storage, 'm');
+  const item = clone(itemIn(storage, 'm'));
+  assert.deepEqual(item.provenance.creation, creation, '생성 기록이 바뀜');
+  assert.deepEqual(item.provenance.restoration, { requestId: result.requestId, restoredSeq: storage.data.draft.born.m, fromItemBorn: t1.itemBorn, fromDeletedSeq: t1.deletedSeq, metaSchema: 1 });
+  assert.deepEqual(Object.keys(item.provenance.restoration).sort(), B4R2_RESTORATION_KEYS);
+  assert.deepEqual(Object.keys(item.provenance).sort(), ['creation', 'restoration'], '복원 품목 provenance 에 허용 밖 필드');
+  const text = JSON.stringify(item.provenance.restoration);
+  assert.ok(!text.includes('직접 추가') && !text.includes('풀') && !text.includes('"option"') && !text.includes('url'), '복원 증거에 사용자 입력·출처·URL 이 들어감');
+});
+test('P2DE-B4R2-LINEAGE-REDELETE-RESTORE (B4R-N3 R2·Q3 A): 복원 → 재삭제 → 재복원이 실제 경로에서 applied, 재삭제 기록은 v2 restoration 으로 직전 세대를 가리킴', async () => {
+  const { storage, DS, creation } = await b4r2Added();
+  assert.equal((await b4r2Cycle(storage, DS)).status, 'applied');
+  assert.equal((await b4r2Cycle(storage, DS)).status, 'applied', '재복원이 거부됨');
+  const [t1, t2] = b4Tombs(storage, 'm');
+  assert.ok(t2.creation.createdSeq !== t2.itemBorn, '전제: 복원 세대(createdSeq ≠ itemBorn)');
+  assert.deepEqual({ restoredSeq: t2.restoration.restoredSeq, fromItemBorn: t2.restoration.fromItemBorn, fromDeletedSeq: t2.restoration.fromDeletedSeq }, { restoredSeq: t2.itemBorn, fromItemBorn: t1.itemBorn, fromDeletedSeq: t1.deletedSeq });
+  assert.deepEqual(clone(itemIn(storage, 'm').provenance.creation), creation);
+});
+test('P2DE-B4R2-LINEAGE-REPEAT (Q1): 4회 반복 삭제·복원 — 매번 applied, 생성 기록 원문 불변, 각 삭제 기록이 직전 세대를 가리키는 계보', async () => {
+  const { storage, DS, creation } = await b4r2Added();
+  for (let round = 1; round <= 4; round++) assert.equal((await b4r2Cycle(storage, DS)).status, 'applied', `${round}회차 복원 거부`);
+  const tombs = b4Tombs(storage, 'm');
+  assert.equal(tombs.length, 4);
+  assert.equal(tombs[0].restoration, null);
+  for (let i = 1; i < tombs.length; i++) {
+    assert.equal(tombs[i].metaSchema, 2);
+    assert.deepEqual(clone(tombs[i].creation), creation, `${i}: 생성 기록이 바뀜`);
+    assert.deepEqual([tombs[i].restoration.restoredSeq, tombs[i].restoration.fromItemBorn, tombs[i].restoration.fromDeletedSeq], [tombs[i].itemBorn, tombs[i - 1].itemBorn, tombs[i - 1].deletedSeq], `${i}: 계보 연결`);
+  }
+  assert.deepEqual(clone(itemIn(storage, 'm').provenance.creation), creation);
+});
+test('P2DE-B4R2-Q3-A-VALID (Q3 A): 생성 기록 + 복원 증거 + 최초 세대까지 이어지는 계보 → applied, 생성 기록 원문·새 복원 증거', async () => {
+  const { storage, result } = await b4r2Applied({ a: b4r2Lineage() }, [b4r2EntryAt('a', plain({ option: 'SET' }), 3)], { a: 'incoming' }, 'A');
+  const item = clone(itemIn(storage));
+  assert.deepEqual(item.provenance.creation, B4R2_CREATION(1));
+  assert.deepEqual(item.provenance.restoration, { requestId: result.requestId, restoredSeq: storage.data.draft.born.a, fromItemBorn: 3, fromDeletedSeq: 4, metaSchema: 1 });
+});
+test('P2DE-B4R2-Q3-B-VALID (Q3 B): v2 생성 기록·복원 증거 모두 없음 → 기존 계약대로 applied, creation·restoration 미작성', async () => {
+  const { storage } = await b4r2Applied({ a: [B4R2_V2()] }, [b4rEntry('a', plain({ option: 'SET' }))], { a: 'incoming' }, 'B');
+  const item = clone(itemIn(storage));
+  assert.equal(item.provenance, undefined);
+  assert.equal(JSON.stringify(item.origin), JSON.stringify(meta(null)));
+});
+test('P2DE-B4R2-Q3-C-VALID (Q3 C): v2 생성 기록만 있고 createdSeq = itemBorn → applied, 생성 기록 원문 + 새 복원 증거', async () => {
+  const { storage, result } = await b4r2Applied({ a: [B4R2_V2({ itemBorn: 2, deletedSeq: 4, creation: B4R2_CREATION(2) })] }, [b4r2EntryAt('a', plain({ option: 'SET' }), 2)], { a: 'incoming' }, 'C');
+  const item = clone(itemIn(storage));
+  assert.deepEqual(item.provenance.creation, B4R2_CREATION(2));
+  assert.deepEqual(item.provenance.restoration, { requestId: result.requestId, restoredSeq: storage.data.draft.born.a, fromItemBorn: 2, fromDeletedSeq: 4, metaSchema: 1 });
+});
+for (const [label, tombs, baseRev] of [
+  ['C-MISMATCH', [B4R2_V2({ itemBorn: 3, deletedSeq: 4, creation: B4R2_CREATION(2) })], 3],
+  ['D-RESTORATION-WITHOUT-CREATION', [B4R2_V2({ itemBorn: 3, deletedSeq: 4, restoration: B4R2_RESTORATION(3, 1, 2) })], 3],
+  ['A-RESTORED-SEQ-NOT-BORN', b4r2Lineage({ restoration: { restoredSeq: 4 } }), 3],
+  ['A-FROM-MISSING', b4r2Lineage({ restoration: { fromItemBorn: 0 } }), 3],
+  ['A-SAME-GENERATION', b4r2Lineage({ parent: { deletedSeq: 3 }, restoration: { fromDeletedSeq: 3 } }), 3],
+  ['A-FROM-RANGE-REVERSED', b4r2Lineage({ parent: { itemBorn: 2, creation: B4R2_CREATION(2) }, latest: { creation: B4R2_CREATION(2) }, restoration: { fromItemBorn: 2 } }), 3],
+  ['A-CREATED-AFTER-FROM', b4r2Lineage({ latest: { creation: B4R2_CREATION(2) } }), 3],
+  ['A-PARENT-CREATION-MISMATCH', b4r2Lineage({ parent: { creation: B4R2_CREATION(1, { requestId: 'r1-other' }) } }), 3],
+  ['A-PARENT-DUPLICATE', [...b4r2Lineage().slice(0, 1), ...b4r2Lineage()], 3],
+  ['A-PARENT-CORRUPT', b4r2Lineage({ parent: { hadMeta: false } }), 3],
+  ['A-PARENT-NOT-ROOT', b4r2Lineage({ parent: { creation: B4R2_CREATION(0), restoration: B4R2_RESTORATION(1, 0, 1) }, latest: { creation: B4R2_CREATION(0) } }), 3],
+  ['RESTORATION-IN-V1', b4r2Lineage({ latest: { metaSchema: 1 } }), 3],
+  ['V2-WITHOUT-RESTORATION-KEY', [(() => { const t = B4R2_V2(); delete t.restoration; return t; })()], 0],
+  ['RESTORATION-EXTRA-KEY', b4r2Lineage({ restoration: { name: '풀' } }), 3],
+  ['RESTORATION-MISSING-KEY', b4r2Lineage({ restoration: { requestId: undefined } }).map(t => JSON.parse(JSON.stringify(t))), 3],
+  ['METASCHEMA-3', [B4R2_V2({ metaSchema: 3 })], 0]
+]) {
+  test(`P2DE-B4R2-LINEAGE-CORRUPT [${label}] (Q1·Q2·Q3·Q5): 생성·복원 증거·계보·형식 버전이 모순이면 자동 보정·다른 기록 대체 없이 복원 요청 전체 거부(restore-base-missing), 모두 불변`, async () => {
+    await b4r2Refused({ a: tombs }, [b4r2EntryAt('a', plain({ option: 'SET' }), baseRev)], { a: 'incoming' }, label);
+  });
+}
+test('P2DE-B4R2-LINEAGE-MULTI-ONE-CORRUPT (Q1·R9-I14): 두 품목 중 한 품목의 계보만 끊겨도 요청 전체 거부, 정상 계보 품목도 복원하지 않음', async () => {
+  await b4r2Refused({ a: b4r2Lineage(), b: b4r2Lineage({ parent: { creation: B4R2_CREATION(1, { requestId: 'r1-other' }) } }) }, [b4r2EntryAt('a', plain({ option: 'SET' }), 3), b4r2EntryAt('b', plain({ id: 'b', option: 'SET' }), 3)], { a: 'incoming', b: 'incoming' }, '두 품목 중 하나 계보 손상');
+});
+for (const [label, tomb] of [
+  ['PROVENANCE-HIDDEN-CREATION', B4R2_V2({ provenance: B4R2_OBS({ creation: B4R2_CREATION(0) }) })],
+  ['PROVENANCE-NAME-URL', B4R2_V2({ provenance: B4R2_OBS({ name: '비공개 품명', url: 'https://item.example/secret' }) })],
+  ['CREATION-EXTRA-FIELD', B4R2_V2({ creation: B4R2_CREATION(0, { name: '비공개 품명' }) })],
+  ['DELETEDBY-EXTRA-FIELD', B4R2_V2({ deletedBy: { requestId: 'r1-b4r-del', opType: 'patch', cause: 'editor-delete', name: '비공개 품명' } })],
+  ['ENTRY-EXTRA-FIELD', B4R2_V2({ name: '비공개 품명' })]
+]) {
+  test(`P2DE-B4R2-Q4-BYPASS [${label}] (Q4·N3-b): 허용 필드 밖 값(숨긴 생성 기록·품명·URL)이 있는 삭제 기록은 증거가 아니다 — 다른 필드를 통한 우회 승계 없이 전체 거부`, async () => {
+    await b4r2Refused({ a: [tomb] }, [b4rEntry('a', plain({ option: 'SET' }))], { a: 'incoming' }, label);
+  });
+}
+test('P2DE-B4R2-Q4-WHITELIST-CONTROL 대조 (N3-b): 유효한 관측 provenance 는 관측 7필드만 승계(편집기 삭제 원인)', async () => {
+  const { storage } = await b4r2Applied({ a: [B4R2_V2({ provenance: B4R2_OBS() })] }, [b4rEntry('a', plain({ option: 'SET' }))], { a: 'incoming' }, 'WHITELIST');
+  assert.deepEqual(clone(itemIn(storage).provenance), B4R2_OBS());
+});
+test('P2DE-B4R2-Q4-CORRUPT-CREATION-PRESERVED (Q4): 손상된 생성 기록을 가진 품목을 삭제하면 원문 그대로 삭제 기록에 남고(빈 값 치환 없음) 그 기록으로는 복원 전체 거부', async () => {
+  const corrupt = { requestId: 'r1-b4r2-c', opType: 'patch', channel: 'popup-import', createdSeq: 0, metaSchema: 1 };
+  const storage = createStorage(seedDraft([plain({ id: 'a', source: '직접 추가', provenance: { creation: corrupt } })]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'a', item: null, baseRev: 0 });
+  assert.deepEqual(clone(b4Last(storage, 'a').creation), corrupt, '손상 생성 기록이 수정·제거됨');
+  const conflict = await patch(DS, storage, { id: 'a', item: plain({ id: 'a', source: '직접 추가', option: 'SET' }), baseRev: 0 });
+  await b4rAssertRefused(storage, DS, conflict.requestId, { a: 'incoming' }, 'restore-base-missing', '손상 생성 기록');
+  assert.equal(itemIn(storage, 'a'), null);
+});
+for (const [label, tomb] of [
+  ['HADMETA-MISMATCH', B4R2_V2({ hadMeta: false })],
+  ['CREATION-GENERATION', B4R2_V2({ creation: B4R2_CREATION(1) })],
+  ['FORMAT-VERSION', B4R2_V2({ metaSchema: 1 })]
+]) {
+  test(`P2DE-B4R2-N3C-META-INCOMING [${label}] (N3-c): 최신 삭제 기록이 손상이면 incoming 에 식별 메타가 있어도 기록 없음(L2)으로 취급하지 않고 전체 거부`, async () => {
+    await b4r2Refused({ a: [tomb] }, [b4rEntry('a', withM({ option: 'SET' }))], { a: 'incoming' }, label);
+  });
+}
+test('P2DE-B4R2-N3C-EMPTY-LIST-CONTROL 대조 (N3-c): 삭제 기록 목록이 빈 배열이면 기존대로 incoming 식별 메타로 복원(L2, 승계 없음)', async () => {
+  const { storage } = await b4r2Applied({ a: [] }, [b4rEntry('a', withM({ option: 'SET' }))], { a: 'incoming' }, 'EMPTY');
+  assert.equal(itemIn(storage).provenance, undefined);
+});
+for (const [label, appliedSeq] of [['AT-DELETE', 4], ['ZERO', 0], ['NEGATIVE', -1], ['FUTURE', 9]]) {
+  test(`P2DE-B4R2-L1-APPLIEDSEQ [${label}] (L1): 관측 provenance appliedSeq(${appliedSeq}) 가 1 이상·삭제 세대 미만이 아니면 증거가 아니다 — 승계 없이 전체 거부`, async () => {
+    await b4r2Refused({ a: [B4R2_V2({ itemBorn: 2, deletedSeq: 4, provenance: B4R2_OBS({ appliedSeq }) })] }, [b4r2EntryAt('a', plain({ option: 'SET' }), 2)], { a: 'incoming' }, label);
+  });
+}
+test('P2DE-B4R2-L1-BEFORE-BORN-CONTROL 대조 (L1): appliedSeq < itemBorn(복원 품목이 이전 세대 관측을 승계한 정상 경우)은 허용·원문 승계', async () => {
+  const { storage } = await b4r2Applied({ a: [B4R2_V2({ itemBorn: 2, deletedSeq: 4, provenance: B4R2_OBS({ appliedSeq: 1 }) })] }, [b4r2EntryAt('a', plain({ option: 'SET' }), 2)], { a: 'incoming' }, 'BEFORE-BORN');
+  assert.equal(itemIn(storage).provenance?.appliedSeq, 1);
+});
+test('P2DE-B4R2-L3-ORDER (L3): 삭제 기록 목록 순서가 뒤바뀌어(이전 기록의 삭제 세대 > 최신 기록의 생성 세대) 오래된 세대를 최신으로 오인할 수 있으면 전체 거부', async () => {
+  await b4r2Refused({ a: [B4R2_V2({ itemBorn: 3, deletedSeq: 4 }), B4R2_V2({ itemBorn: 0, deletedSeq: 2 })] }, [b4rEntry('a', plain({ option: 'SET' }))], { a: 'incoming' }, 'ORDER');
+});
+test('P2DE-B4R2-L3-SAME-SEQ-CONTROL 대조 (L3): 이전 기록의 삭제 세대 = 최신 기록의 생성 세대(가져오기 교체의 같은 id 재사용)는 정상 — applied', async () => {
+  await b4r2Applied({ a: [B4R2_V2({ itemBorn: 0, deletedSeq: 2 }), B4R2_V2({ itemBorn: 2, deletedSeq: 4 })] }, [b4r2EntryAt('a', plain({ option: 'SET' }), 2)], { a: 'incoming' }, 'SAME-SEQ');
+});
+test('P2DE-B4R2-L4-FUTURE-SEQ (L4): 삭제 세대가 현재 draft.seq 보다 미래인 삭제 기록은 증거가 아니다 — 전체 거부', async () => {
+  await b4r2Refused({ a: [B4R2_V2({ itemBorn: 0, deletedSeq: 9 })] }, [b4rEntry('a', plain({ option: 'SET' }))], { a: 'incoming' }, 'FUTURE');
+});
+test('P2DE-B4R2-F1-COMPAT (Q2·Q6): v1 첫 세대 기록(createdSeq = itemBorn)은 그대로 복원(생성 기록 승계 + 새 복원 증거), v1 복원 연쇄 기록(createdSeq ≠ itemBorn)은 거부·불변', async () => {
+  const { storage, result } = await b4r2Applied({ a: [B4R_TOMB({ creation: B4R2_CREATION(0) })] }, [b4rEntry('a', plain({ option: 'SET' }))], { a: 'incoming' }, 'V1-FIRST');
+  assert.deepEqual(clone(itemIn(storage).provenance), { creation: B4R2_CREATION(0), restoration: { requestId: result.requestId, restoredSeq: storage.data.draft.born.a, fromItemBorn: 0, fromDeletedSeq: 2, metaSchema: 1 } });
+  await b4r2Refused({ a: [B4R_TOMB({ itemBorn: 3, deletedSeq: 4, creation: B4R2_CREATION(1) })] }, [b4r2EntryAt('a', plain({ option: 'SET' }), 3)], { a: 'incoming' }, 'V1-CHAIN');
+});
+test('P2DE-B4R2-Q6-LEGACY-CHAIN-ITEM (Q6): 지난 개발 코드가 복원한 품목(restoration 없이 born ≠ createdSeq)을 삭제하면 그 기록으로는 복원 거부 — 추정 이관·자동 보정 없음, 데이터 불변', async () => {
+  const item = plain({ id: 'm', source: '직접 추가', provenance: { creation: B4R2_CREATION(1) } });
+  const storage = createStorage({ draft: { items: [item], updatedAt: 't', seq: 4, revs: { m: 4 }, born: { m: 4 } } });
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 'm', item: null, baseRev: 4 });
+  const t = b4Last(storage, 'm');
+  assert.deepEqual([t.metaSchema, t.restoration, t.creation?.createdSeq, t.itemBorn], [2, null, 1, 4], '전제: v2·복원 증거 없음·세대 불일치');
+  const conflict = await patch(DS, storage, { id: 'm', item: plain({ id: 'm', source: '직접 추가', option: 'SET' }), baseRev: 4 });
+  await b4rAssertRefused(storage, DS, conflict.requestId, { m: 'incoming' }, 'restore-base-missing', '이전 개발 코드 복원 품목');
+  assert.equal(itemIn(storage, 'm'), null);
+});
+test('P2DE-B4R2-UNCHANGED-PRESERVES-RESTORATION (§12 unchanged): B③ unchanged 로 관측 provenance 가 전진해도 creation·restoration 모두 그대로', async () => {
+  const { storage, DS, t } = await b4Imported();
+  const id = '[테스트] 상품701';
+  const draft = clone(storage.data.draft);
+  const target = draft.items.find(entry => entry.id === id);
+  const restoration = { requestId: 'r1-b4r2-res', restoredSeq: draft.born[id], fromItemBorn: 0, fromDeletedSeq: 1, metaSchema: 1 };
+  target.provenance.restoration = restoration;
+  await storage.set({ draft });
+  const creation = clone(target.provenance.creation);
+  const same = await b3Op(extract(twoProducts([701])), { requestMs: t + 9000, extractedMs: t + 8500, tag: 'b4r2same', baseSeq: storage.data.draft.seq });
+  same.items.forEach(item => { item.id = item.name; });
+  await DS.submit(same);
+  await settle(storage);
+  assert.equal(storage.data.draft.opResults[same.requestId]?.unchanged, true, '전제: unchanged');
+  assert.equal(itemIn(storage, id).provenance.requestId, same.requestId, '전제: 관측 전진');
+  assert.deepEqual(clone(itemIn(storage, id).provenance.creation), creation, 'unchanged 전진이 생성 기록을 지움');
+  assert.deepEqual(clone(itemIn(storage, id).provenance.restoration), restoration, 'unchanged 전진이 복원 증거를 지움');
 });
