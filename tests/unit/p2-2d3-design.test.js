@@ -225,3 +225,163 @@ test('P2DE-D3-CONTROL-MIXED-PROVENANCE-HOLD 대조 (Q6·C34): 출처 혼합 쇼�
   assert.deepEqual(clone(storage.data.draft.items), before, '보류인데 품목이 바뀜');
   assert.equal(storage.data.draft.items.find(item => item.id === 'noprov').provenance, undefined, '출처 없는 행에 provenance 를 추정해 만듦');
 });
+
+// ======================= P2-2d3 d3-1: 요청 형식 6분류·S3·팝업 동일 스냅샷 (§14-7-26 2절·5절·15절, 사용자 결정 2026-11-20) =======================
+// 신규 형식 요청(계약 형식): complete=false 면 partial:'preview'
+const newOp = (ex, opts) => { const op = importOp(ex, opts); if (op.complete === false) op.partial = 'preview'; return op; };
+const D31_CART = (price = '3,000원') => gCart([gSeller([gCard({ code: 9401, name: '[테스트] 볼펜', price })])]);
+async function d31Base() {
+  const { storage, DS } = await firstImport(D31_CART());
+  const draft = clone(storage.data.draft);
+  draft.items.find(item => !item.shipping).option = 'BOX'; // 사용자 입력
+  await storage.set({ draft });
+  return { storage, DS };
+}
+const resultOf = (storage, requestId) => ({ done: storage.data.draft.done?.[requestId], result: storage.data.draft.opResults?.[requestId] });
+function assertNoEffect(storage, before, label) {
+  const after = snapshot(storage);
+  for (const field of ['items', 'revs', 'born', 'seq', 'openConflicts', 'openIdentityReviews', 'keys']) assert.deepEqual(after[field], before[field], `${label}: ${field} 가 바뀜`);
+}
+for (const [label, mutate] of [
+  ['SEEN-MISSING', op => { delete op.seen; }],
+  ['COMPLETE-MISSING', op => { delete op.complete; }],
+  ['COMPLETE-FALSE-NO-PARTIAL', op => { op.complete = false; }],
+  ['PARTIAL-ONLY', op => { delete op.seen; delete op.complete; op.partial = 'preview'; }]
+]) {
+  test(`P2DE-D3-1-FIELDS-INCOMPLETE [${label}] (②): 신규 필드가 일부만 있는 가져오기 요청은 invalid(import-fields-incomplete) — 효과·importStatus 없음, S3 와 섞지 않음`, async () => {
+    const { storage, DS } = await d31Base();
+    const before = snapshot(storage);
+    const op = newOp(extract(D31_CART('3,500원')), { at: T0 + 1500, tag: 'inc', baseSeq: storage.data.draft.seq });
+    mutate(op);
+    await submit(storage, DS, op);
+    const { done } = resultOf(storage, op.requestId);
+    assert.equal(done?.s, 'invalid', `${label}: ${JSON.stringify(done)}`);
+    assert.equal(done?.e, 'import-fields-incomplete');
+    assertNoEffect(storage, before, label);
+    assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined, `${label}: invalid 인데 S3 상태 기록`);
+  });
+}
+for (const [label, mutate] of [
+  ['SEEN-NOT-ARRAY', op => { op.seen = 'x'; }],
+  ['COMPLETE-NOT-BOOLEAN', op => { op.complete = 'yes'; }],
+  ['SEEN-EXTRA-KEY', op => { op.seen = op.seen.map(entry => ({ ...entry, name: '[테스트] 볼펜' })); }],
+  ['PARTIAL-UNKNOWN', op => { op.complete = false; op.partial = 'all'; }]
+]) {
+  test(`P2DE-D3-1-FIELDS-INVALID [${label}] (③): 신규 필드 형식 오류는 invalid(import-fields-invalid) — 효과·importStatus 없음`, async () => {
+    const { storage, DS } = await d31Base();
+    const before = snapshot(storage);
+    const op = newOp(extract(D31_CART('3,500원')), { at: T0 + 1500, tag: 'bad', baseSeq: storage.data.draft.seq });
+    mutate(op);
+    await submit(storage, DS, op);
+    const { done } = resultOf(storage, op.requestId);
+    assert.equal(done?.s, 'invalid', `${label}: ${JSON.stringify(done)}`);
+    assert.equal(done?.e, 'import-fields-invalid');
+    assertNoEffect(storage, before, label);
+    assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined);
+  });
+}
+for (const [label, mutate] of [
+  ['COMPLETE-WITHOUT-COVERAGE', op => { op.coverage = { ...op.coverage, complete: false }; }],
+  ['COMPLETE-WITH-PARTIAL', op => { op.partial = 'preview'; }],
+  ['SELECTED-NOT-IN-SEEN', op => { op.seen = op.seen.map(entry => ({ ...entry, selected: false })); }],
+  ['SEEN-OTHER-PRODUCT', op => { op.seen = op.seen.map(entry => ({ ...entry, origin: { ...entry.origin, product: 'goodscode:1' } })); }]
+]) {
+  test(`P2DE-D3-1-CONTRADICTION-S3 [${label}] (⑤): 형식은 정상이나 관측 의미가 모순되면 S3 — 품목·사용자 입력·rev 무변경, importStatus incomplete, invalid 아님`, async () => {
+    const { storage, DS } = await d31Base();
+    const before = snapshot(storage);
+    const op = newOp(extract(D31_CART('3,500원')), { at: T0 + 1500, tag: 'mod', baseSeq: storage.data.draft.seq });
+    mutate(op);
+    await submit(storage, DS, op);
+    const { done, result } = resultOf(storage, op.requestId);
+    assert.equal(done?.s, 'applied', `${label}: S3 는 invalid 가 아님 ${JSON.stringify(done)}`);
+    assert.equal(result?.importStatus, 'incomplete', `${label}: S3 결과 표시 없음`);
+    assert.equal(storage.data.draft.importStatus?.['G마켓']?.state, 'incomplete');
+    for (const field of ['items', 'revs', 'born', 'openConflicts', 'openIdentityReviews']) assert.deepEqual(snapshot(storage)[field], before[field], `${label}: ${field} 가 바뀜`);
+  });
+}
+test('P2DE-D3-1-COMPLETE-FALSE-S3-THEN-CLEAR (④·SI9): 정상 신규 형식 complete=false 는 S3(목록·사용자 입력·rev 무변경, importStatus·경고 이력), 이후 같은 쇼핑몰 완전 판독 적용에서 S3 해제', async () => {
+  const { storage, DS } = await d31Base();
+  const before = snapshot(storage);
+  const op = newOp(extract(D31_CART('3,500원')), { at: T0 + 1500, tag: 's3', baseSeq: storage.data.draft.seq, complete: false });
+  await submit(storage, DS, op);
+  for (const field of ['items', 'revs', 'born']) assert.deepEqual(snapshot(storage)[field], before[field], `S3 인데 ${field} 가 바뀜`);
+  assert.equal(storage.data.draft.importStatus?.['G마켓']?.state, 'incomplete');
+  assert.equal(storage.data.draft.importStatus['G마켓'].requestId, op.requestId);
+  assert.ok((storage.data.draft.importWarnings || []).some(warning => warning.requestId === op.requestId), 'S3 경고 이력 없음');
+  const full = newOp(extract(D31_CART('3,500원')), { at: T0 + 3000, tag: 'full', baseSeq: storage.data.draft.seq });
+  await submit(storage, DS, full);
+  assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined, '완전 판독 적용 뒤에도 S3 가 남음');
+});
+test('P2DE-D3-1-COMPLETE-TRUE-APPLIES 대조 (⑥): 정상 신규 형식 complete=true 는 기존 적용 경로로 처리(새 품목 추가, S3 없음)', async () => {
+  const { storage, DS } = await firstImport(D31_CART());
+  const op = newOp(extract(gCart([gSeller([gCard({ code: 9401, name: '[테스트] 볼펜' }), gCard({ code: 9402, name: '[테스트] 지우개' })])])), { at: T0 + 1500, tag: 'ok', baseSeq: storage.data.draft.seq });
+  assert.equal((await submit(storage, DS, op)).status, 'applied');
+  assert.ok(products(storage).some(item => item.name === '[테스트] 지우개'), '완전 판독 새 품목이 추가되지 않음');
+  assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined);
+});
+test('P2DE-D3-1-LEGACY-FORMAT 대조 (①): 이전 형식(seen·complete·partial 없음) 요청은 기존 계약 경로 — 새 품목 추가, S3·invalid 아님', async () => {
+  const { storage, DS } = await firstImport(D31_CART());
+  const op = newOp(extract(gCart([gSeller([gCard({ code: 9401, name: '[테스트] 볼펜' }), gCard({ code: 9403, name: '[테스트] 자' })])])), { at: T0 + 1500, tag: 'old', baseSeq: storage.data.draft.seq });
+  delete op.seen; delete op.complete; delete op.partial;
+  assert.equal((await submit(storage, DS, op)).status, 'applied');
+  assert.ok(products(storage).some(item => item.name === '[테스트] 자'), '이전 형식 요청이 기존 경로로 처리되지 않음');
+  assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined);
+});
+test('P2DE-D3-1-HASH-MISMATCH 대조 (B①): 적용된 신규 형식 요청과 같은 requestId 로 seen 을 지운(이전 형식으로 위장한) 재전송은 변형 거부 — 원본 결과·품목 불변', async () => {
+  const { storage, DS } = await firstImport(D31_CART());
+  const op = newOp(extract(D31_CART('3,500원')), { at: T0 + 1500, tag: 'orig', baseSeq: storage.data.draft.seq });
+  await submit(storage, DS, op);
+  const done = clone(storage.data.draft.done[op.requestId]);
+  const items = clone(storage.data.draft.items);
+  const disguised = clone(op);
+  delete disguised.seen; delete disguised.complete;
+  const result = await submit(storage, DS, disguised);
+  assert.equal(result.status, 'rejected', `위장 재전송: ${result.status}`);
+  const { x, ...kept } = clone(storage.data.draft.done[op.requestId]); // x = B① 변형 격리 기록(추가만 허용)
+  assert.deepEqual(kept, done, '원본 완료 기록(t·h·hv·s)이 바뀜');
+  assert.ok(x && Object.keys(x).length === 1, '위장 재전송이 변형으로 기록되지 않음');
+  assert.deepEqual(clone(storage.data.draft.items), items, '품목이 바뀜');
+});
+test('P2DE-D3-1-POPUP-COMPLETE-PRODUCER (Q3·Q4): 완전 판독 근거가 있으면 팝업 요청은 seen(배열)·complete:true 를 담고 partial 은 없다(생산자는 항상 신규 형식)', async () => {
+  const op = await popupOp(D31_CART());
+  assert.ok(op, '전제: 요청 기록');
+  assert.ok(Array.isArray(op.seen), 'seen 없음');
+  assert.equal(op.complete, true);
+  assert.equal(op.partial, undefined);
+});
+test('P2DE-D3-1-POPUP-SNAPSHOT-TWO-CLICKS (R10-I14·B③ Q8): 가져오기를 연달아 눌러 추출 결과가 달라져도 저장되는 요청의 seen·items·oh 는 한 추출 결과에서 나온 것이다', async () => {
+  const exA = { ok: true, ...extract(gCart([gSeller([gCard({ code: 9411, name: '[테스트] A 상품' })])])) };
+  const exB = { ok: true, ...extract(gCart([gSeller([gCard({ code: 9412, name: '[테스트] B 상품' }), gCard({ code: 9413, name: '[테스트] B 둘째', checked: false })])])) };
+  const storage = createStorage();
+  const popup = await openPopup(storage, exA);
+  let n = 0;
+  popup.window.chrome.tabs.sendMessage = async () => clone(n++ % 2 ? exB : exA);
+  popup.startImport(); popup.startImport();
+  await popup.settle();
+  await settle(storage);
+  const ops = storage.writes.flatMap(w => Object.entries(w).filter(([key, value]) => key.startsWith('draftOp:') && value?.type === 'import').map(([, value]) => value));
+  assert.ok(ops.length >= 1, '전제: 저장된 가져오기 요청');
+  for (const op of ops) {
+    const source = [exA, exB].find(ex => JSON.stringify(op.items.map(item => item.name)) === JSON.stringify(ex.items.filter(item => item.selected).map(item => item.name)));
+    assert.ok(source, 'items 가 어느 한 추출 결과의 선택 품목과도 같지 않음');
+    assert.deepEqual(op.seen, seenOf(source), 'seen 이 items 와 다른 추출 결과에서 나옴');
+    assert.equal(op.oh, await popup.window.HelperUtils.ohOf(clone(source)), 'oh 가 items 와 다른 추출 결과에서 나옴');
+  }
+  popup.close();
+});
+test('P2DE-D3-1-ORIGIN-PRODUCT-MISSING (D3-Q1, d3-2 소유 — d3-1 에서도 실패가 정상): 완전 판독 요청의 새 품목에 origin.product 가 없으면 목록에 넣지 않고 S1(origin-product-missing)에 원문 보존, 기존 품목·사용자 입력 무변경', async () => {
+  const { storage, DS } = await d31Base();
+  const before = snapshot(storage);
+  const ex = extract(D31_CART());
+  ex.items.push({ id: 'noorigin', selected: true, name: '[테스트] 식별 없음', option: 'EA', optionText: '빨강', quantity: 2, totalPrice: 4000, source: 'G마켓', url: '' });
+  const op = newOp(ex, { at: T0 + 1500, tag: 'nop', baseSeq: storage.data.draft.seq });
+  await submit(storage, DS, op);
+  assert.ok(!products(storage).some(item => item.name === '[테스트] 식별 없음'), 'origin.product 없는 새 품목이 목록에 자동 추가됨');
+  const original = before.items.find(item => !item.shipping);
+  assert.deepEqual(clone(products(storage).find(item => item.id === original.id)), original, '기존 품목·사용자 입력이 바뀜');
+  const groups = openS1(storage).flatMap(entry => groupsOf(entry.detail));
+  const group = groups.find(g => g?.reason === 'origin-product-missing');
+  assert.ok(group, 'S1(origin-product-missing) 없음');
+  const kept = (group.incoming || []).find(item => item.name === '[테스트] 식별 없음');
+  assert.ok(kept && kept.quantity === 2 && kept.totalPrice === 4000 && kept.optionText === '빨강' && kept.source === 'G마켓', 'S1 에 새 품목 원문(수량·금액·옵션·출처)이 보존되지 않음');
+});

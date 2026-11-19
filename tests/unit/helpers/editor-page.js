@@ -261,7 +261,13 @@ async function openPopup(storage, extraction, { url = 'https://cart.gmarket.co.k
     close() { for (const fn of ownListeners) storage.listeners.delete(fn); }
   };
 }
-const extraction = (mall, items) => ({ ok: true, mall, detectedLinks: items.length, detectedRoots: items.length, namedItems: items.length, pricedItems: items.length, items });
+// P2-2d3 d3-1(E10, 사용자 승인 2026-11-20): 정상 합성 추출 결과에 실제 추출기 coverage 구조의 최소 완전 판독 근거를 붙인다
+//  (content/extractors/gmarket.js·elevenst.js 의 coverage 필드와 같은 이름). origin 은 붙이지 않는다. { coverage: null } 이면 coverage 없음.
+const syntheticCoverage = items => {
+  const products = items.filter(item => !item.shipping).length;
+  return { links: products, cards: products, roots: products, items: products, excluded: [], unread: [], mergedCards: 0, rowEvidence: 'quantity-controls', rowControls: products, nestedCards: 0, complete: products > 0, products: [] };
+};
+const extraction = (mall, items, { coverage = syntheticCoverage(items) } = {}) => ({ ok: true, mall, detectedLinks: items.length, detectedRoots: items.length, namedItems: items.length, pricedItems: items.length, items, ...(coverage ? { coverage } : {}) });
 const product = (id, name, source, extra = {}) => ({ id, selected: true, name, option: 'EA', quantity: 1, totalPrice: 1000, source, url: '', ...extra });
 // 장바구니 다시 가져오기 결과 (G마켓 품목을 새 품목으로 교체)
 const GMARKET_IMPORT = () => extraction('G마켓', [
