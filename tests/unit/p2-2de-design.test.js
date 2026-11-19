@@ -4945,3 +4945,109 @@ test('P2DE-B3-POPUP-HOLD-GUIDANCE (R2): 관측 순서 보류에서만 재시도�
   }
   assert.ok(/저장했습니다/.test(savedText) && /변경 사항이 없습니다/.test(sameText) && /저장 실패/.test(errorText), '전제: 상태별 문구');
 });
+
+
+// ======================= B③-R: B3-N1 같은 쇼핑몰 provenance 혼재 — 출처 없는 기존 품목 삭제 방지 (Codex B③ 보고서 §12) =======================
+// 현재 쇼핑몰 품목에 provenance 가 있는 행(관측에서 온 행)과 없는 행(사용자 직접·업그레이드 전 행)이 섞이면, 새 관측이 출처 없는 행을
+// 포함하는지(품목 대응)는 P2-2d3 없이 증명할 수 없다 → 요청 전체 보류(S1). 허용되는 변경: seq·draft.updatedAt·done·opResults·
+// clockMark·openIdentityReviews 포인터·S1 상세(draftIdentityReview:*). 품목 데이터·사용자 입력·provenance·rev·born 은 불변.
+async function n1Mixed({ extra = [] } = {}) {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const t = Date.now() - 3 * 3600000;
+  const first = await b3Op(B3_CART_3000(), { requestMs: t, extractedMs: t - 500, tag: 'n1first' });
+  first.items.forEach((item, index) => { item.id = `obs-${index}`; });
+  assert.equal((await DS.submit(first)).status, 'applied');
+  await settle(storage);
+  // 출처 없는 같은 쇼핑몰 행(사용자 직접 입력·업그레이드 전 행) — rev ≤ 다음 요청의 baseSeq 라 P1 교체 대상
+  const draft = clone(storage.data.draft);
+  const seq = draft.seq;
+  for (const item of [plain({ id: 'p2', name: '사용자 직접 행', source: 'G마켓', option: '사용자 규격', totalPrice: 4200 }), ...extra]) {
+    draft.items.push(item);
+    draft.revs[item.id] = seq;
+    draft.born = { ...(draft.born || {}), [item.id]: seq };
+  }
+  await storage.set({ draft });
+  return { storage, DS, t };
+}
+function n1Allowed(before, after) {
+  // 허용 목록 밖 draft 필드는 그대로여야 한다
+  const strip = draft => { const { seq, updatedAt, done, opResults, clockMark, openIdentityReviews, appliedOps, ...rest } = clone(draft); return rest; };
+  return JSON.stringify(strip(before)) === JSON.stringify(strip(after));
+}
+async function n1AssertHeld(ctx, op, label) {
+  const beforeDraft = clone(ctx.storage.data.draft);
+  const beforeKeys = Object.keys(ctx.storage.data).filter(key => !key.startsWith('draftIdentityReview:') && key !== 'draft' && key !== 'draftQueueStatus' && !key.startsWith('draftOp:')).sort();
+  const result = await ctx.DS.submit(op);
+  await settle(ctx.storage);
+  const after = ctx.storage.data.draft;
+  assert.notEqual(storage_status(result), 'applied-effect', `${label}: 효과 적용(applied)으로 처리됨 — 출처 없는 행 ${itemIn(ctx.storage, 'p2') ? '남음' : '삭제됨'}`);
+  assert.deepEqual(clone(after.items), clone(beforeDraft.items), `${label}: 품목 데이터가 바뀜(삭제·사용자 입력·provenance)`);
+  assert.deepEqual(clone(after.revs), clone(beforeDraft.revs), `${label}: rev 가 바뀜`);
+  assert.ok(itemIn(ctx.storage, 'p2'), `${label}: 출처 없는 기존 품목이 삭제됨`);
+  assert.ok(n1Allowed(beforeDraft, after), `${label}: S1 허용 목록 밖 draft 필드가 바뀜`);
+  assert.deepEqual(Object.keys(ctx.storage.data).filter(key => !key.startsWith('draftIdentityReview:') && key !== 'draft' && key !== 'draftQueueStatus' && !key.startsWith('draftOp:')).sort(), beforeKeys, `${label}: S1 밖 저장 키가 바뀜`);
+  assert.equal(after.opResults[op.requestId]?.observation, 'out-of-order', `${label}: 보류 표시 없음(잘못된 적용 기록)`);
+  assert.notEqual(after.opResults[op.requestId]?.unchanged, true);
+  assert.equal(after.done[op.requestId]?.s, 'applied', `${label}: 보류 S1 의 완료 기록`);
+  const pointer = after.openIdentityReviews?.[op.requestId];
+  assert.ok(pointer && ctx.storage.data[`draftIdentityReview:${op.requestId}:${pointer.gen}`]?.reason === 'observation-out-of-order', `${label}: S1 보류 기록 없음`);
+  assert.ok(Number.isFinite(Date.parse(after.clockMark?.lastReceivedAt)), `${label}: clockMark 갱신 없음`);
+}
+const storage_status = result => (result.status === 'applied' && !result.observation && !result.unchanged ? 'applied-effect' : result.status);
+test('P2DE-B3R-N1-MIXED-NEWER-MISSING (B3-N1): provenance 혼재 + 출처 없는 행이 빠진 더 새 관측 → 적용(출처 없는 행 삭제) 대신 전체 보류(S1), 품목·사용자 입력·rev·provenance 불변', async () => {
+  const ctx = await n1Mixed();
+  const op = await b3Op(B3_CART_3500(), { requestMs: ctx.t + 5000, extractedMs: ctx.t + 4500, tag: 'n1newer', baseSeq: ctx.storage.data.draft.seq });
+  await n1AssertHeld(ctx, op, '혼재 + 누락 + 값 변경');
+});
+test('P2DE-B3R-N1-CONTROL-MIXED-SAME-OBSERVATION (대조 2): provenance 혼재 + 관측 있는 행과 같은 관측(출처 없는 행만 빠짐) → unchanged 아님, 전체 보류(출처 없는 행의 관측 정보가 없어 같은 관측을 증명할 수 없음)', async () => {
+  const ctx = await n1Mixed();
+  const op = await b3Op(B3_CART_3000(), { requestMs: ctx.t + 5000, extractedMs: ctx.t + 4500, tag: 'n1same', baseSeq: ctx.storage.data.draft.seq });
+  await n1AssertHeld(ctx, op, '혼재 + 같은 관측');
+});
+test('P2DE-B3R-N1-CONTROL-MIXED-INCLUDES-ALL (대조 5): provenance 혼재 + 새 관측에 출처 없는 행과 같은 이름의 상품까지 포함 → 품목 대응 없이 안전을 증명할 수 없으므로 전체 보류', async () => {
+  const ctx = await n1Mixed();
+  const ex = B3_CART_3000();
+  ex.items.push({ ...clone(ex.items.find(item => !item.shipping)), id: 'x-p2', name: '사용자 직접 행', totalPrice: 4200, extracted: { name: '사용자 직접 행', quantity: 1, quantityStatus: '', totalPrice: 4200 }, origin: { ...clone(ex.items.find(item => !item.shipping).origin), product: 'goodscode:p2' } });
+  const op = await b3Op(ex, { requestMs: ctx.t + 5000, extractedMs: ctx.t + 4500, tag: 'n1incl', baseSeq: ctx.storage.data.draft.seq });
+  await n1AssertHeld(ctx, op, '혼재 + 모두 포함');
+});
+test('P2DE-B3R-N1-CONTROL-MIXED-OLDER (대조 1 보강): provenance 혼재 + 더 오래된 관측 → 기존과 같이 전체 보류(판정 경로와 무관하게 출처 없는 행 보존)', async () => {
+  const ctx = await n1Mixed();
+  const op = await b3Op(B3_CART_3500(), { requestMs: ctx.t + 5000, extractedMs: ctx.t - 5000, tag: 'n1older', baseSeq: ctx.storage.data.draft.seq });
+  await n1AssertHeld(ctx, op, '혼재 + 오래됨');
+});
+test('P2DE-B3R-N1-CONTROL-ALL-NO-PROVENANCE (대조 3): 그 쇼핑몰 품목이 모두 provenance 없음 → 기존 P1 호환 교체(apply) 유지', async () => {
+  const storage = createStorage({ draft: { items: [plain({ id: 'old1', name: '[테스트] 볼펜', source: 'G마켓', totalPrice: 3500 }), plain({ id: 'old2', name: '사용자 직접 행', source: 'G마켓' })], updatedAt: 't', seq: 2, revs: { old1: 1, old2: 2 }, born: { old1: 1, old2: 2 }, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {} } });
+  const DS = await storeClient(storage);
+  const t = Date.now() - 3 * 3600000;
+  const op = await b3Op(B3_CART_3000(), { requestMs: t, extractedMs: t - 500, tag: 'n1p1', baseSeq: 2 });
+  assert.equal((await DS.submit(op)).status, 'applied');
+  await settle(storage);
+  assert.ok(!itemIn(storage, 'old1') && !itemIn(storage, 'old2'), 'P1 교체가 바뀜');
+  assert.equal(storage.data.draft.opResults[op.requestId].observation, undefined);
+  assert.ok(b3Products(storage).every(item => item.provenance?.requestId === op.requestId));
+});
+test('P2DE-B3R-N1-CONTROL-ALL-PROVENANCE (대조 4): 그 쇼핑몰 품목이 모두 provenance 있음 → 기존 B③ 판정 유지(더 새 다른 관측 apply, 오래된 관측 보류)', async () => {
+  const ex = B3_CART_3000();
+  const newer = await b3Pair({ ex }, t => ({ ex: B3_CART_3500(), requestMs: t + 5000, extractedMs: t + 4500, tag: 'n1allnew' }));
+  assert.equal(newer.result.status, 'applied');
+  assert.equal(newer.storage.data.draft.opResults[newer.secondOp.requestId].observation, undefined);
+  assert.equal(b3Products(newer.storage)[0].totalPrice, 3500);
+  const older = await b3Pair({ ex }, t => ({ ex: B3_CART_3500(), requestMs: t + 5000, extractedMs: t - 5000, tag: 'n1allold' }));
+  assertHeld(older, '모두 provenance + 오래됨');
+});
+test('P2DE-B3R-N1-CONTROL-MIXED-BOTH-NO-TIME (대조 3 보강, 사용자 결정 Q3): provenance 혼재면 기존 provenance 가 모두 시각 없음(unknown)이고 새 관측도 시각 없음이어도 P1 교체 대신 전체 보류(혼합 검사가 P1 호환 분기보다 먼저)', async () => {
+  const storage = createStorage();
+  const DS = await storeClient(storage);
+  const t = Date.now() - 3 * 3600000;
+  const first = await b3Op(B3_CART_3000(), { requestMs: t, tag: 'n1legacy', oh: false });
+  assert.equal((await DS.submit(first)).status, 'applied');
+  await settle(storage);
+  const draft = clone(storage.data.draft);
+  draft.items.push(plain({ id: 'p2', name: '사용자 직접 행', source: 'G마켓' }));
+  draft.revs.p2 = draft.seq;
+  await storage.set({ draft });
+  const op = await b3Op(B3_CART_3500(), { requestMs: t + 5000, tag: 'n1legacy2', baseSeq: storage.data.draft.seq, oh: false });
+  await n1AssertHeld({ storage, DS }, op, '혼재 + 둘 다 시각 없음');
+});
