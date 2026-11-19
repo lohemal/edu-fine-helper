@@ -2245,6 +2245,58 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - **검증(구현 07f7b10)**: 전체 `npm test` 3회 각 **1099 / 1046 / 53**, 실패 이름 3회 동일. B④ 이후 53건 대비 새 실패 0·빠진 것 0, 공식 기준 98건 대비 새 실패 0. P1 핵심 91/91, B②·B②-R 89/89, B④ 41/41(신규 40 + Q6), B④-R 19/19, B③·B③-R 영역은 H4 Excel 단언 1건만 실패(P2-2e2 미완성 — 전체 PASS 아님), 의도 밖 PASS 19건 상태 변화 없음·새 의도 밖 PASS 없음.
 - **남은 한계**: 14-7-22 그대로(CAS·실제 MV3·quota 미검증, 업그레이드 전 삭제 증거 없음, 가져오기 교체 원인 되살림 쇼핑몰 지속 보류, H4 Excel = P2-2e2, P2-2d3 품목 대응·배송비 사용자 입력 소실·의도 밖 PASS 19, tombstone 보존 정책 후속). 배송 객체 없는 incoming 의 정상 복원 방법(신뢰 가능한 배송 행 판별 뒤 group 보존)은 사용자 승인 대상이라 구현하지 않음 — 현재는 거부가 유일한 동작.
 
+#### 14-7-24. B④-R2 — 생성·복원 세대 분리·삭제 기록 형식 v2·허용 필드·손상 최신 기록 (2026-11-19, Codex B④-R 보고서 §3.2 B4R-N3, 사용자 결정 Q1~Q7, 계약 14-7-21 §12)
+
+> B④ 판정은 Codex 재검증 전까지 FAIL 유지. Release·배포 금지 조건 유지(14-7-15~23).
+
+- **원인(B4R-N3)**: 생성 기록 판별이 `createdSeq` 가 정수인지만 보고 삭제 기록 `itemBorn` 과 같은 세대인지 보지 않았다. 또 §7 생성 기록 승계와 §14-3-1 E-M "같은 세대" 가 함께 성립하지 않았다. 복원하면 born 이 복원 seq 로 새로 매겨지므로, 복원 → 재삭제 기록에서는 createdSeq ≠ itemBorn 이 정상 경로에서도 생긴다(실측: 추가 seq1·삭제 2·복원 4·재삭제 5 → itemBorn 4, createdSeq 1).
+- **수정(사용자 B안, 계약 §12)**:
+  - **생성 세대와 복원 세대를 분리한다.** 생성 기록을 승계하는 복원에만 복원 증거 `provenance.restoration{requestId, restoredSeq, fromItemBorn, fromDeletedSeq, metaSchema:1}` 를 남긴다.
+  - **새 삭제 기록은 형식 v2** 다(`metaSchema:2`, 키 12 = v1 11 + `restoration`). v1 은 읽기만 한다.
+  - **판별** — 키 집합이 버전과 정확히 일치해야 한다. 하위 객체도 허용 키만 둔다: deletedBy 3, creation 5, restoration 5, 관측 provenance 7필드 부분집합.
+  - **Q3 경우별 판정**:
+    - D: 복원 증거만 있으면 모순이다.
+    - C: createdSeq = itemBorn 이어야 한다.
+    - A: restoredSeq = itemBorn, createdSeq ≤ fromItemBorn < fromDeletedSeq < restoredSeq(Q5: 같은 세대 불허).
+  - **계보(Q1)** — 앞쪽 entry 중 정확히 하나가 일치해야 하고, 그 entry 가 유효하며 생성 기록이 같아야 한다. 이것을 최초 세대(C)까지 확인한다.
+  - **목록 문맥** — L3: 다른 entry 의 정수 deletedSeq ≤ 최신 itemBorn. L4: 최신 deletedSeq ≤ draft.seq.
+  - **L1** — 1 ≤ appliedSeq < deletedSeq.
+  - **N3-c** — 최신 기록이 손상이면 incoming 메타 유무와 관계없이 전체 거부(`restore-base-missing`)한다. L2 는 목록 없음·빈 배열, 또는 유효하지만 세대가 다를 때만 쓴다.
+  - **N3-b** — 승계는 관측 7필드·생성 기록 5필드·새 복원 증거만 한다.
+  - **Q4** — 삭제 시 생성 기록·복원 증거는 원문 그대로 남긴다(손상 값도 빈 값 치환 없음). 판정은 읽을 때 한다.
+  - **unchanged 전진** — creation·restoration 을 모두 보존한다.
+  - 마이그레이션·소급 변경은 없다. cf54ccc 가 만든 복원 연쇄 데이터는 증명 불가로 거부한다(Q6).
+- **metaSchema 참조 검사(구현 전)**:
+  - 삭제 기록 metaSchema 를 쓰는 곳은 coordinator appendTombstone(작성), 읽는 곳은 utils isTombstoneEntry 뿐이다.
+  - 충돌 레코드 `metaSchema:1`(coordinator 충돌 생성, utils isRegularConflictRecord)과 draft `schema.metaSchema`(제품 코드 참조 없음, 테스트 fixture 1곳)는 별개 값이라 변경하지 않았다.
+  - 관측 메타 스키마(origin `v`)와 비교하는 코드는 없다.
+  - 백업·restore-backup·REBASE 는 metaSchema 를 참조하지 않는다. provenance 전체를 유지(keepProvenance·clone)하므로 restoration 도 보존된다.
+  - store·editor·popup 은 참조하지 않는다.
+  - 테스트 전제는 2건(UPGRADE-BORN-ZERO, PRIVACY-SCHEMA)이고 승인 후 수정했다. 나머지 fixture 의 `metaSchema:1` 은 v1 읽기 호환·충돌 레코드·생성 기록이다.
+  - 상수: 생성 기록·복원 증거는 `RECORD_SCHEMA = 1`, 삭제 기록은 `TOMBSTONE_SCHEMA = 2` 로 분리했다.
+- **테스트**:
+  - 고정 커밋 ffe776f(추가 + 승인 변경 4건).
+  - 승인 변경 4건:
+    - `P2DE-B4R-N2-TOMBSTONE-VALID-CONTROL [VALID-CREATION-*]` 2건: createdSeq 1→0.
+    - `P2DE-B4-UPGRADE-BORN-ZERO`: metaSchema 2·restoration null.
+    - `P2DE-B4-PRIVACY-SCHEMA`: 12키·restoration null.
+  - 신규 58건: B4R-N3 12, 계보·Q3·Q4·Q5·Q6·N3-c·L1·L3·L4·unchanged 46.
+  - 구현 전 결과: 58 중 27 fail(모두 예상 사유 — applied·v2 미지원·restoration 없음·손상 생성 기록 null 치환), 31 pass.
+    - pass 31 의 구성: 대조 4. v2 미지원·기존 규칙으로 이미 거부되던 거부 테스트 27 은 짝 대조(A/B/C-VALID 등)가 구현 전 실패라, 구현 뒤에야 판별력을 갖는다.
+  - 기존 변경 4건의 구현 전 결과: 2 fail(v1 작성), 2 pass.
+  - 구현 뒤: 64/64.
+- **검증(구현 f233986)**:
+  - 전체 `npm test` 3회 각 **1157 / 1104 / 53**, 실패 이름 3회 동일.
+  - B④-R 이후 53건 대비 새 실패 0·빠진 것 0. 공식 기준 98건 대비 새 실패 0. 의도 밖 PASS 19건 상태 변화 없음.
+  - P1 핵심 91/91.
+  - 영역별: P2DE-B2 89/89, P2DE-B3 68/68, B④ 40/40, B④-R 19/19, B④-R2 58/58. H4 Excel 단언 1건은 기존과 같이 실패(P2-2e2 미완성 — 전체 PASS 아님).
+- **남은 한계**:
+  - 14-7-23 그대로 — CAS·실제 MV3·quota 미검증, 업그레이드 전 삭제 증거 없음, 가져오기 교체 원인 되살림 쇼핑몰 지속 보류, H4 Excel = P2-2e2, P2-2d3 품목 대응·배송비 사용자 입력 소실·의도 밖 PASS 19, tombstone 보존 정책 후속.
+  - **보존·정리 정책은 계보 의존성을 고려해야 한다** — 계보 중간 entry 를 지우면 이후 복원이 모두 거부된다.
+  - **L2**(삭제 기록 source ↔ 생성 기록 channel·관측 provenance 관계)는 후속 과제다.
+  - 한 요청 안에서 같은 id 를 삭제 → 추가 → 삭제하면 무효 entry(itemBorn = deletedSeq)가 최신이 되어 복원이 거부된다(안전 실패).
+  - cf54ccc 개발 데이터의 복원 연쇄는 거부된다(Q6).
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
