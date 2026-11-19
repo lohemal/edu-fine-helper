@@ -5903,3 +5903,66 @@ test('P2DE-B4R2-UNCHANGED-PRESERVES-RESTORATION (§12 unchanged): B③ unchanged
   assert.deepEqual(clone(itemIn(storage, id).provenance.creation), creation, 'unchanged 전진이 생성 기록을 지움');
   assert.deepEqual(clone(itemIn(storage, id).provenance.restoration), restoration, 'unchanged 전진이 복원 증거를 지움');
 });
+
+
+// ---- B④-R3: B4R2-N1 복원 증거가 직전 삭제 기록을 건너뛰는 계보 (Codex B④-R2 보고서 §3.4·§4, 사용자 승인 2026-11-19) ----
+// 규칙: 복원 증거가 가리키는 삭제 기록은 그 품목의 직전 삭제 기록이어야 한다. 근거 기록과 현재 기록 사이에 같은 itemId 의 다른 삭제 기록이 있으면
+//  (중간 기록의 생성 기록이 같든 다르든) 손상 계보 → 복원 요청 전체 거부. 복원 증거 없는 같은 세대 가져오기 교체는 정상.
+const B4R3_C1 = B4R2_CREATION(0);
+const B4R3_C2 = B4R2_CREATION(2, { requestId: 'r1-b4r3-c2' });
+const B4R3_REST = (restoredSeq, fromItemBorn, fromDeletedSeq) => B4R2_RESTORATION(restoredSeq, fromItemBorn, fromDeletedSeq);
+for (const [label, tombs, baseRev] of [
+  // Codex 반례: P(0→2, c1) 뒤 Q(2→3, c2) 가 있는데 R(3→4) 이 P 를 부모로 주장 — 중간 삭제 세대(3) = 현재 세대(3)
+  ['DIFF-CREATION-EQUAL-SEQ', [B4R2_V2({ itemBorn: 0, deletedSeq: 2, creation: B4R3_C1 }), B4R2_V2({ itemBorn: 2, deletedSeq: 3, creation: B4R3_C2 }), B4R2_V2({ itemBorn: 3, deletedSeq: 4, creation: B4R3_C1, restoration: B4R3_REST(3, 0, 2) })], 3],
+  // 중간 삭제 세대(3) < 현재 세대(4), 중간 기록 생성 기록 다름
+  ['DIFF-CREATION-LOWER-SEQ', [B4R2_V2({ itemBorn: 0, deletedSeq: 1, creation: B4R3_C1 }), B4R2_V2({ itemBorn: 2, deletedSeq: 3, creation: B4R3_C2 }), B4R2_V2({ itemBorn: 4, deletedSeq: 5, creation: B4R3_C1, restoration: B4R3_REST(4, 0, 1) })], 4],
+  // 중간 기록이 같은 생성 기록의 정상 복원 세대(Q → P)인데 R 이 Q 를 건너뛰고 P 를 가리킴 — 중간 삭제 세대(3) < 현재 세대(4)
+  ['SAME-CREATION-LOWER-SEQ', [B4R2_V2({ itemBorn: 0, deletedSeq: 1, creation: B4R3_C1 }), B4R2_V2({ itemBorn: 2, deletedSeq: 3, creation: B4R3_C1, restoration: B4R3_REST(2, 0, 1) }), B4R2_V2({ itemBorn: 4, deletedSeq: 5, creation: B4R3_C1, restoration: B4R3_REST(4, 0, 1) })], 4],
+  // 같은 생성 기록, 중간 삭제 세대(4) = 현재 세대(4)
+  ['SAME-CREATION-EQUAL-SEQ', [B4R2_V2({ itemBorn: 0, deletedSeq: 1, creation: B4R3_C1 }), B4R2_V2({ itemBorn: 2, deletedSeq: 4, creation: B4R3_C1, restoration: B4R3_REST(2, 0, 1) }), B4R2_V2({ itemBorn: 4, deletedSeq: 5, creation: B4R3_C1, restoration: B4R3_REST(4, 0, 1) })], 4]
+]) {
+  test(`P2DE-B4R3-N1-SKIPS-INTERVENING [${label}] (B4R2-N1): 복원 증거가 직전 삭제 기록을 건너뛰고 더 이전 세대를 가리키면 손상 계보 — 자동 보정·다른 기록 대체 없이 복원 요청 전체 거부(restore-base-missing), 모두 불변`, async () => {
+    await b4r2Refused({ a: tombs }, [b4r2EntryAt('a', plain({ option: 'SET' }), baseRev)], { a: 'incoming' }, label);
+  });
+}
+test('P2DE-B4R3-N1-MULTI-ONE-SKIPS (B4R2-N1·R9-I14): 두 품목 중 한 품목의 계보만 직전 기록을 건너뛰어도 요청 전체 거부, 정상 계보 품목도 복원하지 않음', async () => {
+  const skipping = [B4R2_V2({ itemBorn: 0, deletedSeq: 2, creation: B4R3_C1 }), B4R2_V2({ itemBorn: 2, deletedSeq: 3, creation: B4R3_C2 }), B4R2_V2({ itemBorn: 3, deletedSeq: 4, creation: B4R3_C1, restoration: B4R3_REST(3, 0, 2) })];
+  await b4r2Refused({ a: b4r2Lineage(), b: skipping }, [b4r2EntryAt('a', plain({ option: 'SET' }), 3), b4r2EntryAt('b', plain({ id: 'b', option: 'SET' }), 3)], { a: 'incoming', b: 'incoming' }, '두 품목 중 하나 계보 건너뜀');
+});
+test('P2DE-B4R3-N1-DIRECT-PARENT-CONTROL 대조 (B4R2-N1): 세 세대 계보가 매번 직전 삭제 기록을 가리키면 applied, 생성 기록 원문·새 복원 증거', async () => {
+  const tombs = [B4R2_V2({ itemBorn: 0, deletedSeq: 1, creation: B4R3_C1 }), B4R2_V2({ itemBorn: 2, deletedSeq: 3, creation: B4R3_C1, restoration: B4R3_REST(2, 0, 1) }), B4R2_V2({ itemBorn: 4, deletedSeq: 5, creation: B4R3_C1, restoration: B4R3_REST(4, 2, 3) })];
+  const { storage, result } = await b4r2Applied({ a: tombs }, [b4r2EntryAt('a', plain({ option: 'SET' }), 4)], { a: 'incoming' }, 'DIRECT-PARENT');
+  const item = clone(itemIn(storage));
+  assert.deepEqual(item.provenance.creation, B4R3_C1);
+  assert.deepEqual(item.provenance.restoration, { requestId: result.requestId, restoredSeq: storage.data.draft.born.a, fromItemBorn: 4, fromDeletedSeq: 5, metaSchema: 1 });
+});
+test('P2DE-B4R3-N1-SAME-SEQ-IMPORT-REPLACE-CONTROL 대조 (L3·B4R2-N1): 복원 세대가 가져오기 교체로 지워지고 같은 처리에서 같은 id 의 새 품목이 생긴 경우(직전 삭제 세대 = 새 생성 세대, 복원 증거 없음)는 정상 — applied', async () => {
+  const replaced = B4R2_V2({ itemBorn: 3, deletedSeq: 5, deletedBy: { requestId: 'r1-b4r3-imp', opType: 'import', cause: 'import-replace' }, creation: B4R2_CREATION(1, { opType: 'import', channel: 'popup-import' }), restoration: B4R3_REST(3, 1, 2) });
+  const fresh = B4R2_CREATION(5, { requestId: 'r1-b4r3-new', opType: 'import', channel: 'popup-import' });
+  const tombs = [B4R2_V2({ itemBorn: 1, deletedSeq: 2, creation: B4R2_CREATION(1, { opType: 'import', channel: 'popup-import' }) }), replaced, B4R2_V2({ itemBorn: 5, deletedSeq: 6, creation: fresh })];
+  const storage = b4rFixture({ a: tombs }, [b4r2EntryAt('a', plain({ option: 'SET' }), 5)]);
+  storage.data.draft.seq = 7;
+  const DS = await storeClient(storage);
+  const result = await resolve(DS, storage, 'CR', { a: 'incoming' });
+  assert.equal(result.status, 'applied', `${result.status}/${result.code}`);
+  assert.deepEqual(clone(itemIn(storage).provenance.creation), fresh);
+  assert.deepEqual(clone(itemIn(storage).provenance.restoration), { requestId: result.requestId, restoredSeq: storage.data.draft.born.a, fromItemBorn: 5, fromDeletedSeq: 6, metaSchema: 1 });
+});
+test('P2DE-B4R3-N1-ENSUREGEN-DISTINCT (§3.13): gen 없는 충돌 기록에서 계보 건너뛰기로 거부되면 이관 필드(v·gen·gen0·mig)만 추가되고 items 등 의미 정보·사용자 데이터·삭제 기록·seq 불변(현재 형식 기록 바이트 불변은 위 거부 테스트가 단언)', async () => {
+  const tombs = [B4R2_V2({ itemBorn: 0, deletedSeq: 2, creation: B4R3_C1 }), B4R2_V2({ itemBorn: 2, deletedSeq: 3, creation: B4R3_C2 }), B4R2_V2({ itemBorn: 3, deletedSeq: 4, creation: B4R3_C1, restoration: B4R3_REST(3, 0, 2) })];
+  const storage = b4rFixture({ a: tombs }, [b4r2EntryAt('a', plain({ option: 'SET' }), 3)]);
+  const record = clone(storage.data['draftConflict:CR']);
+  delete record.gen; delete record.gen0;
+  await storage.set({ 'draftConflict:CR': record });
+  const before = b4Snapshot(storage);
+  const DS = await storeClient(storage);
+  const result = await resolve(DS, storage, 'CR', { a: 'incoming' });
+  assert.equal(result.status, 'invalid', `거부되지 않음: ${result.status}`);
+  assert.equal(result.code, 'restore-base-missing');
+  const migrated = storage.data['draftConflict:CR'];
+  assert.deepEqual(clone(migrated.items), clone(record.items), '이관이 충돌 의미 정보를 바꿈');
+  assert.deepEqual(Object.keys(migrated).filter(key => !(key in record)).sort(), ['gen', 'gen0', 'mig'], '허용되지 않은 이관 필드');
+  const after = b4Snapshot(storage);
+  for (const field of ['items', 'revs', 'born', 'seq', 'metaTombstone', 'backups']) assert.deepEqual(after[field], before[field], `${field} 가 바뀜`);
+  assert.equal(itemIn(storage), null);
+});
