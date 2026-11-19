@@ -119,20 +119,25 @@
   }
 
   // ---- B④(§14-7-21) 삭제 증거·생성 기록·검증 가능한 복원 ----------------------------------------------------
-  const META_SCHEMA = 1;
-  const creationOf = (op, seq, channel) => ({ requestId: op.requestId, opType: op.type, channel, createdSeq: seq, metaSchema: META_SCHEMA });
+  // 형식 버전(관측 메타 스키마·충돌 레코드 metaSchema 와 별개): 생성 기록·복원 증거 = 1, 삭제 기록 entry = TOMBSTONE_SCHEMA(B④-R2 부터 2)
+  const RECORD_SCHEMA = 1;
+  const creationOf = (op, seq, channel) => ({ requestId: op.requestId, opType: op.type, channel, createdSeq: seq, metaSchema: RECORD_SCHEMA });
+  // 생성 기록·복원 증거 원문 그대로(B④-R2 Q4: 손상 값도 자동 수정·빈 값 치환 없이 남기고, 복원 증거로 쓸 때 판정)
+  const lifecycleOf = prov => Object.fromEntries(['creation', 'restoration'].filter(field => U().isPlainObject(prov) && prov[field] !== undefined).map(field => [field, clone(prov[field])]));
   const metaOrNull = value => (U().isPlainObject(value) ? clone(value) : null);
   // 삭제 직전 품목의 내부 삭제 증거 — 실제 쇼핑몰 삭제의 증거가 아니다. 사용자 입력·url·품목 전체는 남기지 않는다(Q7 whitelist).
   function appendTombstone(draft, item, seq, requestId, cause) {
     const prov = item.provenance;
+    const lifecycle = lifecycleOf(prov);
     const entry = {
       itemBorn: bornOf(draft, item.id), deletedSeq: seq,
       deletedBy: { requestId, opType: cause === 'editor-delete' ? 'patch' : cause === 'import-replace' ? 'import' : 'resolve', cause },
       hadMeta: Boolean(U().isPlainObject(item.origin) || U().isPlainObject(item.extracted) || U().isPlainObject(item.shipping?.group)),
-      metaSchema: META_SCHEMA, source: typeof item.source === 'string' ? item.source : '',
+      metaSchema: U().TOMBSTONE_SCHEMA, source: typeof item.source === 'string' ? item.source : '',
       origin: metaOrNull(item.origin), extracted: metaOrNull(item.extracted), group: metaOrNull(item.shipping?.group),
-      creation: U().isPlainObject(prov) && U().isCreationRecord(prov.creation) ? clone(prov.creation) : null,
-      provenance: U().isObservationProvenance(prov) ? U().observationOf(prov) : null
+      creation: lifecycle.creation ?? null,
+      provenance: U().isObservationProvenance(prov) ? U().observationOf(prov) : null,
+      restoration: lifecycle.restoration ?? null
     };
     if (!U().isPlainObject(draft.metaTombstone)) draft.metaTombstone = {};
     draft.metaTombstone[item.id] = [...(draft.metaTombstone[item.id] || []), entry];
@@ -141,13 +146,15 @@
   const sameIdentityAs = (item, tomb) => U().sameCanonical(item.origin ?? null, tomb.origin) && U().sameCanonical(item.extracted ?? null, tomb.extracted)
     && U().sameCanonical(item.shipping?.group ?? null, tomb.group);
   const RESTORE_REASONS = { 'restore-base-missing': 'restore-base-missing', 'tombstone-generation-mismatch': 'tombstone-generation-mismatch' };
-  // deleted-elsewhere 를 incoming 으로 되살리기 전 검증(§14-7-21 §6·§7). 반환 { item } 또는 { code }.
-  function restorationOf(draft, entry) {
+  // deleted-elsewhere 를 incoming 으로 되살리기 전 검증(§14-7-21 §6·§7·§12). 반환 { item } 또는 { code }.
+  function restorationOf(draft, entry, op, seq) {
     const incoming = clone(entry.incoming);
     delete incoming.provenance; // 요청자·충돌 기록의 provenance 는 근거가 아님(X1)
     const list = U().isPlainObject(draft.metaTombstone) ? draft.metaTombstone[entry.itemId] : undefined;
-    const last = Array.isArray(list) && list.length ? list[list.length - 1] : null;  // 최신 세대만
-    const tomb = last && U().isTombstoneEntry(last) ? last : null;
+    // 최신 세대만. B④-R2(N3-c): 최신 기록이 손상(형식·의미·목록 문맥·계보)이면 incoming 식별 메타 유무와 관계없이 전체 거부 — 기록 없음(L2)으로 취급하지 않음
+    const latest = U().latestTombstoneOf(list, draft.seq);
+    if (latest.corrupt) return { code: 'restore-base-missing' };
+    const tomb = latest.tomb || null;
     const baseRev = entry.baseRev;
     const generationOk = Boolean(tomb) && Number.isInteger(baseRev) && tomb.itemBorn <= baseRev && baseRev < tomb.deletedSeq;
     if (hasIdentityMeta(incoming)) {
@@ -166,9 +173,13 @@
       }
     }
     // 승계(B′): 생성 기록은 세대·식별 확인 시, 관측 provenance 는 사용자 동작 삭제일 때만(가져오기 교체 원인은 승계 금지 — Y1)
+    //  B④-R2(N3-b): 허용 필드만 — 관측 7필드·생성 기록 5필드. 생성 기록을 승계하면 복원 증거(이 세대가 어느 삭제 기록에서 되살아났는가)를 새로 기록
     const provenance = {};
-    if (tomb.provenance && (tomb.deletedBy.cause === 'editor-delete' || tomb.deletedBy.cause === 'resolve-delete')) Object.assign(provenance, clone(tomb.provenance));
-    if (tomb.creation) provenance.creation = clone(tomb.creation);
+    if (tomb.provenance && (tomb.deletedBy.cause === 'editor-delete' || tomb.deletedBy.cause === 'resolve-delete')) Object.assign(provenance, U().observationOf(tomb.provenance));
+    if (tomb.creation) {
+      provenance.creation = Object.fromEntries(U().CREATION_FIELDS.map(field => [field, clone(tomb.creation[field])]));
+      provenance.restoration = { requestId: op.requestId, restoredSeq: seq, fromItemBorn: tomb.itemBorn, fromDeletedSeq: tomb.deletedSeq, metaSchema: RECORD_SCHEMA };
+    }
     if (Object.keys(provenance).length) incoming.provenance = provenance;
     return { item: incoming };
   }
@@ -375,7 +386,7 @@
     const restorations = new Map();
     for (const entry of record.items) {
       if (op.choices[entry.itemId] !== 'incoming' || !entry.incoming || draft.items.some(item => item.id === entry.itemId)) continue;
-      const planned = restorationOf(draft, entry);
+      const planned = restorationOf(draft, entry, op, seq);
       if (planned.code === 'meta-conflict') return { invalid: RESOLVE_META_CONFLICT, code: 'meta-conflict' };
       if (planned.code) return { invalid: RESTORE_REASONS[planned.code], code: planned.code };
       restorations.set(entry.itemId, planned.item);
@@ -868,8 +879,8 @@
         const provenance = { requestId: id, appliedSeq: seq, extractedAt: typeof op.extractedAt === 'string' ? op.extractedAt : null, clock: observation.clock, receivedAt: new Date(receivedMs).toISOString(), oh: typeof op.oh === 'string' ? op.oh : null, ohv: op.ohv === U().OH_VERSION ? op.ohv : null };
         if (observation.mode === 'apply') outcome = applyImport(draft, op, seq, provenance);
         else if (observation.mode === 'unchanged') {
-          // B④(Q5): 관측 필드만 전진하고 기존 생성 기록은 보존
-          if (observation.advance) for (const item of draft.items) if (item.source === op.mall) item.provenance = { ...clone(provenance), ...(item.provenance?.creation ? { creation: clone(item.provenance.creation) } : {}) };
+          // B④(Q5): 관측 필드만 전진하고 기존 생성 기록은 보존 — B④-R2: 복원 증거도 함께 보존(지우면 다음 삭제 기록의 계보가 끊김)
+          if (observation.advance) for (const item of draft.items) if (item.source === op.mall) item.provenance = { ...clone(provenance), ...lifecycleOf(item.provenance) };
           outcome = { conflicts: [], added: 0, skipped: 0 };
         } else {
           const all = (await S.get(null)) || {};

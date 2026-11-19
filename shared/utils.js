@@ -541,23 +541,71 @@
     && ['trusted', 'untrusted', 'unknown'].includes(p.clock) && typeof p.receivedAt === 'string';
   const observationOf = p => Object.fromEntries(OBSERVATION_FIELDS.filter(field => p[field] !== undefined).map(field => [field, p[field]]));
   // B④-R(B4-N2): 생성 기록은 계약의 (요청 종류, 생성 경로) 쌍만 — patch/editor-add, import/popup-import
+  //  B④-R2(N3-b): 키는 정확히 CREATION_FIELDS — 허용 밖 필드가 있으면 생성 기록이 아님
   const CREATION_PAIRS = { patch: 'editor-add', import: 'popup-import' };
-  const isCreationRecord = c => isPlainObject(c) && typeof c.requestId === 'string' && Boolean(c.requestId) && typeof c.opType === 'string'
+  const CREATION_FIELDS = ['requestId', 'opType', 'channel', 'createdSeq', 'metaSchema'];
+  const exactKeys = (object, fields) => Object.keys(object).length === fields.length && fields.every(field => hasKey(object, field));
+  const isCreationRecord = c => isPlainObject(c) && exactKeys(c, CREATION_FIELDS) && typeof c.requestId === 'string' && Boolean(c.requestId) && typeof c.opType === 'string'
     && typeof c.channel === 'string' && CREATION_PAIRS[c.opType] === c.channel && Number.isInteger(c.createdSeq) && c.metaSchema === 1;
+  // B④-R2(§14-7-21 §12): 복원 증거 — 생성 기록을 승계한 복원 세대가 어느 삭제 기록(직전 세대)에서 되살아났는가. 형식 버전 1.
+  const RESTORATION_FIELDS = ['requestId', 'restoredSeq', 'fromItemBorn', 'fromDeletedSeq', 'metaSchema'];
+  const isRestorationRecord = r => isPlainObject(r) && exactKeys(r, RESTORATION_FIELDS) && typeof r.requestId === 'string' && Boolean(r.requestId)
+    && Number.isInteger(r.restoredSeq) && Number.isInteger(r.fromItemBorn) && Number.isInteger(r.fromDeletedSeq) && r.metaSchema === 1;
   const TOMBSTONE_CAUSES = { 'editor-delete': 'patch', 'import-replace': 'import', 'resolve-delete': 'resolve' };
+  // 삭제 기록 entry 의 metaSchema = 삭제 기록 형식 버전(관측 메타 스키마·충돌 레코드 metaSchema 와 별개).
+  //  v1 = B④·B④-R 형식(읽기만), v2 = B④-R2 형식(restoration 키 추가 — 새 기록). 버전과 키 구성이 다르면 증거 아님.
+  const TOMBSTONE_FIELDS = {
+    1: ['itemBorn', 'deletedSeq', 'deletedBy', 'hadMeta', 'metaSchema', 'source', 'origin', 'extracted', 'group', 'creation', 'provenance'],
+    2: ['itemBorn', 'deletedSeq', 'deletedBy', 'hadMeta', 'metaSchema', 'source', 'origin', 'extracted', 'group', 'creation', 'provenance', 'restoration']
+  };
+  const TOMBSTONE_SCHEMA = 2;
   const nullOrObject = value => value === null || isPlainObject(value);
   function isTombstoneEntry(t) {
-    if (!isPlainObject(t) || !Number.isInteger(t.itemBorn) || t.itemBorn < 0 || !Number.isInteger(t.deletedSeq) || t.deletedSeq < 1) return false;
+    if (!isPlainObject(t) || !TOMBSTONE_FIELDS[t.metaSchema] || !exactKeys(t, TOMBSTONE_FIELDS[t.metaSchema])) return false;
+    if (!Number.isInteger(t.itemBorn) || t.itemBorn < 0 || !Number.isInteger(t.deletedSeq) || t.deletedSeq < 1) return false;
     const by = t.deletedBy;
-    if (!isPlainObject(by) || typeof by.requestId !== 'string' || !by.requestId || TOMBSTONE_CAUSES[by.cause] === undefined || TOMBSTONE_CAUSES[by.cause] !== by.opType) return false;
-    if (typeof t.hadMeta !== 'boolean' || t.metaSchema !== 1 || typeof t.source !== 'string') return false;
+    if (!isPlainObject(by) || !exactKeys(by, ['requestId', 'opType', 'cause']) || typeof by.requestId !== 'string' || !by.requestId || TOMBSTONE_CAUSES[by.cause] === undefined || TOMBSTONE_CAUSES[by.cause] !== by.opType) return false;
+    if (typeof t.hadMeta !== 'boolean' || typeof t.source !== 'string') return false;
     if (!nullOrObject(t.origin) || !nullOrObject(t.extracted) || !nullOrObject(t.group)) return false;
     if (t.creation !== null && !isCreationRecord(t.creation)) return false;
-    if (t.provenance !== null && !isObservationProvenance(t.provenance)) return false;
+    const restoration = t.metaSchema === 2 ? t.restoration : null;
+    if (restoration !== null && !isRestorationRecord(restoration)) return false;
+    // B④-R2(N3-b·L1): 관측 provenance 는 관측 필드만(부분집합), appliedSeq 는 1 이상·삭제 세대 미만(하한을 itemBorn 으로 두지 않음 — 복원 품목은 이전 세대 관측을 승계)
+    if (t.provenance !== null && (!isObservationProvenance(t.provenance) || !Object.keys(t.provenance).every(field => OBSERVATION_FIELDS.includes(field))
+      || t.provenance.appliedSeq < 1 || t.provenance.appliedSeq >= t.deletedSeq)) return false;
     // B④-R(B4-N2): 필드 간 의미 일관성 — hadMeta 와 실제 식별 메타 존재 일치, 세대 순서(생성 < 삭제). 모순이면 entry 전체 불신(보정 없음).
     if (t.hadMeta !== (t.origin !== null || t.extracted !== null || t.group !== null)) return false;
     if (t.itemBorn >= t.deletedSeq) return false;
-    return true;
+    // B④-R2(Q3·Q5): 생성 세대·복원 세대 — D(복원 증거만) 모순, C(생성 기록만) createdSeq = itemBorn,
+    //  A(둘 다) restoredSeq = itemBorn 이고 createdSeq ≤ fromItemBorn < fromDeletedSeq < restoredSeq(같은 세대 불허). 계보 연결은 latestTombstoneOf.
+    if (t.creation === null) return restoration === null;
+    if (restoration === null) return t.creation.createdSeq === t.itemBorn;
+    return restoration.restoredSeq === t.itemBorn && t.creation.createdSeq <= restoration.fromItemBorn
+      && restoration.fromItemBorn < restoration.fromDeletedSeq && restoration.fromDeletedSeq < restoration.restoredSeq;
+  }
+  // B④-R2(§14-7-21 §12): 한 itemId 의 삭제 기록 목록에서 복원 증거로 쓸 최신 entry.
+  //  none = 목록 없음·빈 배열(기록 없음), corrupt = 최신 entry 가 증거가 아님(손상·목록 문맥 모순·계보 끊김 — 기록 없음으로 취급 금지), 아니면 { tomb }.
+  //  목록 문맥: 다른 entry 의 정수 삭제 세대 ≤ 최신 생성 세대(같은 seq 는 가져오기 교체의 같은 id 재사용으로 정상), 최신 삭제 세대 ≤ draft.seq.
+  //  계보: 복원 증거가 가리키는 앞쪽 entry 가 정확히 하나이고 유효하며 생성 기록이 같아야 하고, 최초 세대(복원 증거 없음)까지 이어져야 한다.
+  function latestTombstoneOf(list, maxSeq) {
+    if (!Array.isArray(list) || !list.length) return { none: true };
+    const last = list.length - 1;
+    const tomb = list[last];
+    if (!isTombstoneEntry(tomb) || !Number.isInteger(maxSeq) || tomb.deletedSeq > maxSeq) return { corrupt: true };
+    if (list.slice(0, last).some(entry => isPlainObject(entry) && Number.isInteger(entry.deletedSeq) && entry.deletedSeq > tomb.itemBorn)) return { corrupt: true };
+    let current = tomb;
+    let index = last;
+    while (current.metaSchema === 2 && current.restoration !== null) {
+      const { fromItemBorn, fromDeletedSeq } = current.restoration;
+      const matches = [];
+      for (let i = 0; i < index; i++) if (isPlainObject(list[i]) && list[i].itemBorn === fromItemBorn && list[i].deletedSeq === fromDeletedSeq) matches.push(i);
+      if (matches.length !== 1) return { corrupt: true };
+      const parent = list[matches[0]];
+      if (!isTombstoneEntry(parent) || !sameCanonical(parent.creation, current.creation)) return { corrupt: true };
+      current = parent;
+      index = matches[0];
+    }
+    return { tomb };
   }
   // metaTombstone 컨테이너 손상(D-2): 평범한 객체가 아니거나 값 중 배열이 아닌 것이 있음. 없음(undefined·null)은 손상 아님.
   const isCorruptTombstoneContainer = value => value !== undefined && value !== null && (!isPlainObject(value) || Object.values(value).some(list => !Array.isArray(list)));
@@ -623,5 +671,5 @@
   }
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, isTombstoneEntry, isCorruptTombstoneContainer };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer };
 })();
