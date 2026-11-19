@@ -5504,3 +5504,115 @@ test('P2DE-B4-BACKUP-COMPAT (B4-33·R9-I18): 복원 해결 백업은 결정적 �
   assert.equal(storage.data[key].conflict.items[0].baseRev, 0);
   assert.equal(JSON.stringify(storage.data.draft.metaTombstone), tombBefore, '복원이 tombstone 을 바꿈');
 });
+
+
+// ======================= B④-R: B4-N1 배송 컨테이너 없는 복원·B4-N2 삭제 기록 의미 모순 (Codex B④ 보고서 §4) =======================
+const B4R_GROUP = { v: 1, mall: 'G마켓', seller: 'attr:data-seller=A', sellerEvidence: 'attr', members: ['goodscode:1|-|-'], memberEvidence: 'seller-row' };
+const b4rShip = (extra = {}) => ({ id: 's', name: '배송비', option: '', quantity: 1, totalPrice: 3000, source: 'G마켓', url: '', sellerKey: 'k', shipping: { status: 'paid', sellerKey: 'k', evidence: '배송비 3,000원', group: clone(B4R_GROUP) }, ...extra });
+// 거부 공통: 품목·사용자 입력·rev·born·seq·삭제 기록·백업·충돌 기록(현재 형식 gen 있음 → 이관 없음, 바이트 불변)·열린 충돌·Q1 불변, invalid 종결(applied 기록 없음)
+async function b4rAssertRefused(storage, DS, conflictId, choices, code, label) {
+  const before = b4Snapshot(storage);
+  const seq = storage.data.draft.seq;
+  const q1 = await listCount(storage);
+  const result = await resolve(DS, storage, conflictId, choices);
+  assert.equal(result.status, 'invalid', `${label}: ${result.status}`);
+  assert.equal(result.code, code, `${label}: 사유 ${result.code}/${result.error}`);
+  const after = b4Snapshot(storage);
+  for (const field of ['items', 'revs', 'born', 'metaTombstone', 'conflicts', 'backups', 'reviews']) assert.deepEqual(after[field], before[field], `${label}: ${field} 가 바뀜`);
+  assert.equal(storage.data.draft.seq, seq, `${label}: seq 가 바뀜`);
+  assert.ok(storage.data.draft.openConflicts?.[conflictId], `${label}: 충돌이 닫힘`);
+  assert.equal(await listCount(storage), q1, `${label}: Q1 이 바뀜`);
+  assert.equal(storage.data.draft.done[result.requestId]?.s, 'invalid', `${label}: 완료 기록이 invalid 가 아님`);
+  assert.ok(!storage.data.draft.appliedOps.includes(result.requestId), `${label}: applied 로 기록됨`);
+  assert.equal(storage.data.draft.opResults[result.requestId]?.status, 'invalid');
+}
+// 편집기 경로: 배송 행 삭제 → 배송 객체가 없는/깨진 낡은 사본 저장 → deleted-elsewhere
+async function b4rShipCase(staleShipping) {
+  const storage = createStorage(seedDraft([b4rShip()]));
+  const DS = await storeClient(storage);
+  await patch(DS, storage, { id: 's', item: null, baseRev: 0 });
+  const stale = b4rShip({ totalPrice: 2500 });
+  if (staleShipping === 'ABSENT') delete stale.shipping;
+  else stale.shipping = staleShipping;
+  const conflict = await patch(DS, storage, { id: 's', item: stale, baseRev: 0 });
+  const [record] = storage.keys('draftConflict:').map(key => storage.data[key]);
+  assert.equal(record?.items?.[0]?.kind, 'deleted-elsewhere', '전제: deleted-elsewhere');
+  assert.ok(typeof record.gen === 'string', '전제: 현재 형식(gen 있음) 충돌 기록');
+  return { storage, DS, conflict };
+}
+for (const [label, shipping] of [['ABSENT', 'ABSENT'], ['NULL', null], ['ARRAY', []], ['STRING', 'paid']]) {
+  test(`P2DE-B4R-N1-SHIPPING-CONTAINER [${label}] (B4-N1): 삭제 기록에 배송 그룹이 있는데 incoming 배송 객체가 ${label} 이면 복원 전체 거부(restore-base-missing) — 배송 객체 생성·기본값 없음, 모두 불변`, async () => {
+    const { storage, DS, conflict } = await b4rShipCase(shipping);
+    await b4rAssertRefused(storage, DS, conflict.requestId, { s: 'incoming' }, 'restore-base-missing', label);
+    assert.equal(itemIn(storage, 's'), null, `${label}: 배송 행이 복원됨`);
+  });
+}
+test('P2DE-B4R-N1-SHIPPING-CONTAINER-CONTROL 대조: incoming 에 배송 객체가 있고 group 만 없으면 기존처럼 group 을 삭제 기록에서 복원(applied)', async () => {
+  const { storage, DS, conflict } = await b4rShipCase({ status: 'paid', sellerKey: 'k', evidence: '배송비 2,500원' });
+  assert.equal((await resolve(DS, storage, conflict.requestId, { s: 'incoming' })).status, 'applied');
+  assert.deepEqual(clone(itemIn(storage, 's').shipping.group), B4R_GROUP);
+  assert.equal(itemIn(storage, 's').totalPrice, 2500);
+});
+
+// 삭제 기록 fixture(현재 형식 충돌 기록 — gen 있음, baseRev 0)
+const B4R_TOMB = (extra = {}) => ({ itemBorn: 0, deletedSeq: 2, deletedBy: { requestId: 'r1-b4r-del', opType: 'patch', cause: 'editor-delete' }, hadMeta: true, metaSchema: 1, source: 'G마켓', origin: meta(null), extracted: { ...EXT }, group: null, creation: null, provenance: null, ...extra });
+function b4rFixture(tombs, entries) {
+  const record = { v: 2, id: 'CR', createdAt: '2026-11-19T00:00:00.000Z', source: 'editor', requestId: 'CR', opType: 'patch', gen: 'g1', gen0: 'g1', items: entries };
+  return createStorage({ draft: { items: [], updatedAt: 't', seq: 5, revs: {}, born: {}, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: { CR: { t: 1 } }, metaTombstone: tombs }, 'draftConflict:CR': record });
+}
+const b4rEntry = (itemId, incoming) => ({ itemId, kind: 'deleted-elsewhere', incoming, current: null, currentRev: null, baseRev: 0 });
+for (const [label, tomb] of [
+  ['HADMETA-FALSE-WITH-ORIGIN', B4R_TOMB({ hadMeta: false })],
+  ['HADMETA-FALSE-WITH-GROUP', B4R_TOMB({ hadMeta: false, origin: null, extracted: null, group: clone(B4R_GROUP) })],
+  ['HADMETA-TRUE-WITHOUT-META', B4R_TOMB({ hadMeta: true, origin: null, extracted: null, group: null })],
+  ['CREATION-PATCH-POPUP-IMPORT', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'patch', channel: 'popup-import', createdSeq: 1, metaSchema: 1 } })],
+  ['CREATION-IMPORT-EDITOR-ADD', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'import', channel: 'editor-add', createdSeq: 1, metaSchema: 1 } })],
+  ['CREATION-RESOLVE-EDITOR-ADD', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'resolve', channel: 'editor-add', createdSeq: 1, metaSchema: 1 } })],
+  ['CREATION-UNKNOWN-CHANNEL', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'patch', channel: 'restore', createdSeq: 1, metaSchema: 1 } })],
+  ['GENERATION-BORN-AFTER-DELETE', B4R_TOMB({ itemBorn: 3, deletedSeq: 2 })]
+]) {
+  test(`P2DE-B4R-N2-TOMBSTONE-SEMANTIC [${label}] (B4-N2): 의미가 모순된 삭제 기록은 복원 증거가 아니다 — 자동 보정 없이 전체 거부(restore-base-missing), 모두 불변`, async () => {
+    const storage = b4rFixture({ a: [tomb] }, [b4rEntry('a', plain({ option: 'SET' }))]);
+    const DS = await storeClient(storage);
+    await b4rAssertRefused(storage, DS, 'CR', { a: 'incoming' }, 'restore-base-missing', label);
+    assert.equal(itemIn(storage), null);
+  });
+}
+for (const [label, tomb, check] of [
+  ['VALID-HADMETA', B4R_TOMB(), item => JSON.stringify(item.origin) === JSON.stringify(meta(null)) && item.provenance === undefined],
+  ['VALID-NOMETA', B4R_TOMB({ hadMeta: false, origin: null, extracted: null }), item => item.origin === undefined && item.option === 'SET'],
+  ['VALID-CREATION-PATCH-EDITOR-ADD', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'patch', channel: 'editor-add', createdSeq: 1, metaSchema: 1 } }), item => item.provenance?.creation?.channel === 'editor-add'],
+  ['VALID-CREATION-IMPORT-POPUP-IMPORT', B4R_TOMB({ creation: { requestId: 'r1-b4r-c', opType: 'import', channel: 'popup-import', createdSeq: 1, metaSchema: 1 } }), item => item.provenance?.creation?.channel === 'popup-import']
+]) {
+  test(`P2DE-B4R-N2-TOMBSTONE-VALID-CONTROL [${label}] 대조: 의미가 일관된 삭제 기록은 기존과 같이 복원(applied)`, async () => {
+    const storage = b4rFixture({ a: [tomb] }, [b4rEntry('a', plain({ option: 'SET' }))]);
+    const DS = await storeClient(storage);
+    assert.equal((await resolve(DS, storage, 'CR', { a: 'incoming' })).status, 'applied', label);
+    assert.ok(check(clone(itemIn(storage))), `${label}: 복원 결과 ${JSON.stringify(itemIn(storage))}`);
+  });
+}
+test('P2DE-B4R-N2-MULTI-ONE-CORRUPT (B4-N2·R9-I14): 두 품목 중 한 품목의 삭제 기록만 의미 모순이어도 요청 전체 거부, 아무것도 복원하지 않음', async () => {
+  const storage = b4rFixture({ a: [B4R_TOMB()], b: [B4R_TOMB({ hadMeta: false })] }, [b4rEntry('a', plain({ option: 'SET' })), b4rEntry('b', plain({ id: 'b', option: 'SET' }))]);
+  const DS = await storeClient(storage);
+  await b4rAssertRefused(storage, DS, 'CR', { a: 'incoming', b: 'incoming' }, 'restore-base-missing', '두 품목 중 하나 손상');
+  assert.equal(itemIn(storage, 'a'), null, '유효한 품목만 부분 복원됨');
+});
+test('P2DE-B4R-ENSUREGEN-DISTINCT (§3.13): 현재 형식(gen 있음) 충돌 기록은 처리·거부 뒤 바이트 불변(이관 없음), gen 없는 기록은 이관 필드(v·gen·gen0·mig)만 추가되고 items 등 의미 정보·사용자 데이터 불변', async () => {
+  const current = b4rFixture({ a: [B4R_TOMB({ hadMeta: false })] }, [b4rEntry('a', plain({ option: 'SET' }))]);
+  const bytes = JSON.stringify(current.data['draftConflict:CR']);
+  const DSc = await storeClient(current);
+  await resolve(DSc, current, 'CR', { a: 'incoming' });
+  assert.equal(JSON.stringify(current.data['draftConflict:CR']), bytes, '현재 형식 기록이 다시 저장됨');
+  const legacy = b4rFixture({ a: [B4R_TOMB({ hadMeta: false })] }, [b4rEntry('a', plain({ option: 'SET' }))]);
+  const record = clone(legacy.data['draftConflict:CR']);
+  delete record.gen; delete record.gen0;
+  await legacy.set({ 'draftConflict:CR': record });
+  const itemsBefore = JSON.stringify(legacy.data.draft.items);
+  const DSl = await storeClient(legacy);
+  const result = await resolve(DSl, legacy, 'CR', { a: 'incoming' });
+  const migrated = legacy.data['draftConflict:CR'];
+  assert.equal(result.status, 'invalid');
+  assert.deepEqual(clone(migrated.items), clone(record.items), '이관이 충돌 의미 정보를 바꿈');
+  assert.deepEqual(Object.keys(migrated).filter(key => !(key in record)).sort(), ['gen', 'gen0', 'mig'], '허용되지 않은 이관 필드');
+  assert.equal(JSON.stringify(legacy.data.draft.items), itemsBefore, '사용자 데이터가 바뀜');
+});
