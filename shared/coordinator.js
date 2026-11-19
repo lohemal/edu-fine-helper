@@ -165,6 +165,10 @@
     const clock = clockOf(op, receivedMs, draft.clockMark);
     const mallItems = op.mall ? draft.items.filter(item => item.source === op.mall) : [];
     const refs = mallItems.map(item => item.provenance).filter(prov => U().isPlainObject(prov));
+    // B③-R(B3-N1, 사용자 결정 2026-11-19): 판정 우선순위 ① 출처 기록 혼재 ② 출처 기록 전혀 없음(P1 호환) ③ 모두 있음(B③ 순서 판정).
+    //  같은 쇼핑몰에 provenance 있는 행과 없는 행이 섞이면, 새 관측이 출처 없는 행을 포함하는지(품목 대응)는 P2-2d3 없이 증명할 수 없다 —
+    //  관측 시각 유무·같은 관측 여부와 관계없이 요청 전체를 보류(S1)한다. 적용하면 P1 교체가 출처 없는 행을 S1 없이 지울 수 있다.
+    if (op.mall && refs.length && refs.length !== mallItems.length) return { mode: 'hold', clock };
     if (!op.mall || !mallItems.length || !refs.length) return { mode: 'apply', clock }; // P1 호환(L10): 비교할 관측이 없음
     if (clock === 'unknown' && refs.every(ref => ref.clock === 'unknown')) return { mode: 'apply', clock }; // 둘 다 시각 없음(Q4)
     const incoming = parseTime(op.extractedAt);
