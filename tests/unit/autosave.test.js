@@ -1,7 +1,7 @@
 // P1-R07 — 자동 저장 안정성 (실제 editor.js + shared/store.js, 저장소 지연·실패 주입)
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createStorage, openEditor, seedDraft, P1_ITEMS, sleep } = require('./helpers/editor-page');
+const { createStorage, openEditor, seedDraft, P1_ITEMS, sleep, waitFor } = require('./helpers/editor-page');
 
 const nameInput = (page, index) => page.row(index).querySelector('[data-field="name"]');
 const savedNames = storage => storage.data.draft.items.map(item => item.name);
@@ -36,18 +36,28 @@ test('저장: 앞선 저장이 지연돼도 저장은 한 번에 하나씩 순�
   assert.equal(page.saveState(), '자동 저장됨');
 });
 
+// 고정 대기 대신 조건 대기(마감 3초). 기대한 종결 상태가 마감 안에 오지 않으면 마지막 저장 상태 문구·저장소 값과 함께 실패한다.
+//  재시도 직후에는 이전 '저장 실패' 문구가 잠시 남으므로 "종결 상태 아무거나"가 아니라 기대한 상태(+저장소 값)를 기다린다.
+const SETTLE_MS = 3000;
+async function waitSaveState(page, storage, label, check) {
+  const reached = await waitFor(() => check(page.saveState(), savedNames(storage)[0]), SETTLE_MS);
+  assert.ok(reached, `${label}: ${SETTLE_MS}ms 안에 기대한 저장 상태가 되지 않음(마지막 상태 '${page.saveState()}', 저장소 '${savedNames(storage)[0]}')`);
+}
+
 test('저장: 저장 실패를 감지해 안내하고, 다시 시도하면 저장된다', async () => {
   const storage = createStorage(seedDraft(P1_ITEMS()));
   storage.failures = 1;
+  const original = P1_ITEMS()[0].name;
   const page = await openEditor(storage);
   const input = nameInput(page, 0);
   page.type(input, '실패 후 재시도');
   page.commit(input);
-  await sleep(50);
+  await waitSaveState(page, storage, '첫 저장(실패 주입)', state => /저장 실패/.test(state));
   assert.match(page.saveState(), /저장 실패/);
+  assert.equal(savedNames(storage)[0], original, '실패한 저장의 값이 저장소에 들어감');
   assert.equal(page.beforeUnload(), true, '저장되지 않은 변경이 있으면 이탈 경고');
   page.click(page.$('saveState'));
-  await sleep(50);
+  await waitSaveState(page, storage, '재시도', (state, saved) => state === '자동 저장됨' && saved === '실패 후 재시도');
   assert.equal(page.saveState(), '자동 저장됨');
   assert.equal(savedNames(storage)[0], '실패 후 재시도');
   assert.equal(page.beforeUnload(), false);
