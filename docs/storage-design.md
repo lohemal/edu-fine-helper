@@ -985,7 +985,7 @@ shipping.userInput = { amount?, confirmedFree?, at, requestId }   // 사용자�
 - **"원래부터 식별 정보가 없었음"의 증거 모델(DER-H1, 확정 결정 ②)** — 다음 E1~E3 을 **모두** 만족하는 기록만 증거다.
   - **E1 출처 검증:** 조정자가 직접 쓴 수명주기 기록이다(요청자가 보낸 값이 아님). 해당: `metaTombstone` 항목, `v:2` 충돌 기록 항목의 `baseMeta`/`hadMeta`.
   - **E2 시점 검증(같은 단위만 비교):** 기록에 조정자 순번 `createdSeq`(draft.seq 단위)와 대상 품목 세대(`itemBorn`·`baseRev`·`deletedSeq`, 같은 seq 단위)가 있다. 시각(ms)과 seq 를 서로 비교하지 않는다.
-  - **E3 당시 스키마 근거:** 기록에 `metaSchema`(그 기록을 쓴 조정자가 관측 메타데이터를 다루는 스키마 번호, P2-2d 부터 1)가 있고, 그 스키마에서 조정자가 "그 품목에 관측 메타데이터가 없었다"를 직접 관찰해 `hadMeta:false` 로 남겼다.
+  - **E3 당시 스키마 근거:** 기록에 `metaSchema`(그 기록을 쓴 조정자가 관측 메타데이터를 다루는 스키마 번호, P2-2d 부터 1. metaTombstone entry 는 B④-R2 부터 삭제 기록 형식 버전 1·2 — 14-7-21 §12)가 있고, 그 스키마에서 조정자가 "그 품목에 관측 메타데이터가 없었다"를 직접 관찰해 `hadMeta:false` 로 남겼다.
   - 결과: 증거가 되는 것은 **P2-2d 이후 조정자가 쓴 세대 일치 `metaTombstone.hadMeta === false`** 와 **`v:2` 충돌 항목의 `hadMeta === false`** 뿐이다.
   - **증거가 아닌 것:** incoming·current 의 필드 부재, 기록의 버전 표시(`v`) 부재, `metaEpoch` 같은 업그레이드 시점 표지와의 비교(설계-R 의 `metaEpoch` 규칙은 삭제 — 단위 불일치이고, P2-2c 이전 개발 빌드도 manifest `1.1.1` 이라 업그레이드 전 최초 메타데이터 시점을 복원할 수 없다), `source`(직접 추가 등) 같은 사용자에게 보이는 필드.
   - **E-M 직접 추가 생성 기록(정책 결정 ③, 설계-R3):** 조정자가 품목을 **처음 만든 처리**에서 `item.provenance.creation = { requestId, opType, channel, createdSeq, metaSchema }` 를 직접 기록한다. `channel` 은 요청 내용(`source` 필드·품목 필드)이 아니라 **조정자가 처리한 요청 종류**로 정한다 — 편집기 patch 의 새 품목은 `'editor-add'`, 가져오기는 `'import'`. 증거로 인정하는 것은 `channel:'editor-add'`·`metaSchema ≥ 1`·`createdSeq` 가 삭제 기록(`itemBorn`)과 같은 세대인 생성 기록이 **완료 기록(`done[requestId].s === 'applied'`) 또는 세대 일치 tombstone 에 함께 남아 있는 경우**뿐이다(E1·E2·E3 충족). 조정자는 삭제 시 이 생성 기록을 tombstone 에 복사한다.
@@ -2104,7 +2104,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 | `deletedSeq` | 양의 정수 | 삭제를 반영한 처리 seq |
 | `deletedBy` | `{ requestId: 문자열, opType: 'patch'\|'import'\|'resolve', cause: 'editor-delete'\|'import-replace'\|'resolve-delete' }` | 삭제 원인(편집기 삭제·가져오기 교체·충돌 해결 삭제) |
 | `hadMeta` | boolean | 삭제 직전 품목에 origin·extracted·shipping.group 중 하나라도 있었나(조정자 관찰) |
-| `metaSchema` | 1 | 기록한 조정자의 관측 메타데이터 스키마 |
+| `metaSchema` | 1(B④ 형식) · 2(B④-R2 이후 새 기록 — §12) | 삭제 기록 형식 버전(B④-R2 에서 의미 확정 — 관측 메타 구조는 동일, 충돌 레코드 metaSchema 와 별개) |
 | `source` | 문자열 | 삭제 직전 품목의 `source`(쇼핑몰·직접 추가) |
 | `origin`·`extracted`·`group` | 평범한 객체 또는 null | 삭제 직전 관측 식별 메타데이터 원문(`shipping.group`) |
 | `creation` | 아래 생성 기록 형식 또는 null | 삭제 직전 품목의 조정자 생성 기록 |
@@ -2135,6 +2135,38 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 **10. 보존·측정(Q7)** — 자동 삭제 없음(결정 ①). 측정 항목: tombstone 총 entry 수·같은 ID 최대 세대 수·JSON bytes·draft 대비 비율(구현 기록에 남김). 보존 기간·정리 정책은 후속 결정.
 
 **11. 보장·비보장** — 단일 조정자 처리 순서 안에서 삭제·tombstone·완료 기록이 한 draft set(실제 MV3 set 원자성 미검증). 비보장: 두 worker 동시 실행·외부 저장소 변경(CAS 없음 — tombstone append 유실 가능), 업그레이드 전 삭제(tombstone 없음)의 증거, 교차-ID 대응(P2-2d3), 장바구니 실제 삭제 판정(G0·P2-2d3). Release·배포 금지 조건 유지(14-7-15~20).
+
+**12. B④-R2 보강 — 생성·복원 세대 분리(계보), 삭제 기록 형식 v2, 허용 필드, 손상 최신 기록 (2026-11-19, Codex B④-R 보고서 §3.2 B4R-N3, 사용자 결정 Q1~Q7)** — 위 §2·§4·§6·§7·§9 에 우선한다.
+- **metaSchema 의미 구분(혼동 금지)**: 삭제 기록 entry 의 `metaSchema` 는 **삭제 기록 형식 버전**이다. v1 = B④·B④-R 이 쓴 형식(읽기만), v2 = B④-R2 이후 새로 쓰는 형식. 관측 메타데이터 구조(origin·extracted·group)는 두 버전이 같다. 생성 기록 `creation.metaSchema`·복원 증거 `restoration.metaSchema` 는 각 기록의 형식 버전으로 1 을 유지한다. 충돌 레코드 `metaSchema:1`(D-3)·draft `schema.metaSchema` 는 별개 값이며 이 변경과 무관하다. §14-3-1 E3 의 "당시 스키마 근거"는 v1·v2 모두 충족한다(조정자가 직접 쓴 형식 번호가 있고, 그 형식에서 hadMeta 를 관찰해 남김).
+- **세대 의미**: `creation.createdSeq` = 그 품목 계보가 처음 만들어진 처리 seq(복원으로 바뀌지 않음). `itemBorn`(= `draft.born`) = 현재 세대의 시작 seq — 최초 생성이면 createdSeq 와 같고, 복원이면 복원 seq. `restoration.restoredSeq` = 현재 세대를 연 복원 seq(= itemBorn). `restoration.fromItemBorn`·`fromDeletedSeq` = 복원 근거가 된 직전 세대 삭제 기록의 범위.
+- **복원 증거 `provenance.restoration`**(품목, 조정자만 작성 — X1): `{ requestId, restoredSeq, fromItemBorn, fromDeletedSeq, metaSchema:1 }`(전부 필수: requestId 비어 있지 않은 문자열, seq 셋은 정수, metaSchema 1). **생성 기록을 승계하는 복원에만** 만든다(그 밖의 복원은 기존 계약 — creation·restoration 없음). 다시 복원하면 최신 복원 한 단계만 가리키고, 이전 단계는 삭제 기록 안의 restoration 으로 이어진다.
+- **삭제 기록 형식(키 집합 정확히 일치, 버전과 구성이 다르면 entry 는 증거 아님)**:
+
+| 버전 | entry 키 | `restoration` | 작성 |
+|---|---|---|---|
+| v1 (`metaSchema:1`) | itemBorn, deletedSeq, deletedBy, hadMeta, metaSchema, source, origin, extracted, group, creation, provenance (11) | 키 없음(있으면 불일치) | 읽기만(소급 변경·이관 없음) |
+| v2 (`metaSchema:2`) | v1 + `restoration` (12) | `null`(복원 증거 없는 정상 삭제 기록) 또는 복원 증거 형식 | 모든 새 삭제 기록 |
+
+  하위 객체(두 버전 공통, 키 정확히): `deletedBy` = requestId·opType·cause, `creation` = null 또는 requestId·opType·channel·createdSeq·metaSchema, `provenance` = null 또는 관측 7필드의 부분집합(필수 requestId·appliedSeq·clock·receivedAt — extractedAt·oh·ohv 부재 허용), origin·extracted·group = null 또는 평범한 객체(키 검사 없음 — 관측 메타 원문, incoming 과 canonical 비교).
+- **작성(appendTombstone)**: v2, 품목 `provenance.creation`·`provenance.restoration` 은 키가 있으면 **원문 그대로** 복사(손상 값도 자동 수정·빈 값 치환 없음 — 읽을 때 판정), 없으면 null. 관측 provenance 는 기존대로 whitelist 복사.
+- **경우별 판정(Q3)**:
+
+| 경우 | 허용 | 조건 | 결과 |
+|---|---|---|---|
+| A. creation 있음 + restoration 있음 | v2 만 | restoredSeq = itemBorn, createdSeq ≤ fromItemBorn < fromDeletedSeq < restoredSeq(Q5: 근거 삭제 세대 < 복원 세대, 같은 세대 불허), 계보 연결 | 유효 → 복원 시 creation 원문 + 새 restoration |
+| B. 둘 다 없음 | v1·v2 | — | 유효 → 기존 계약(creation·restoration 미작성) |
+| C. creation 있음 + restoration 없음 | v1·v2 | createdSeq = itemBorn | 유효 → creation 원문 + 새 restoration. 불일치면 증거 아님 |
+| D. creation 없음 + restoration 있음 | — | 모순 | 증거 아님 |
+
+- **계보 연결(Q1, 전체)**: A 인 최신 entry T 에서 시작해, 목록에서 T 보다 앞 위치의 entry 중 `itemBorn = fromItemBorn`·`deletedSeq = fromDeletedSeq` 인 것이 **정확히 하나**이고, 그 entry 가 위 판정을 통과하고 creation 이 canonical 일치해야 한다. 그 entry 가 A 이면 같은 검사를 반복하고, 끝은 C(최초 세대)여야 한다. 하나라도 끊기거나 모순이면 T 의 생성 증거는 무효다. **삭제 기록의 향후 보존·정리 정책(§10, 후속)은 계보 의존성을 고려해야 한다** — 계보 중간 entry 를 지우면 그 계보의 이후 복원이 모두 거부된다.
+- **목록 문맥 검사(L3·L4)**: 목록의 다른 entry 중 정수 deletedSeq 를 가진 것은 모두 `≤ T.itemBorn`(같은 seq 는 정상 — 가져오기 교체가 같은 처리에서 같은 id 를 재사용). T·계보 entry 의 seq 필드(itemBorn·deletedSeq·createdSeq·restoredSeq·from*·관측 appliedSeq)는 모두 `≤ draft.seq`.
+- **관측 provenance 범위(L1)**: `1 ≤ appliedSeq < deletedSeq`. 하한을 itemBorn 으로 두지 않는다(복원 품목은 이전 세대 관측 provenance 를 승계하므로 appliedSeq < itemBorn 이 정상).
+- **손상 최신 기록(N3-c)**: 최신 entry 가 평범한 객체가 아니거나, 위 판정·계보·목록 문맥 검사를 통과하지 못하면 incoming 식별 메타 유무와 관계없이 **복원 요청 전체 invalid `restore-base-missing`**. 손상 최신 기록을 "기록 없음"으로 취급하지 않으며, 이전 entry 로 대체·자동 보정·creation 만 버리고 진행하는 것 모두 금지. §6 의 "세대 일치 T 가 없으면 L2" 는 **목록이 없거나 빈 배열**이거나 **최신 entry 가 유효하지만 세대 범위가 맞지 않을 때**만 해당한다.
+- **승계(N3-b)**: 복원 품목에는 whitelist 값만 넣는다 — 관측 provenance = 관측 7필드(observationOf), creation = 5필드, restoration = 새로 만든 값. 삭제 기록의 다른 필드(품명·URL·사용자 입력 등)를 거쳐 들어가는 경로 없음.
+- **변경 없음(unchanged) 전진**: 관측 필드만 바꾸고 creation·restoration 을 모두 보존한다.
+- **이전 데이터(Q6)**: 마이그레이션·소급 변경·추정 이관 없음. v1 첫 세대·creation 없는 v1 entry 는 그대로 유효. cf54ccc 개발 코드가 만든 복원 연쇄(restoration 없이 createdSeq ≠ itemBorn) entry·품목은 증명 불가로 복원 거부, 데이터 무변경(Release 금지 상태라 개발 빌드에만 존재).
+- **후속(L2)**: 삭제 기록 `source` 와 생성 기록 channel·관측 provenance 의 관계는 규칙을 두지 않는다 — 정상 조합(편집기 추가 행의 출처를 쇼핑몰로 둔 행 등)이 있고, 복원은 source 일치를 이미 요구하며, B③ 는 source = mall 인 행만 기준으로 쓴다. 사용자 데이터 손실·잘못된 출처 승계가 재현되면 즉시 재검토.
+- **알려진 한계**: 한 요청 안에서 같은 id 를 삭제 → 추가 → 삭제하면 조정자가 itemBorn = deletedSeq 인 entry(B④-R 규칙상 무효)를 최신으로 쓰므로 그 품목의 복원은 거부된다(안전 실패, 편집기는 id 당 변경 하나라 일반 경로 아님).
 
 #### 14-7-22. B④ 구현 기록 (2026-11-19, 14-7-21 계약, 사용자 승인 Q1~Q7)
 
