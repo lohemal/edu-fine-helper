@@ -1393,6 +1393,7 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 | 후속 **P2-2e2** Excel | `P2DE-Q1-EXCLUDED-S1`, `P2DE-Q1-EXCLUDED-S2 대조`, `P2DE-Q3-EXCEL`, `P2DE-Q3-SNAPSHOT-RACE`, `P2DE-EXPORT-RECHECK-C2-DETECT`, `P2DE-EXPORT-RESIDUAL-AFTER-C2-WARN`, `P2DE-EXPORT-RECHECK-LIMIT`, `P2DE-Q3-EXPORT-CHANGE-REAPPROVE` (8) |
 
 합계 25 + 11 + 22 + 11 + 3 + 3 + 8 = **83**(B① 착수 뒤 B① 소유 9건 추가로 92). `P2DE-UPG-V1-NOMETA-REFUSED`·`P2DE-DER-H1-LEGACY-NOMETA-ISOLATE` 는 무메타 복원 증거(E1~E3) 판정이라 B④ 소유이며, B① 완료 시점에는 실패가 정상이다(R4-N2).
+- **(B③ 계약 2026-11-19, 사용자 결정 Q2)** `P2DE-H4-OBSERVATION-ORDER-POPUP` 의 마지막 Excel 단언(관측 순서 S1 이 있으면 Excel 차단)은 정상 S1 Excel 차단이므로 **P2-2e2 완료 조건**이다. B③ 완료 시점에는 이 한 단언에서 실패가 남는 것이 정상이며(단언 변경 없음), 이를 B③ PASS 로 보지 않고 "알려진 단계 미완성 항목"으로 기록한다(14-7-18).
 
 #### 14-7-3. B① 구현 기록 (2026-11-17)
 
@@ -1959,6 +1960,49 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - **검증**: 재현 테스트 커밋 9249d80(추가만). `P2DE-B2-RESTORE-CORRUPT-BACKUP-MATRIX-N1` 23건(수정 전 23/23 실패: 21 applied — 필드 삭제·임의 선택·배송 상태 삭제, 2 meta-conflict 사유 불일치 → 수정 후 23/23), `P2DE-B2-RESTORE-VALID-BACKUP-CONTROL` 11건(수정 전·후 11/11 — 오탐 거부 없음), 기존 RESTORE 15건 15/15.
 - **전체 실행**: 3회 각 972 / 874 / 98. 실패 이름 집합이 3회 모두 기존 98건(14-7-16)과 테스트 ID 단위로 동일(새 실패 0, 감소 0). P1 핵심 91/91, B② 신규 55/55. `P2DE-Q1-EXCLUDED-S1` 은 계속 의도 밖 PASS(손상 S1 상세로 인한 차단 — 정상 S1 Excel 차단 증거 아님).
 - **남은 한계**: 규칙은 현재 저장 경로 기준이다 — 앞으로 품목 사용자 필드가 늘거나 형식이 바뀌면 이 검사도 함께 바꿔야 한다(그 전에는 새 형식 백업이 fail-closed 로 거부될 수 있음). `incoming` 은 복구 원천이 아니라 형식 검사하지 않는다. 손상 백업 자체는 그대로 보존되며 자동 복구·삭제 경로는 없다(사용자 수동 확인 필요). P2DE-Q1-EXCLUDED-S1 의도 밖 PASS·정상 S1 Excel 차단 미완성(P2-2e2)·C09 미검증(P2-2d3)은 14-7-16 그대로.
+
+#### 14-7-18. B③ 저장 계약 — 관측 시각 전달·순서 안전 실패·`oh:v1` (2026-11-19, 사용자 승인 Q1~Q8, Codex B③ 반례 56건·R8-I1~I20, Claude 추가 X1~X3)
+
+> 승인된 저장 형식 변경은 아래 6가지뿐이다: import op `extractedAt`(기존 필드), import op `oh`·`ohv`(Q1), 품목 `provenance`, draft `clockMark`, B② S1 기록 재사용, 처리 결과 `unchanged`·`observation` 표시. journal·잠금·자동 삭제·새 키 namespace 는 없다. `editor/editor.js`·`shared/store.js` 는 바꾸지 않는다. B①(phase1·hv:2·request-id-busy)·B②(결정적 키·S1 상세·orphan·fail-closed) 계약이 우선한다(R8-I14).
+
+**1. 판정 단위(Q7)** — import 요청 1건 × 그 요청의 쇼핑몰(`op.mall`) 단위로 한 번 판정한다. 결과는 **전체 적용(apply) / 전체 변경 없음(unchanged) / 전체 보류(hold, S1 하나)** 중 하나이며 같은 판정 단위에서 일부 품목만 적용하지 않는다. 한 import 요청은 쇼핑몰 하나(`op.mall`)만 담는다(popup 이 한 탭의 한 쇼핑몰만 추출) — 다른 쇼핑몰 품목은 판정·효과 대상이 아니다. 품목별 대응·사용자 편집 보존 reconcile 은 P2-2d3.
+
+**2. op 필드(Q1)** — popup 은 추출 결과 하나(같은 관측 스냅샷)에서 `extractedAt`(추출기 값 그대로, 없으면 필드 없음)·`items`(선택 품목 정규화)·`coverage`·`oh`·`ohv:1` 을 만든다. `OP_CONTENT_FIELDS` 끝에 `oh`·`ohv` 를 추가한다 — 이 필드가 없는 기존 요청의 hv:2 는 바이트 단위로 같다(`opContent` 는 값이 있는 필드만). 같은 requestId·다른 `oh` 는 변형(rejected). store `contentKey` 는 그대로(동기 canonical — `oh` 는 `OP_CONTENT_FIELDS` 를 따라 자동 포함).
+
+**3. `oh:v1`** — 14-3-10-3 그대로: `canonDigest('oh:v1', { mall, rows, coverage })`. rows = 추출 결과의 모든 품목(선택·미선택·배송 행)의 행 레코드(근거 필드 `productEvidence`·`sellerEvidence`·`lineEvidence`·`confidence`, 배송 그룹 `seller`·`sellerEvidence`·`members`·`memberEvidence` 포함 — R4-N4)를 canon 문자열 정렬·개수 유지, coverage = 고정 whitelist(`OH_COVERAGE_FIELDS`)만, 배열 원소 canon 정렬·개수 유지. 계산 실패(canon 도메인 밖·digest 오류)는 요청을 만들지 않고 오류로 끝낸다(fallback 없음).
+
+**4. popup 재사용·비동기(Q8)** — 클릭마다 세대 번호. `oh` 계산이 끝났을 때 더 나중 클릭이 시작돼 있으면 그 결과는 폐기(요청 생성·저장 없음, 다시 제출 안내 문구). 나중 클릭이 실패해도 폐기된 결과를 자동 제출하지 않는다. 재사용 = 직전 요청 미완료 && 같은 `oh`·`ohv` → 고정 op(첫 `extractedAt`) 그대로 재전송, 그 밖 새 requestId.
+
+**5. 시계 판정(`CLOCK_CONFIG` = 14-3-6 값)** — 처리 시각 `receivedAt`(조정자 실제 시각). incoming `clock`:
+- `unknown`: `extractedAt` 이 없거나 해석 불가.
+- `untrusted`: `extractedAt − requestTime > 2000` / `requestTime − receivedAt > 300000` / `requestTime − extractedAt > 600000` / **역행 중**(`receivedAt < clockMark.lastReceivedAt − 1000`).
+- `trusted`: 그 밖.
+
+**6. `clockMark{ lastReceivedAt, rollbackSeq }`(Q5)** — import 처리의 draft 쓰기(적용·변경 없음·보류)마다 같은 set 에서 갱신한다.
+- `lastReceivedAt` = 지금까지 본 가장 늦은 처리 시각(고수위). **어떤 경우에도 낮추지 않는다** — 작은 역행이 쌓여 고수위보다 1초 넘게 뒤처지면 그때 감지된다.
+- 역행 상태 = `receivedAt < lastReceivedAt − rollbackMs`. 역행 상태인 처리마다 `rollbackSeq = 그 처리 seq` 로 올린다(감소 없음). 시계가 고수위를 다시 따라잡으면 역행 상태가 아니고 `rollbackSeq` 는 마지막 역행 처리 seq 로 남는다.
+- 비교 제외: `provenance.appliedSeq ≤ rollbackSeq` 인 관측은 그 뒤 관측과 순서 판정 불가(역행 전·중 관측). 역행 중 들어온 관측은 `untrusted`.
+- clockMark 갱신은 품목·provenance 를 바꾸지 않는다. 거부(rejected) 종결 경로는 clockMark 를 갱신하지 않는다.
+- 한계: 고수위 대비 1초 이하 역행은 감지하지 않는다(동률 폭 안). 역행 기간 동안 들어온 서로 다른 값의 관측은 모두 보류(S1)된다(안전 우선).
+
+**7. 판정** — 기준 관측 = 현재 품목 중 `source === op.mall` 이고 `provenance` 가 있는 품목들의 provenance(요청별).
+- (P1 호환) `op.mall` 없음, 그 쇼핑몰 품목 없음, 또는 그 쇼핑몰 품목 전부 provenance 없음 → **apply**(기존 P1 교체 규칙 그대로, 추가 품목에 provenance).
+- (둘 다 시각 없음, Q4) 기준 관측 전부 `clock:'unknown'` 이고 incoming 도 `unknown` → **apply**(P1 교체).
+- 순서: 기준 관측 r 마다 판정 가능 = r·incoming 모두 `trusted`, `r.appliedSeq > rollbackSeq`(또는 rollbackSeq 없음), `|Δ extractedAt| > 1000`. 모든 r 에 대해 판정 가능하고 incoming 이 더 새로우면 `newer`, 모든 r 에 대해 판정 가능하고 하나라도 incoming 이 더 오래면 `older`, 그 밖은 `undetermined`(임의로 최신을 고르지 않음).
+- 같은 관측(unchanged 조건, **모두** 만족): op `oh` 가 `s256:` 문자열 && `ohv === 1` && 모든 기준 관측의 `oh`·`ohv` 가 같음 && 선택 품목 값 투영(상품: `origin`·`extracted`, 배송: 상태·금액·`group`)의 canon 정렬 multiset 이 그 쇼핑몰 현재 품목의 투영과 같음 && 투영에 필요한 관측 정보가 양쪽 모두 정상(상품의 `origin`·`extracted` 객체, 배송의 `group` 객체). 하나라도 없거나 다르면 같은 관측이 아니다.
+- 결과: `newer` + 같은 관측 아님 → **apply**. 같은 관측 → **unchanged**(어느 순서든). `older`·`undetermined` + 같은 관측 아님 → **hold**.
+- unchanged 의 provenance 전진: incoming `trusted` 이고 모든 `trusted` 기준 관측보다 `extractedAt` 이 같거나 늦을 때만 그 쇼핑몰 품목의 provenance 를 incoming 으로 바꾼다(값·id·rev 불변). 그 밖은 provenance 유지(신뢰 관측을 약화하거나 되돌리지 않음).
+
+**8. provenance(품목)** — `{ requestId, appliedSeq, extractedAt(문자열|null), clock, receivedAt, oh(문자열|null), ohv(1|null) }`. apply 로 추가된 품목·unchanged 전진에만 쓴다. `creation` 은 B④.
+- **보존(X1)**: 편집기 patch 교체·resolve incoming 적용 결과 품목은 현재 품목의 provenance 를 그대로 가진다(편집기 사본·충돌 기록의 provenance 는 무시, 현재에 없으면 필드 없음). 편집기 신규 추가(baseRev 없음)는 provenance 없음. restore-backup 은 현재 품목 사본에서 사용자 필드만 바꾸므로 그대로. 사용자 편집값은 provenance 보존과 무관하게 그대로 적용한다.
+
+**9. 보류(hold) — S1 `observation-out-of-order`** — B② `planIdentityGeneration` 을 그대로 쓴다: reviewId = import requestId, body = `{ mall, reason:'observation-out-of-order', createdAt: op.createdAt || '', incoming: op 품목(정규화), candidates: 그 쇼핑몰 현재 품목 [{ itemId, current, currentRev }] }`. 1단계 = 상세 + 대기 원문 phase1(한 set), 2단계 = 포인터 + clockMark + 완료 기록(applied)·`opResults.observation:'out-of-order'`·`reviewId` (품목·rev 무변경, 한 draft set). 상세 키 점유 → `rejected`(`identity-detail-occupied`, 원문 격리, 효과·clockMark 없음). 컨테이너 손상은 B② D-2 로 처리 회차 전체 중단.
+- **자동 종료 없음(Q6)**: 더 새 관측이 와도 열린 observation S1 의 포인터·상세를 지우거나 덮지 않는다. 해결은 P2-2e1.
+- **Excel(Q2)**: 정상 S1 의 Excel 차단은 P2-2e2(B② 경계 유지). `P2DE-H4-OBSERVATION-ORDER-POPUP` 의 마지막 Excel 단언은 **P2-2e2 완료 조건**이며 B③ 에서는 실패가 정상이다(단언 변경 없음, 14-7-2 표 참고).
+
+**10. 결과·popup 문구(Q3)** — `applied`(효과 있음): 기존 저장 문구 / `applied + unchanged:true`: "변경 사항이 없습니다(확인 시각만 갱신)." / `applied + observation:'out-of-order'`: "저장하지 않음: 더 최근에 가져온 장바구니와 순서를 판정할 수 없어 확인 대상으로 보관했습니다. …" / 거부·오류: 기존 문구. 저장되지 않은 결과를 저장 성공으로 표시하지 않는다.
+
+**11. 보장·비보장** — 보장: 한 service worker 인스턴스의 조정자 처리 순서 안에서, 가져오기가 조정자를 통해서만 저장될 때 위 판정·효과·clockMark·S1 포인터·완료 기록이 한 draft set 으로 쓰인다(한 set 의 반영은 크롬 저장소 동작에 의존 — 실제 MV3 런타임 미검증). 비보장: 두 worker 인스턴스 동시 실행·외부 저장소 변경(CAS 없음), 1초 이하 역행 구간의 순서, 추출 시각 자체의 정확성, 실제 쇼핑몰 화면에서 같은 장바구니가 같은 `oh` 를 만든다는 사실(G0), popup 재열기 뒤 이전 요청 재사용, `oh:v1` whitelist 밖 새 coverage 근거(추출기가 근거를 추가하면 `oh:v2` 필요 — 점검 테스트). 이 단계의 S1 은 Excel 을 막지 않으므로 **P2-2e2 완료·독립 검증 전 Release·배포 금지**(14-7-15·16 과 같음).
 
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
