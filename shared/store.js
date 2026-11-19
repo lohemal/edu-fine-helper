@@ -288,6 +288,7 @@
       if (key && U.hasKey(all, key) && U.isRegularIdentityDetail(all[key], key)) continue;
       list.push({ key: key || KEY, id: `identity:${reviewId}`, identityReview: true, recoveryNeeded: true, missing: true, items: [], createdAt: '' });
     }
+    if (U.isCorruptTombstoneContainer(draft.metaTombstone)) corrupt.push('metaTombstone'); // B④(§14-7-21 §9)
     for (const field of corrupt) list.push({ key: KEY, id: `corrupt:${field}`, legacyReview: true, recoveryNeeded: true, missing: true, corruptContainer: field, legacyState: 'damaged', candidateCount: 0, candidateKeys: [], candidates: [], items: [], createdAt: '' });
     // 해결할 수 있는 정상 충돌을 먼저, 상세 기록이 없는 충돌은 뒤에(오래된 순)
     return list.sort((a, b) => (Number(Boolean(a.missing)) - Number(Boolean(b.missing)))
@@ -361,7 +362,8 @@
       for (const [id, item] of localById) {
         const entry = base.get(id);
         if (!entry) out.set(id, { id, item: clone(item), baseRev: null });
-        else if (cmp(item) !== cmp(entry.item)) out.set(id, { id, item: clone(item), baseRev: entry.rev });
+        // B④(§14-7-21 §8, REBASE): 기준 원문(baseItem)을 함께 보낸다 — 조정자가 세대·사용자 필드·상품을 검증한 뒤에만 쓴다
+        else if (cmp(item) !== cmp(entry.item)) out.set(id, { id, item: clone(item), baseRev: entry.rev, baseItem: clone(entry.item) });
       }
       for (const [id, entry] of base) if (!localById.has(id)) out.set(id, { id, item: null, baseRev: entry.rev });
       return out;

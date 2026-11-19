@@ -535,6 +535,28 @@
   const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest', 'oh', 'ohv'];
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
+  // B④(§14-7-21): 관측 provenance·생성 기록·삭제 기록(tombstone) 판별 — 조정자·store 공용. 기본값 보충·추측 없이 원본 값 그대로 검사한다.
+  const OBSERVATION_FIELDS = ['requestId', 'appliedSeq', 'extractedAt', 'clock', 'receivedAt', 'oh', 'ohv'];
+  const isObservationProvenance = p => isPlainObject(p) && typeof p.requestId === 'string' && Boolean(p.requestId) && Number.isInteger(p.appliedSeq)
+    && ['trusted', 'untrusted', 'unknown'].includes(p.clock) && typeof p.receivedAt === 'string';
+  const observationOf = p => Object.fromEntries(OBSERVATION_FIELDS.filter(field => p[field] !== undefined).map(field => [field, p[field]]));
+  const isCreationRecord = c => isPlainObject(c) && typeof c.requestId === 'string' && Boolean(c.requestId) && typeof c.opType === 'string'
+    && typeof c.channel === 'string' && Number.isInteger(c.createdSeq) && c.metaSchema === 1;
+  const TOMBSTONE_CAUSES = { 'editor-delete': 'patch', 'import-replace': 'import', 'resolve-delete': 'resolve' };
+  const nullOrObject = value => value === null || isPlainObject(value);
+  function isTombstoneEntry(t) {
+    if (!isPlainObject(t) || !Number.isInteger(t.itemBorn) || t.itemBorn < 0 || !Number.isInteger(t.deletedSeq) || t.deletedSeq < 1) return false;
+    const by = t.deletedBy;
+    if (!isPlainObject(by) || typeof by.requestId !== 'string' || !by.requestId || TOMBSTONE_CAUSES[by.cause] === undefined || TOMBSTONE_CAUSES[by.cause] !== by.opType) return false;
+    if (typeof t.hadMeta !== 'boolean' || t.metaSchema !== 1 || typeof t.source !== 'string') return false;
+    if (!nullOrObject(t.origin) || !nullOrObject(t.extracted) || !nullOrObject(t.group)) return false;
+    if (t.creation !== null && !isCreationRecord(t.creation)) return false;
+    if (t.provenance !== null && !isObservationProvenance(t.provenance)) return false;
+    return true;
+  }
+  // metaTombstone 컨테이너 손상(D-2): 평범한 객체가 아니거나 값 중 배열이 아닌 것이 있음. 없음(undefined·null)은 손상 아님.
+  const isCorruptTombstoneContainer = value => value !== undefined && value !== null && (!isPlainObject(value) || Object.values(value).some(list => !Array.isArray(list)));
+
   // B③(§14-7-18, 14-3-10-3) 관측 요약 oh:v1 — 추출 결과 하나(선택·미선택·배송 행 모두)와 고정 coverage 목록으로 만든다.
   //  행 레코드는 판독 근거(productEvidence·sellerEvidence·lineEvidence·confidence, 배송 그룹 sellerEvidence·memberEvidence — R4-N4)를 포함하고
   //  canon 문자열 정렬·개수 유지(DOM 순서 무관, 같은 행 1↔2 구별). extracted 가 없는 품목(이전 형식·합성)은 품목 값으로 대신한다.
@@ -596,5 +618,5 @@
   }
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, isTombstoneEntry, isCorruptTombstoneContainer };
 })();

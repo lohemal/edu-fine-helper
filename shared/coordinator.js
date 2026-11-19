@@ -93,7 +93,7 @@
     for (const item of draft.items) {
       if (!op.mall || item.source !== op.mall) { kept.push(item); continue; }
       const rev = revOf(draft, item.id);
-      if (rev <= baseSeq) { forget(draft, item.id); continue; }
+      if (rev <= baseSeq) { appendTombstone(draft, item, seq, op.requestId, 'import-replace'); forget(draft, item.id); continue; } // B④: 가져오기 교체 제거도 삭제 기록
       kept.push(item);
       if (bornOf(draft, item.id) <= baseSeq) {
         conflicts.push({ itemId: item.id, kind: 'import-replace', incoming: null, current: clone(item), currentRev: rev });
@@ -109,12 +109,78 @@
       if (keys.has(key)) { skipped++; continue; }
       keys.add(key);
       item.id = uniqueId(draft, item.id, seq);
-      if (provenance) item.provenance = clone(provenance); // B③(§14-7-18): 이 관측으로 추가된 품목
+      // B③(§14-7-18): 이 관측으로 추가된 품목의 관측 provenance + B④(§14-7-21): 조정자 생성 기록
+      item.provenance = { ...(provenance ? clone(provenance) : {}), creation: creationOf(op, seq, 'popup-import') };
       draft.items.push(item);
       touch(draft, item.id, seq, true);
       added++;
     }
     return { conflicts, added, skipped };
+  }
+
+  // ---- B④(§14-7-21) 삭제 증거·생성 기록·검증 가능한 복원 ----------------------------------------------------
+  const META_SCHEMA = 1;
+  const creationOf = (op, seq, channel) => ({ requestId: op.requestId, opType: op.type, channel, createdSeq: seq, metaSchema: META_SCHEMA });
+  const metaOrNull = value => (U().isPlainObject(value) ? clone(value) : null);
+  // 삭제 직전 품목의 내부 삭제 증거 — 실제 쇼핑몰 삭제의 증거가 아니다. 사용자 입력·url·품목 전체는 남기지 않는다(Q7 whitelist).
+  function appendTombstone(draft, item, seq, requestId, cause) {
+    const prov = item.provenance;
+    const entry = {
+      itemBorn: bornOf(draft, item.id), deletedSeq: seq,
+      deletedBy: { requestId, opType: cause === 'editor-delete' ? 'patch' : cause === 'import-replace' ? 'import' : 'resolve', cause },
+      hadMeta: Boolean(U().isPlainObject(item.origin) || U().isPlainObject(item.extracted) || U().isPlainObject(item.shipping?.group)),
+      metaSchema: META_SCHEMA, source: typeof item.source === 'string' ? item.source : '',
+      origin: metaOrNull(item.origin), extracted: metaOrNull(item.extracted), group: metaOrNull(item.shipping?.group),
+      creation: U().isPlainObject(prov) && U().isCreationRecord(prov.creation) ? clone(prov.creation) : null,
+      provenance: U().isObservationProvenance(prov) ? U().observationOf(prov) : null
+    };
+    if (!U().isPlainObject(draft.metaTombstone)) draft.metaTombstone = {};
+    draft.metaTombstone[item.id] = [...(draft.metaTombstone[item.id] || []), entry];
+  }
+  const hasIdentityMeta = item => U().isPlainObject(item.origin) || U().isPlainObject(item.extracted) || U().isPlainObject(item.shipping?.group);
+  const sameIdentityAs = (item, tomb) => U().sameCanonical(item.origin ?? null, tomb.origin) && U().sameCanonical(item.extracted ?? null, tomb.extracted)
+    && U().sameCanonical(item.shipping?.group ?? null, tomb.group);
+  const RESTORE_REASONS = { 'restore-base-missing': 'restore-base-missing', 'tombstone-generation-mismatch': 'tombstone-generation-mismatch' };
+  // deleted-elsewhere 를 incoming 으로 되살리기 전 검증(§14-7-21 §6·§7). 반환 { item } 또는 { code }.
+  function restorationOf(draft, entry) {
+    const incoming = clone(entry.incoming);
+    delete incoming.provenance; // 요청자·충돌 기록의 provenance 는 근거가 아님(X1)
+    const list = U().isPlainObject(draft.metaTombstone) ? draft.metaTombstone[entry.itemId] : undefined;
+    const last = Array.isArray(list) && list.length ? list[list.length - 1] : null;  // 최신 세대만
+    const tomb = last && U().isTombstoneEntry(last) ? last : null;
+    const baseRev = entry.baseRev;
+    const generationOk = Boolean(tomb) && Number.isInteger(baseRev) && tomb.itemBorn <= baseRev && baseRev < tomb.deletedSeq;
+    if (hasIdentityMeta(incoming)) {
+      if (!generationOk) return { item: incoming }; // L2: incoming 관측 메타가 근거 — 승계 없음
+      if (!tomb.hadMeta || !sameIdentityAs(incoming, tomb) || incoming.source !== tomb.source) return { code: 'meta-conflict' };
+    } else {
+      if (!generationOk) return { code: tomb && Number.isInteger(baseRev) ? 'tombstone-generation-mismatch' : 'restore-base-missing' };
+      if (incoming.source !== tomb.source) return { code: 'meta-conflict' };
+      if (tomb.hadMeta) {
+        if (tomb.origin) incoming.origin = clone(tomb.origin);
+        if (tomb.extracted) incoming.extracted = clone(tomb.extracted);
+        if (tomb.group && U().isPlainObject(incoming.shipping)) incoming.shipping = { ...incoming.shipping, group: clone(tomb.group) };
+      }
+    }
+    // 승계(B′): 생성 기록은 세대·식별 확인 시, 관측 provenance 는 사용자 동작 삭제일 때만(가져오기 교체 원인은 승계 금지 — Y1)
+    const provenance = {};
+    if (tomb.provenance && (tomb.deletedBy.cause === 'editor-delete' || tomb.deletedBy.cause === 'resolve-delete')) Object.assign(provenance, clone(tomb.provenance));
+    if (tomb.creation) provenance.creation = clone(tomb.creation);
+    if (Object.keys(provenance).length) incoming.provenance = provenance;
+    return { item: incoming };
+  }
+  // REBASE baseItem 검증: 같은 itemId·같은 세대(born ≤ baseRev)·그사이 사용자 필드 변화 없음·같은 상품. baseItem 은 신뢰 원본이 아니다.
+  function rebaseVerified(draft, id, change, current) {
+    const base = change.baseItem;
+    if (!U().isPlainObject(base) || base.id !== id || !Number.isInteger(change.baseRev) || bornOf(draft, id) > change.baseRev) return false;
+    return sameUser(current, base) && (current.origin?.product ?? null) === (base.origin?.product ?? null);
+  }
+  function rebased(incoming, current) {
+    const next = clone(incoming);
+    for (const field of ['origin', 'extracted']) { if (current[field] !== undefined) next[field] = clone(current[field]); else delete next[field]; }
+    if (U().isPlainObject(next.shipping)) { if (current.shipping?.group !== undefined) next.shipping.group = clone(current.shipping.group); else delete next.shipping.group; }
+    keepProvenance(next, current);
+    return next;
   }
 
   // ---- B③(§14-7-18) 관측 시각·순서 안전 실패 --------------------------------------------------------------
@@ -164,7 +230,7 @@
   function observationPlan(draft, op, receivedMs) {
     const clock = clockOf(op, receivedMs, draft.clockMark);
     const mallItems = op.mall ? draft.items.filter(item => item.source === op.mall) : [];
-    const refs = mallItems.map(item => item.provenance).filter(prov => U().isPlainObject(prov));
+    const refs = mallItems.map(item => item.provenance).filter(prov => U().isObservationProvenance(prov)); // B④(Q5): 관측 provenance 만(생성 기록만 있는 행 제외)
     // B③-R(B3-N1, 사용자 결정 2026-11-19): 판정 우선순위 ① 출처 기록 혼재 ② 출처 기록 전혀 없음(P1 호환) ③ 모두 있음(B③ 순서 판정).
     //  같은 쇼핑몰에 provenance 있는 행과 없는 행이 섞이면, 새 관측이 출처 없는 행을 포함하는지(품목 대응)는 P2-2d3 없이 증명할 수 없다 —
     //  관측 시각 유무·같은 관측 여부와 관계없이 요청 전체를 보류(S1)한다. 적용하면 P1 교체가 출처 없는 행을 S1 없이 지울 수 있다.
@@ -202,22 +268,29 @@
       if (change.baseRev === null || change.baseRev === undefined) {
         // 이 창에서 새로 추가한 품목
         if (!incoming) continue;
-        if (!current) { delete incoming.provenance; draft.items.push(incoming); touch(draft, id, seq, true); applied++; } // B③(X1): 편집기 추가 품목은 관측 provenance 없음
+        // B③(X1): 편집기 추가 품목은 관측 provenance 없음, B④(E-M): 조정자 생성 기록만(요청자가 보낸 provenance·creation 무시)
+        if (!current) { incoming.provenance = { creation: creationOf(op, seq, 'editor-add') }; draft.items.push(incoming); touch(draft, id, seq, true); applied++; }
         else if (!same(current, incoming)) conflicts.push({ itemId: id, kind: 'both-added', incoming, current: clone(current), currentRev });
         continue;
       }
       if (current && currentRev === change.baseRev) {
         if (incoming) { keepProvenance(incoming, current); draft.items[index] = incoming; touch(draft, id, seq); }
-        else { draft.items.splice(index, 1); forget(draft, id); }
+        else { appendTombstone(draft, current, seq, op.requestId, 'editor-delete'); draft.items.splice(index, 1); forget(draft, id); } // B④: 편집기 삭제 기록
         applied++;
         continue;
       }
       if (!current && !incoming) continue;                  // 양쪽 모두 삭제
       if (current && incoming && sameUser(current, incoming)) continue; // 같은 값으로 수렴(현재 값·최신 메타데이터 유지)
+      // B④(§14-7-21 §8, REBASE): 검증된 baseItem 이면(같은 세대·그사이 메타데이터만 바뀜·같은 상품) 사용자 필드만 적용하고 현재 메타·provenance 유지
+      if (current && incoming && rebaseVerified(draft, id, change, current)) {
+        draft.items[index] = rebased(incoming, current); touch(draft, id, seq); applied++;
+        continue;
+      }
       conflicts.push({
         itemId: id,
         kind: !current ? 'deleted-elsewhere' : !incoming ? 'deleted-here' : 'both-modified',
-        incoming, current: clone(current), currentRev
+        incoming, current: clone(current), currentRev,
+        ...(!current && Number.isInteger(change.baseRev) ? { baseRev: change.baseRev } : {}) // B④: 세대 검사용(증거는 조정자 tombstone)
       });
     }
     return { conflicts, applied };
@@ -295,19 +368,26 @@
       if (!merged) return { invalid: RESOLVE_META_CONFLICT, code: 'meta-conflict' };
       resolvedItems.set(entry.itemId, merged);
     }
+    // B④(§14-7-21 §6): 현재 품목이 없는 incoming(deleted-elsewhere 되살리기)은 적용 전에 모두 검증 — 하나라도 실패면 요청 전체 invalid
+    const restorations = new Map();
+    for (const entry of record.items) {
+      if (op.choices[entry.itemId] !== 'incoming' || !entry.incoming || draft.items.some(item => item.id === entry.itemId)) continue;
+      const planned = restorationOf(draft, entry);
+      if (planned.code === 'meta-conflict') return { invalid: RESOLVE_META_CONFLICT, code: 'meta-conflict' };
+      if (planned.code) return { invalid: RESTORE_REASONS[planned.code], code: planned.code };
+      restorations.set(entry.itemId, planned.item);
+    }
     for (const entry of record.items) {
       if (op.choices[entry.itemId] !== 'incoming') continue;
       const index = draft.items.findIndex(item => item.id === entry.itemId);
       if (!entry.incoming) {
-        if (index >= 0) { draft.items.splice(index, 1); forget(draft, entry.itemId); }
+        if (index >= 0) { appendTombstone(draft, draft.items[index], seq, op.requestId, 'resolve-delete'); draft.items.splice(index, 1); forget(draft, entry.itemId); }
       } else if (index >= 0) {
         const next = resolvedItems.get(entry.itemId) ?? clone(entry.incoming);
         keepProvenance(next, draft.items[index]); // B③(X1): 관측 provenance 는 현재 품목 것을 유지
         draft.items[index] = next; touch(draft, entry.itemId, seq);
       } else {
-        const added = clone(entry.incoming);
-        delete added.provenance;
-        draft.items.push(added); touch(draft, entry.itemId, seq, true);
+        draft.items.push(restorations.get(entry.itemId)); touch(draft, entry.itemId, seq, true); // B④: 검증된 복원(메타·조건부 승계)
       }
     }
     // B②(§14-7-15): resolvedAt = 요청 생성 시각(op.createdAt) — 재처리해도 백업 bytes 가 같다(처리 시각 아님). 읽는 제품 코드 없음.
@@ -785,7 +865,8 @@
         const provenance = { requestId: id, appliedSeq: seq, extractedAt: typeof op.extractedAt === 'string' ? op.extractedAt : null, clock: observation.clock, receivedAt: new Date(receivedMs).toISOString(), oh: typeof op.oh === 'string' ? op.oh : null, ohv: op.ohv === U().OH_VERSION ? op.ohv : null };
         if (observation.mode === 'apply') outcome = applyImport(draft, op, seq, provenance);
         else if (observation.mode === 'unchanged') {
-          if (observation.advance) for (const item of draft.items) if (item.source === op.mall) item.provenance = clone(provenance);
+          // B④(Q5): 관측 필드만 전진하고 기존 생성 기록은 보존
+          if (observation.advance) for (const item of draft.items) if (item.source === op.mall) item.provenance = { ...clone(provenance), ...(item.provenance?.creation ? { creation: clone(item.provenance.creation) } : {}) };
           outcome = { conflicts: [], added: 0, skipped: 0 };
         } else {
           const all = (await S.get(null)) || {};
@@ -1015,6 +1096,7 @@
         const rawDraft = all[KEY];
         //  B②(§14-7-15): openIdentityReviews(S1 포인터 목록) 손상도 같은 규칙(orphan 정리 포함 쓰기 없음).
         const corrupt = U().isPlainObject(rawDraft) ? ['openConflicts', 'openLegacyReviews', 'openIdentityReviews'].filter(field => rawDraft[field] !== undefined && rawDraft[field] !== null && !U().isPlainObject(rawDraft[field])) : [];
+        if (U().isPlainObject(rawDraft) && U().isCorruptTombstoneContainer(rawDraft.metaTombstone)) corrupt.push('metaTombstone'); // B④(§14-7-21 §9)
         if (corrupt.length) {
           await writeStatus({ state: 'blocked', kind: 'corrupt-container', pending: ops.length, at: now(), reason: `저장 상태 목록(${corrupt.join(', ')})이 손상되어 저장을 멈췄습니다. 손상된 값은 그대로 보존되며 대기 중인 요청도 보관되어 있습니다(복구 필요).` });
           return {};
