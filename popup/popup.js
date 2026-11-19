@@ -44,6 +44,8 @@ async function requestCart(tabId) {
   }
 }
 let importRequest = null; // 이 팝업에서 마지막으로 보낸 가져오기 요청 (같은 requestId 로 재시도)
+// B③(§14-7-18 Q8): 클릭 세대 — 관측 요약(oh) 계산이 늦게 끝난 앞선 클릭은 요청을 만들지 않고 버린다(나중 클릭이 실패해도 자동 제출 없음).
+let clickGen = 0;
 function importedMessage(applied, delayed = false) {
   const added = applied.added ?? 0;
   const skipped = applied.skipped ?? 0;
@@ -55,6 +57,9 @@ function importedMessage(applied, delayed = false) {
 //  applied·duplicate 만 "저장했습니다". 거부·invalid·stale·missing-conflict·검증 불가는 저장 성공으로 표시하지 않는다.
 //  반환 null = 아직 종결이 아님(대기). done = 다음 클릭을 새 요청으로 할지(검증 불가면 같은 요청으로 다시 확인).
 function terminalMessage(result, delayed = false) {
+  // B③(§14-7-18 Q3): 보류(관측 순서 판정 불가 — 저장하지 않음)·변경 없음은 저장 성공 문구와 구분한다.
+  if ((result.status === 'applied' || result.status === 'duplicate') && result.observation === 'out-of-order') return { done: true, error: true, text: '저장하지 않음(확인 대상으로 보관): 관측 순서를 확인할 수 없어 품목을 저장하지 않았습니다. 잠시 뒤 다시 가져올 수 있지만, 기존 보류 기록은 자동으로 해제되지 않습니다.' }; // R2(2026-11-19): 관측 순서 보류에서만
+  if ((result.status === 'applied' || result.status === 'duplicate') && result.unchanged === true) return { done: true, error: false, text: '변경 사항이 없습니다(확인 시각만 갱신).' };
   if (result.status === 'applied' || result.status === 'duplicate') return { done: true, error: false, text: importedMessage(result, delayed) };
   if (result.status === 'rejected') return { done: true, error: true, text: `저장되지 않음: ${result.reason || '요청이 적용되지 않고 보관되었습니다.'} 장바구니를 다시 가져와 주세요.` };
   if (['invalid', 'stale', 'missing-conflict'].includes(result.status)) return { done: true, error: true, text: `저장되지 않음: ${result.error || result.reason || '요청이 적용되지 않았습니다.'} 장바구니를 다시 가져와 주세요.` };
@@ -62,6 +67,7 @@ function terminalMessage(result, delayed = false) {
   return null;
 }
 $('extractBtn').addEventListener('click', async () => {
+  const gen = ++clickGen;
   message('장바구니 상품을 읽는 중…');
   try {
     // P1-R3: 가져오기 직전 목록 버전(seq). 이 시점에 있던 해당 쇼핑몰 품목만 교체 대상이다.
@@ -81,11 +87,23 @@ $('extractBtn').addEventListener('click', async () => {
     // 다시 가져오면 해당 쇼핑몰 품목을 현재 장바구니의 체크 상태로 교체한다(직접 추가·다른 쇼핑몰 품목 유지).
     // 같은 장바구니 내용으로 다시 누르면(직전 요청이 실패·대기) 같은 requestId 로 재시도해 중복 적용을 막는다.
     // P2-2c: 추출기의 추출 완전성 근거(coverage, 설계 §13-5)를 그대로 전달한다(판단은 P2-2d 의 조정자 몫).
-    const op = { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen, ...(result.coverage ? { coverage: result.coverage } : {}) };
-    const signature = JSON.stringify([op.mall, chosen.map(HelperUtils.dedupKey)]);
-    if (!importRequest || importRequest.signature !== signature || importRequest.done) {
-      // 재시도 때 내용(baseSeq 포함)이 바뀌면 같은 requestId 의 다른 요청으로 보관되므로, 처음 만든 요청을 그대로 다시 보낸다.
-      importRequest = { signature, done: false, op: { ...op, requestId: DraftStore.newRequestId(), createdAt: new Date().toISOString() } };
+    // B③(§14-7-18): 같은 추출 결과(관측 스냅샷 하나)에서 관측 시각(extractedAt, 추출기 값 그대로)과 관측 요약(oh:v1)을 만든다.
+    //  oh 를 계산하지 못하면 요청을 만들지 않는다(이전 signature 로 대체하지 않음).
+    let oh;
+    try {
+      oh = await HelperUtils.canonDigest('oh:v1', HelperUtils.ohInputOf(result)); // = HelperUtils.ohOf(result)
+    } catch (error) {
+      if (gen !== clickGen) return;
+      throw new Error(`가져오기 실패: 장바구니 관측 정보를 계산하지 못해 저장하지 않았습니다(${error.message}). 다시 시도해 주세요.`);
+    }
+    if (gen !== clickGen) {
+      message('먼저 누른 가져오기는 나중에 누른 가져오기와 겹쳐 저장하지 않았습니다. 목록을 확인하고 필요하면 장바구니를 다시 가져와 주세요.', true);
+      return;
+    }
+    const op = { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen, ...(result.coverage ? { coverage: result.coverage } : {}), ...(result.extractedAt !== undefined ? { extractedAt: result.extractedAt } : {}), oh, ohv: HelperUtils.OH_VERSION };
+    if (!importRequest || importRequest.oh !== oh || importRequest.ohv !== op.ohv || importRequest.done) {
+      // 직전 요청이 끝나지 않았고 같은 관측(oh)이면 처음 만든 요청(첫 extractedAt 포함)을 그대로 다시 보낸다 — 재추출 시각으로 바꾸지 않는다.
+      importRequest = { oh, ohv: op.ohv, done: false, op: { ...op, requestId: DraftStore.newRequestId(), createdAt: new Date().toISOString() } };
     }
     message('가져온 품목을 저장하는 중…');
     let applied;
@@ -112,7 +130,7 @@ $('extractBtn').addEventListener('click', async () => {
     message(applied.status === 'error'
       ? `저장 실패: 백그라운드에서 적용하지 못했습니다(${applied.error || '저장소 오류'}). 요청은 보관되어 자동으로 다시 시도합니다. 다시 시도 버튼을 눌러도 중복 저장되지 않습니다.`
       : '아직 처리되지 않았습니다 — 요청은 보관되었고 백그라운드 처리를 기다리는 중입니다. 다시 시도해도 중복 저장되지 않습니다.', true);
-  } catch (error) { message(error.message, true); }
+  } catch (error) { if (gen === clickGen) message(error.message, true); }
 });
 $('editorBtn').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'OPEN_EDITOR' }));
 init();

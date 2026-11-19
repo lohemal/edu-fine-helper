@@ -530,10 +530,71 @@
   // 원문 없이 요약만 기록하고, store 대기열 상태는 같은 기준으로 사용자에게 알린다(기존 기록은 지우지 않음).
   const QUARANTINE_BUDGET = 200;
   // 요청 hash(hv:2)·store 대기 요청 비교에 쓰는 요청 내용 필드(§14-3-10-2, L11). requestId·createdAt 은 제외.
+  //  B③(§14-7-18): import 관측 요약 oh·ohv 를 끝에 추가 — 이 필드가 없는 기존 요청(시각·oh 없는 import 포함)의 hv:2 는 그대로다.
   //  B②(§14-7-15): restore-backup 의 backupKey·itemIds·baseRevs·backupDigest 를 끝에 추가 — 이 필드가 없는 기존 요청의 hv:2 는 그대로다(없는 필드는 opContent 에서 빠짐).
-  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest'];
+  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest', 'oh', 'ohv'];
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
+  // B③(§14-7-18, 14-3-10-3) 관측 요약 oh:v1 — 추출 결과 하나(선택·미선택·배송 행 모두)와 고정 coverage 목록으로 만든다.
+  //  행 레코드는 판독 근거(productEvidence·sellerEvidence·lineEvidence·confidence, 배송 그룹 sellerEvidence·memberEvidence — R4-N4)를 포함하고
+  //  canon 문자열 정렬·개수 유지(DOM 순서 무관, 같은 행 1↔2 구별). extracted 가 없는 품목(이전 형식·합성)은 품목 값으로 대신한다.
+  //  coverage 는 아래 목록의 필드만(배열은 원소 canon 정렬·개수 유지). 추출기가 새 근거 필드를 추가하면 oh:v2 로 올린다.
+  const OH_VERSION = 1;
+  const OH_COVERAGE_FIELDS = ['complete', 'rowEvidence', 'links', 'cards', 'roots', 'items', 'rowControls', 'rowContainers', 'nestedContainers', 'nestedCards', 'mergedCards', 'products', 'excluded', 'unread'];
+  const sortedMultiset = list => list.map(value => [canon(value), value]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([, value]) => value);
+  function ohRowOf(item) {
+    const origin = isPlainObject(item?.origin) ? item.origin : {};
+    const seen = isPlainObject(item?.extracted) ? item.extracted : item || {};
+    const row = {
+      product: origin.product, productEvidence: origin.productEvidence, variant: origin.variant,
+      seller: origin.seller, sellerEvidence: origin.sellerEvidence, line: origin.line, lineEvidence: origin.lineEvidence, confidence: origin.confidence,
+      name: seen.name, qty: seen.quantity, qtyStatus: seen.quantityStatus, price: seen.totalPrice, option: item?.optionText, selected: item?.selected !== false
+    };
+    if (item?.shipping && typeof item.shipping === 'object') {
+      const group = isPlainObject(item.shipping.group) ? item.shipping.group : {};
+      row.ship = { status: item.shipping.status, amount: item.totalPrice, group: { seller: group.seller, sellerEvidence: group.sellerEvidence, members: Array.isArray(group.members) ? group.members.filter(member => member !== undefined).map(String).sort() : group.members, memberEvidence: group.memberEvidence } };
+    }
+    return row;
+  }
+  function ohCoverageOf(coverage) {
+    if (!isPlainObject(coverage)) return {};
+    const out = {};
+    for (const field of OH_COVERAGE_FIELDS) {
+      const value = coverage[field];
+      if (value === undefined) continue;
+      out[field] = Array.isArray(value) ? sortedMultiset(value) : value;
+    }
+    return out;
+  }
+  // 추출 결과 → oh 입력 { mall, rows, coverage }. ohOf = canonDigest('oh:v1', 이 입력). 계산할 수 없으면 예외(fallback 없음).
+  function ohInputOf(result) {
+    const records = (result?.items || []).map(ohRowOf);
+    const rows = [];
+    for (const record of sortedMultiset(records)) {
+      const last = rows[rows.length - 1];
+      if (last && canon(last[0]) === canon(record)) last[1]++;
+      else rows.push([record, 1]);
+    }
+    return { mall: result?.mall ?? '', rows, coverage: ohCoverageOf(result?.coverage) };
+  }
+  const ohOf = async result => canonDigest('oh:v1', ohInputOf(result));
+  // 조정자 "같은 관측" 보강 판정용 선택 품목 값 투영(상품: origin·extracted, 배송: 상태·금액·group). 관측 정보가 없으면 null(같은 관측 아님).
+  function observedProjection(items) {
+    try {
+      const out = [];
+      for (const item of items || []) {
+        if (item?.shipping && typeof item.shipping === 'object') {
+          if (!isPlainObject(item.shipping.group)) return null;
+          out.push(canon({ ship: true, status: item.shipping.status, amount: item.totalPrice, group: item.shipping.group }));
+        } else {
+          if (!isPlainObject(item?.origin) || !isPlainObject(item?.extracted)) return null;
+          out.push(canon({ origin: item.origin, extracted: item.extracted }));
+        }
+      }
+      return out.sort();
+    } catch (error) { if (error?.canonCode) return null; throw error; }
+  }
+
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection };
 })();

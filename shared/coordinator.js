@@ -86,7 +86,7 @@
   //  - 그 뒤 다른 요청이 추가한 품목(born > baseSeq)은 유지한다(동시 가져오기 무손실).
   //  - 그 뒤 수정된 품목(born <= baseSeq < rev)은 지우지 않고 충돌로 보존한다(import-replace).
   //  - 새 품목은 dedupKey 로 중복을 제외하고 추가한다.
-  function applyImport(draft, op, seq) {
+  function applyImport(draft, op, seq, provenance = null) {
     const baseSeq = Number(op.baseSeq) || 0;
     const conflicts = [];
     const kept = [];
@@ -109,11 +109,79 @@
       if (keys.has(key)) { skipped++; continue; }
       keys.add(key);
       item.id = uniqueId(draft, item.id, seq);
+      if (provenance) item.provenance = clone(provenance); // B③(§14-7-18): 이 관측으로 추가된 품목
       draft.items.push(item);
       touch(draft, item.id, seq, true);
       added++;
     }
     return { conflicts, added, skipped };
+  }
+
+  // ---- B③(§14-7-18) 관측 시각·순서 안전 실패 --------------------------------------------------------------
+  // provenance 는 조정자만 쓴다(관측 메타데이터). 편집기 사본(normalizeItem 은 provenance 를 버림)·충돌 기록의 값은 무시하고
+  // 현재 품목 것을 유지한다(X1). 현재 품목에 없으면 필드도 없다. 사용자 편집 필드는 그대로 적용된다.
+  function keepProvenance(target, current) {
+    if (current && current.provenance !== undefined) target.provenance = clone(current.provenance);
+    else delete target.provenance;
+  }
+  const CLOCK_CONFIG = { tieMs: 1000, extractAfterRequestMs: 2000, futureRequestMs: 300000, extractBeforeRequestMs: 600000, rollbackMs: 1000 };
+  const parseTime = value => (typeof value === 'string' ? Date.parse(value) : NaN);
+  // 역행 상태: 처리 시각이 지금까지 본 가장 늦은 처리 시각(고수위)보다 rollbackMs 넘게 이르다.
+  const inRollback = (receivedMs, clockMark) => {
+    const last = parseTime(clockMark?.lastReceivedAt);
+    return Number.isFinite(last) && last - receivedMs > CLOCK_CONFIG.rollbackMs;
+  };
+  function clockOf(op, receivedMs, clockMark) {
+    const extracted = parseTime(op.extractedAt);
+    if (!Number.isFinite(extracted)) return 'unknown';
+    const requested = requestTime(op);
+    if (extracted - requested > CLOCK_CONFIG.extractAfterRequestMs) return 'untrusted';
+    if (requested - receivedMs > CLOCK_CONFIG.futureRequestMs) return 'untrusted';
+    if (requested - extracted > CLOCK_CONFIG.extractBeforeRequestMs) return 'untrusted';
+    if (inRollback(receivedMs, clockMark)) return 'untrusted';
+    return 'trusted';
+  }
+  // clockMark(Q5): lastReceivedAt 은 고수위 — 어떤 경우에도 낮추지 않는다(작은 역행이 쌓여도 고수위 기준으로 감지).
+  //  역행 상태인 처리마다 rollbackSeq 를 그 처리 seq 로 올린다(감소 없음). 품목·provenance 는 바꾸지 않는다.
+  function nextClockMark(clockMark, receivedMs, seq) {
+    const last = parseTime(clockMark?.lastReceivedAt);
+    const rollbackSeq = Number.isInteger(clockMark?.rollbackSeq) ? clockMark.rollbackSeq : null;
+    if (inRollback(receivedMs, clockMark)) return { lastReceivedAt: clockMark.lastReceivedAt, rollbackSeq: seq };
+    return { lastReceivedAt: Number.isFinite(last) && last >= receivedMs ? clockMark.lastReceivedAt : new Date(receivedMs).toISOString(), rollbackSeq };
+  }
+  // 같은 관측(unchanged): oh·ohv 일치 + 선택 품목 값 투영 일치 + 비교에 필요한 관측 정보가 모두 있을 때만.
+  function sameObservation(op, refs, mallItems) {
+    if (typeof op.oh !== 'string' || !op.oh.startsWith('s256:') || op.ohv !== U().OH_VERSION) return false;
+    if (refs.length !== mallItems.length) return false; // provenance 없는 품목이 섞이면 관측 정보 불충분
+    if (!refs.every(ref => ref.oh === op.oh && ref.ohv === op.ohv)) return false;
+    let incoming;
+    try { incoming = U().observedProjection((op.items || []).map((item, index) => U().normalizeItem({ ...item, id: item?.id || 'incoming-' + index }))); }
+    catch (error) { return false; }
+    const current = U().observedProjection(mallItems);
+    return Boolean(incoming && current) && incoming.length === current.length && incoming.every((value, index) => value === current[index]);
+  }
+  // 요청 × 쇼핑몰 단위 판정(Q7): apply(전체 적용) / unchanged(전체 변경 없음) / hold(전체 보류 + S1).
+  function observationPlan(draft, op, receivedMs) {
+    const clock = clockOf(op, receivedMs, draft.clockMark);
+    const mallItems = op.mall ? draft.items.filter(item => item.source === op.mall) : [];
+    const refs = mallItems.map(item => item.provenance).filter(prov => U().isPlainObject(prov));
+    if (!op.mall || !mallItems.length || !refs.length) return { mode: 'apply', clock }; // P1 호환(L10): 비교할 관측이 없음
+    if (clock === 'unknown' && refs.every(ref => ref.clock === 'unknown')) return { mode: 'apply', clock }; // 둘 다 시각 없음(Q4)
+    const incoming = parseTime(op.extractedAt);
+    if (sameObservation(op, refs, mallItems)) {
+      const advance = clock === 'trusted' && refs.every(ref => ref.clock !== 'trusted' || incoming >= parseTime(ref.extractedAt));
+      return { mode: 'unchanged', clock, advance };
+    }
+    const rollbackSeq = Number.isInteger(draft.clockMark?.rollbackSeq) ? draft.clockMark.rollbackSeq : null;
+    let newer = true;
+    for (const ref of refs) {
+      const refTime = parseTime(ref.extractedAt);
+      const afterRollback = rollbackSeq === null || (Number.isInteger(ref.appliedSeq) && ref.appliedSeq > rollbackSeq);
+      const comparable = clock === 'trusted' && ref.clock === 'trusted' && Number.isFinite(refTime) && afterRollback;
+      if (!comparable || Math.abs(incoming - refTime) <= CLOCK_CONFIG.tieMs) return { mode: 'hold', clock }; // 판정 불가 — 임의로 최신을 고르지 않음
+      if (incoming < refTime) newer = false;
+    }
+    return { mode: newer ? 'apply' : 'hold', clock };
   }
 
   // 편집기 변경: 품목별 upsert/delete 를 요청자가 본 버전(baseRev)과 비교해 적용한다.
@@ -130,12 +198,12 @@
       if (change.baseRev === null || change.baseRev === undefined) {
         // 이 창에서 새로 추가한 품목
         if (!incoming) continue;
-        if (!current) { draft.items.push(incoming); touch(draft, id, seq, true); applied++; }
+        if (!current) { delete incoming.provenance; draft.items.push(incoming); touch(draft, id, seq, true); applied++; } // B③(X1): 편집기 추가 품목은 관측 provenance 없음
         else if (!same(current, incoming)) conflicts.push({ itemId: id, kind: 'both-added', incoming, current: clone(current), currentRev });
         continue;
       }
       if (current && currentRev === change.baseRev) {
-        if (incoming) { draft.items[index] = incoming; touch(draft, id, seq); }
+        if (incoming) { keepProvenance(incoming, current); draft.items[index] = incoming; touch(draft, id, seq); }
         else { draft.items.splice(index, 1); forget(draft, id); }
         applied++;
         continue;
@@ -229,9 +297,13 @@
       if (!entry.incoming) {
         if (index >= 0) { draft.items.splice(index, 1); forget(draft, entry.itemId); }
       } else if (index >= 0) {
-        draft.items[index] = resolvedItems.get(entry.itemId) ?? clone(entry.incoming); touch(draft, entry.itemId, seq);
+        const next = resolvedItems.get(entry.itemId) ?? clone(entry.incoming);
+        keepProvenance(next, draft.items[index]); // B③(X1): 관측 provenance 는 현재 품목 것을 유지
+        draft.items[index] = next; touch(draft, entry.itemId, seq);
       } else {
-        draft.items.push(clone(entry.incoming)); touch(draft, entry.itemId, seq, true);
+        const added = clone(entry.incoming);
+        delete added.provenance;
+        draft.items.push(added); touch(draft, entry.itemId, seq, true);
       }
     }
     // B②(§14-7-15): resolvedAt = 요청 생성 시각(op.createdAt) — 재처리해도 백업 bytes 가 같다(처리 시각 아님). 읽는 제품 코드 없음.
@@ -698,7 +770,39 @@
         await safeRemove(opKey);
         return { ...result, draft };
       };
-      if (op.type === 'import') outcome = applyImport(draft, op, seq);
+      let observation = null;
+      let clockMarkNext = null;
+      let identityPlan = null;
+      if (op.type === 'import') {
+        // B③(§14-7-18): 관측 시각·순서 판정 → 전체 적용 / 변경 없음 / 보류(S1 observation-out-of-order)
+        const receivedMs = Date.now();
+        observation = observationPlan(draft, op, receivedMs);
+        clockMarkNext = nextClockMark(draft.clockMark, receivedMs, seq);
+        const provenance = { requestId: id, appliedSeq: seq, extractedAt: typeof op.extractedAt === 'string' ? op.extractedAt : null, clock: observation.clock, receivedAt: new Date(receivedMs).toISOString(), oh: typeof op.oh === 'string' ? op.oh : null, ohv: op.ohv === U().OH_VERSION ? op.ohv : null };
+        if (observation.mode === 'apply') outcome = applyImport(draft, op, seq, provenance);
+        else if (observation.mode === 'unchanged') {
+          if (observation.advance) for (const item of draft.items) if (item.source === op.mall) item.provenance = clone(provenance);
+          outcome = { conflicts: [], added: 0, skipped: 0 };
+        } else {
+          const all = (await S.get(null)) || {};
+          const body = {
+            mall: op.mall, reason: 'observation-out-of-order', createdAt: typeof op.createdAt === 'string' ? op.createdAt : '',
+            incoming: (op.items || []).map((item, index) => U().normalizeItem({ ...item, id: item?.id || 'incoming-' + index })),
+            candidates: draft.items.filter(item => item.source === op.mall).map(item => ({ itemId: item.id, current: clone(item), currentRev: revOf(draft, item.id) }))
+          };
+          identityPlan = planIdentityGeneration({ all, draft, op, h, reviewId: id, body });
+          if (!identityPlan.ok) {
+            const reason = '같은 번호의 관측 확인 기록이 이미 있어 덮어쓰지 않고, 이 가져오기 요청을 적용하지 않고 보관했습니다. 장바구니를 다시 가져와 주세요.';
+            await quarantineOnce(op, identityPlan.code, reason);
+            const fresh = await readDraft(); // 메모리 draft 는 버린다(효과·clockMark 없음)
+            recordTerminal(fresh, op, h, { status: 'rejected', kind: identityPlan.code, reason, code: identityPlan.code, requestId: id }, context);
+            await S.set({ [KEY]: fresh });
+            await safeRemove(opKey);
+            return { ...fresh.opResults[id], draft: fresh };
+          }
+          outcome = { conflicts: [], added: 0, skipped: 0 };
+        }
+      }
       else if (op.type === 'patch') outcome = applyPatch(draft, op, seq);
       else if (op.type === 'legacy-apply' || op.type === 'legacy-ack') {
         // B①-R3(R3-1) 정책 ④ 폐기, B①-R4(R4-1) 수동 종결(legacy-ack) 폐기 — 분류·확인·표식과 무관하게 확정 거부, 데이터·표식 무변경
@@ -824,6 +928,7 @@
           extra[opKey] = { ...op, phase1: { hv: HV, h } };
         }
       }
+      if (identityPlan?.ok) Object.assign(extra, identityPlan.writes); // B③: 보류 S1 상세 + 대기 원문 phase1 (재처리 재사용이면 비어 있음)
       if (Object.keys(extra).length) await S.set(extra);
       if (conflictKey) context.conflictIds.add(id);
       // 2) draft·완료 기록·해결 증거를 한 번에 쓴다 (I1, I4)
@@ -836,6 +941,16 @@
         draft.resolved[op.conflictId] = { r: id, at: now() };
         delete draft.openConflicts[op.conflictId];
         if (draft.openLegacyReviews) delete draft.openLegacyReviews[op.conflictId];
+      }
+      if (op.type === 'import') {
+        // B③(§14-7-18): clockMark·보류 S1 포인터·결과 표시를 효과·완료 기록과 같은 draft set 으로
+        draft.clockMark = clockMarkNext;
+        if (observation.mode === 'unchanged') result.unchanged = true;
+        if (observation.mode === 'hold') {
+          draft.openIdentityReviews = { ...(U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {}), [id]: identityPlan.pointer };
+          result.observation = 'out-of-order';
+          result.reviewId = id;
+        }
       }
       recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId, ...(backupKey ? { b: backupKey } : {}) } : {}, h);
       prune(draft, protectedOpsOf(context), context.conflictIds);
@@ -1011,5 +1126,5 @@
     return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, planIdentityGeneration,VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
+  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, planIdentityGeneration, CLOCK_CONFIG,VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
 })(typeof self !== 'undefined' ? self : globalThis);
