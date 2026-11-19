@@ -2202,6 +2202,17 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 
 **남은 한계** — CAS 부재(두 worker 동시 실행·외부 저장소 변경 시 tombstone append 유실 가능), 실제 MV3 set 원자성·quota 동작 미검증, 업그레이드 전 삭제는 tombstone 이 없어 무메타 복원 불가(`restore-base-missing`, 사용자 탈출: current 선택·직접 추가), 가져오기 교체 원인 되살림 품목은 출처 없는 행으로 남아 그 쇼핑몰 가져오기가 계속 보류(B③-R) — 품목 대응·혼재 해소는 P2-2d3, S1 해결 화면은 P2-2e1, 정상 S1 Excel 차단(H4)은 P2-2e2, tombstone 보존 기간·정리 정책·저장 한도 검증은 후속, 교차-ID 대응·장바구니 실제 삭제 판정은 P2-2d3·G0.
 
+#### 14-7-23. B④-R — B4-N1 배송 컨테이너 없는 복원·B4-N2 삭제 기록 의미 모순 (2026-11-19, Codex B④ 보고서 §4, 사용자 승인)
+
+> B④ 판정은 Codex 재검증 전까지 FAIL 유지. Release·배포 금지 조건 유지(14-7-15~22).
+
+- **B4-N1 원인·수정**: 무메타 incoming 복원에서 삭제 기록에 `group`(배송 그룹 식별)이 있어도 incoming 에 배송 객체가 없으면 group 을 조용히 버리고 applied 했다. 수정(`restorationOf`): 삭제 기록 `group` 이 있는데 incoming `shipping` 이 평범한 객체가 아니면(없음·null·배열·문자열) **복원 요청 전체 invalid, 사유 `restore-base-missing`**(기존 사유 코드 — "삭제 기록을 복원 기준으로 적용할 수 없음"). 배송 객체 생성·기본값 채움 없음. 사용자 안내는 기존 거부와 같다(충돌 열린 채, Q1 Excel 차단 유지, 탈출 경로: current 선택 또는 직접 추가). incoming 에 배송 객체가 있으면 기존대로 group 을 삭제 기록에서 복원.
+- **B4-N2 원인·수정**: 삭제 기록 엄격 판별이 필드 타입만 보고 필드 간 의미를 보지 않았다. 수정(`isTombstoneEntry`·`isCreationRecord`): (A) `hadMeta === (origin·extracted·group 중 하나라도 null 아님)` (B) 생성 기록 (opType, channel) 은 계약 쌍 `patch/editor-add`·`import/popup-import` 만 (C) `itemBorn < deletedSeq`. 모순이면 그 entry 전체를 증거로 쓰지 않는다(자동 보정·기본값·다른 entry 선택 없음) → 최신 entry 가 증거가 아니므로 `restore-base-missing` 전체 거부. 유효한 entry 는 기존과 같다. 생성 기록 판별은 삭제 기록 작성(`appendTombstone`)에서도 같은 함수를 쓰므로 비허용 조합 creation 은 삭제 기록에 복사되지 않는다.
+- **ensureGen 이관 구분(§3.13)**: 현재 형식(gen 있음) 충돌 기록은 처리·복원 거부 뒤 **바이트 불변**(B④-R 거부 테스트 전부 단언, `P2DE-B4R-ENSUREGEN-DISTINCT`). gen 없는 기록은 처리 회차 시작에 B① 결정적 이관으로 `v`·`gen`·`gen0`·`mig` 만 추가되고 `items` 등 기존 의미 정보·사용자 품목은 불변 — 이 경우 테스트는 바이트 불변이 아니라 의미 정보 불변으로 단언한다.
+- **테스트**(797397b, 추가만): `P2DE-B4R-N1-SHIPPING-CONTAINER`[ABSENT·NULL·ARRAY·STRING], `…-CONTAINER-CONTROL`(대조), `P2DE-B4R-N2-TOMBSTONE-SEMANTIC`×8(hadMeta false+origin·hadMeta false+group·hadMeta true+메타 없음·creation 비허용 4종·itemBorn > deletedSeq), `P2DE-B4R-N2-TOMBSTONE-VALID-CONTROL`×4(대조), `P2DE-B4R-N2-MULTI-ONE-CORRUPT`, `P2DE-B4R-ENSUREGEN-DISTINCT`. 수정 전 19 중 14 fail(13 applied, 세대 모순 1건 사유 불일치)/5 pass(대조) → 수정 후 19/19.
+- **검증(구현 07f7b10)**: 전체 `npm test` 3회 각 **1099 / 1046 / 53**, 실패 이름 3회 동일. B④ 이후 53건 대비 새 실패 0·빠진 것 0, 공식 기준 98건 대비 새 실패 0. P1 핵심 91/91, B②·B②-R 89/89, B④ 41/41(신규 40 + Q6), B④-R 19/19, B③·B③-R 영역은 H4 Excel 단언 1건만 실패(P2-2e2 미완성 — 전체 PASS 아님), 의도 밖 PASS 19건 상태 변화 없음·새 의도 밖 PASS 없음.
+- **남은 한계**: 14-7-22 그대로(CAS·실제 MV3·quota 미검증, 업그레이드 전 삭제 증거 없음, 가져오기 교체 원인 되살림 쇼핑몰 지속 보류, H4 Excel = P2-2e2, P2-2d3 품목 대응·배송비 사용자 입력 소실·의도 밖 PASS 19, tombstone 보존 정책 후속). 배송 객체 없는 incoming 의 정상 복원 방법(신뢰 가능한 배송 행 판별 뒤 group 보존)은 사용자 승인 대상이라 구현하지 않음 — 현재는 거부가 유일한 동작.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
