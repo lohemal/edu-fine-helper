@@ -61,6 +61,27 @@ async function importCart(storage, html, options) {
   await waitFor(() => storage.keys('draftOp:').length === 0);
   return message;
 }
+// ---- P2-2d3 d3-0 E4(사용자 승인 2026-11-20): 의도 밖 PASS 보강 — 두 번째 관측이 B③ apply 경로(관측 간격 ≥ 1.2초)를 실제로 타는지 확인 ----
+//  관측 간격은 고정 대기가 아니라 저장된 첫 관측 시각(provenance.extractedAt)을 기준으로 조건 대기(최대 3초)한다.
+//  apply 경로 = 그 가져오기의 결과가 applied 이고 unchanged·out-of-order(hold) 가 아님. 변경 없음·S1 보류로 통과하면 해결로 세지 않는다.
+const E4_GAP_MS = 1200;
+async function e4Gap(storage) {
+  const times = (storage.data.draft?.items || []).map(item => Date.parse(item.provenance?.extractedAt)).filter(Number.isFinite);
+  assert.ok(times.length, 'E4 전제: 첫 관측 시각(provenance.extractedAt)이 저장됨');
+  const target = Math.max(...times) + E4_GAP_MS + 50;
+  assert.ok(await waitFor(() => Date.now() >= target, 3000), 'E4: 관측 간격 대기 실패');
+  return new Set(Object.keys(storage.data.draft?.done || {}));
+}
+function e4Applied(storage, doneBefore, label) {
+  const added = Object.keys(storage.data.draft?.done || {}).filter(id => !doneBefore.has(id));
+  const imports = added.filter(id => storage.writes.some(write => write && write['draftOp:' + id]?.type === 'import'));
+  assert.equal(imports.length, 1, `${label}: 두 번째 가져오기 완료 기록 ${imports.length}건`);
+  const result = storage.data.draft.opResults?.[imports[0]];
+  assert.equal(result?.status, 'applied', `${label}: 두 번째 가져오기 결과 ${JSON.stringify(result)}`);
+  assert.ok(!result.unchanged && result.observation === undefined, `${label}: B③ apply 경로가 아님(unchanged·out-of-order) — 대응(reconcile) 경로 미실행`);
+  return result;
+}
+
 const productsIn = (storage, source) => (storage.data.draft?.items || []).filter(item => !item.shipping && (!source || item.source === source));
 const pick = item => item && { id: item.id, option: item.option, optionText: item.optionText };
 const field = (editor, id, name) => editor.rows()[editor.draft().items.findIndex(item => item.id === id)].querySelector(`[data-field="${name}"]`);
@@ -82,9 +103,12 @@ test('SPEC-R1 G마켓: 규격 BOX 저장 후 같은 상품을 다시 가져와�
   await importCart(storage, html, { ids: ['old-id'] });
   assert.deepEqual(pick(productsIn(storage, 'G마켓')[0]), { id: 'old-id', option: 'EA', optionText: 'RED' }, '첫 가져오기');
   await setSpec(storage, 'old-id', 'BOX');
-  await importCart(storage, html, { ids: ['new-id'] });
+  const doneBefore = await e4Gap(storage);
+  await importCart(storage, gCart([gSeller([gCard({ code: 9101, name: '[테스트] 학급 티셔츠', price: '3,100원', inner: gOpt('RED') })])]), { ids: ['new-id'] }); // E4: 가격을 바꿔 대응 경로 실행
+  e4Applied(storage, doneBefore, 'SPEC-R1 G마켓');
   const products = productsIn(storage, 'G마켓');
   assert.deepEqual(products.map(pick), [{ id: 'old-id', option: 'BOX', optionText: 'RED' }], '같은 원본 상품은 기존 id·사용자 규격 유지');
+  assert.equal(products[0].totalPrice, 3100, 'E4: 장바구니 값(가격 3,100원)이 대응 품목에 반영되지 않음');
   assert.deepEqual(conflictRecords(storage), [], '정상 순서(편집 저장 완료 후 가져오기)에서는 충돌 없음');
 });
 
@@ -93,8 +117,11 @@ test('SPEC-R1 G마켓: 사용자가 규격을 비운 경우(빈 규격)도 다�
   const html = gCart([gSeller([gCard({ code: 9102, name: '[테스트] 물풀', inner: gOpt('용량 500ml') })])]);
   await importCart(storage, html, { ids: ['old-id'] });
   await setSpec(storage, 'old-id', '');
-  await importCart(storage, html, { ids: ['new-id'] });
+  const doneBefore = await e4Gap(storage);
+  await importCart(storage, gCart([gSeller([gCard({ code: 9102, name: '[테스트] 물풀', price: '3,100원', inner: gOpt('용량 500ml') })])]), { ids: ['new-id'] });
+  e4Applied(storage, doneBefore, 'SPEC-R1 G마켓 빈 규격');
   assert.deepEqual(productsIn(storage, 'G마켓').map(pick), [{ id: 'old-id', option: '', optionText: '용량 500ml' }]);
+  assert.equal(productsIn(storage, 'G마켓')[0].totalPrice, 3100, 'E4: 장바구니 값(가격)이 반영되지 않음');
 });
 
 test('SPEC-R1 11번가: 규격 BOX 저장 후 같은 장바구니 줄을 다시 가져와도 규격 BOX·기존 id 가 유지된다', async () => {
@@ -102,8 +129,11 @@ test('SPEC-R1 11번가: 규격 BOX 저장 후 같은 장바구니 줄을 다시 
   const html = eCart([eSeller([eItem({ seq: 501, product: 7501, name: '[테스트] 색연필', inner: eOpt('24색 세트') })])]);
   await importCart(storage, html, { mall: '11번가', ids: ['old-id'] });
   await setSpec(storage, 'old-id', 'BOX');
-  await importCart(storage, html, { mall: '11번가', ids: ['new-id'] });
+  const doneBefore = await e4Gap(storage);
+  await importCart(storage, eCart([eSeller([eItem({ seq: 501, product: 7501, name: '[테스트] 색연필', price: '3,100', inner: eOpt('24색 세트') })])]), { mall: '11번가', ids: ['new-id'] });
+  e4Applied(storage, doneBefore, 'SPEC-R1 11번가');
   assert.deepEqual(productsIn(storage, '11번가').map(pick), [{ id: 'old-id', option: 'BOX', optionText: '24색 세트' }]);
+  assert.equal(productsIn(storage, '11번가')[0].totalPrice, 3100, 'E4: 장바구니 값(가격)이 반영되지 않음');
 });
 
 test('SPEC-R1/DEDUP G마켓: 팝업이 읽은 뒤 편집기가 규격만 바꾼 같은 원본 상품을 다시 가져와도 두 줄로 늘지 않고 규격 BOX·기존 id 유지 (N4·N5·N6)', async () => {
@@ -111,7 +141,8 @@ test('SPEC-R1/DEDUP G마켓: 팝업이 읽은 뒤 편집기가 규격만 바꾼 
   const html = gCart([gSeller([gCard({ code: 9103, name: '[테스트] 보드마카', inner: gOpt('검정') })])]);
   await importCart(storage, html, { ids: ['old-id'] });
   const editor = await openEditor(storage);
-  const popup = await popupOf(storage, html, { ids: ['new-id'] });
+  const doneBefore = await e4Gap(storage);
+  const popup = await popupOf(storage, gCart([gSeller([gCard({ code: 9103, name: '[테스트] 보드마카', price: '3,100원', inner: gOpt('검정') })])]), { ids: ['new-id'] });
   storage.delays.push(150); // 팝업 요청 기록 쓰기 지연 → 그사이 편집기 규격 수정이 먼저 적용
   popup.startImport();
   await sleep(20);
@@ -120,9 +151,11 @@ test('SPEC-R1/DEDUP G마켓: 팝업이 읽은 뒤 편집기가 규격만 바꾼 
   editor.commit(input);
   await popup.settle();
   await waitFor(() => storage.keys('draftOp:').length === 0);
+  e4Applied(storage, doneBefore, 'SPEC-R1/DEDUP');
   const products = productsIn(storage, 'G마켓');
   assert.equal(products.length, 1, `같은 원본 상품이 ${products.length}줄: ${JSON.stringify(products.map(pick))}`);
   assert.deepEqual(pick(products[0]), { id: 'old-id', option: 'BOX', optionText: '검정' });
+  assert.equal(products[0].totalPrice, 3100, 'E4: 장바구니 값(가격)이 반영되지 않음');
 });
 
 // ---- DEDUP: 출처·판매자·상품 번호 없이 품명|규격|금액으로 합침 (N1·N2·N7) ------------------------------

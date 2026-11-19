@@ -58,6 +58,27 @@ async function importCart(storage, html, options) {
   await waitFor(() => storage.keys('draftOp:').length === 0);
   return message;
 }
+// ---- P2-2d3 d3-0 E4(사용자 승인 2026-11-20): 의도 밖 PASS 보강 — 두 번째 관측이 B③ apply 경로(관측 간격 ≥ 1.2초)를 실제로 타는지 확인 ----
+//  관측 간격은 고정 대기가 아니라 저장된 첫 관측 시각(provenance.extractedAt)을 기준으로 조건 대기(최대 3초)한다.
+//  apply 경로 = 그 가져오기의 결과가 applied 이고 unchanged·out-of-order(hold) 가 아님. 변경 없음·S1 보류로 통과하면 해결로 세지 않는다.
+const E4_GAP_MS = 1200;
+async function e4Gap(storage) {
+  const times = (storage.data.draft?.items || []).map(item => Date.parse(item.provenance?.extractedAt)).filter(Number.isFinite);
+  assert.ok(times.length, 'E4 전제: 첫 관측 시각(provenance.extractedAt)이 저장됨');
+  const target = Math.max(...times) + E4_GAP_MS + 50;
+  assert.ok(await waitFor(() => Date.now() >= target, 3000), 'E4: 관측 간격 대기 실패');
+  return new Set(Object.keys(storage.data.draft?.done || {}));
+}
+function e4Applied(storage, doneBefore, label) {
+  const added = Object.keys(storage.data.draft?.done || {}).filter(id => !doneBefore.has(id));
+  const imports = added.filter(id => storage.writes.some(write => write && write['draftOp:' + id]?.type === 'import'));
+  assert.equal(imports.length, 1, `${label}: 두 번째 가져오기 완료 기록 ${imports.length}건`);
+  const result = storage.data.draft.opResults?.[imports[0]];
+  assert.equal(result?.status, 'applied', `${label}: 두 번째 가져오기 결과 ${JSON.stringify(result)}`);
+  assert.ok(!result.unchanged && result.observation === undefined, `${label}: B③ apply 경로가 아님(unchanged·out-of-order) — 대응(reconcile) 경로 미실행`);
+  return result;
+}
+
 const productsIn = (storage, source) => (storage.data.draft?.items || []).filter(item => !item.shipping && (!source || item.source === source));
 const activeIn = (storage, source) => productsIn(storage, source).filter(item => !item.excluded);
 const shippingIn = (storage, source) => (storage.data.draft?.items || []).filter(item => item.shipping && item.source === source);
@@ -120,9 +141,11 @@ test('R-H1 대조 11번가: 같은 상품·옵션 2줄이 basket_sequence 로 �
   await importCart(storage, cart([[901, '3,000'], [902, '6,000']]), { mall: '11번가', ids: ['line-1', 'line-2'] });
   await setField(storage, 'line-1', 'option', 'BOX');
   await setField(storage, 'line-2', 'option', 'SET');
-  await importCart(storage, cart([[902, '6,000'], [901, '3,000']]), { mall: '11번가', ids: ['n1', 'n2'] });
+  const doneBefore = await e4Gap(storage);
+  await importCart(storage, cart([[902, '6,500'], [901, '3,500']]), { mall: '11번가', ids: ['n1', 'n2'] }); // E4: 가격을 바꿔 대응 경로 실행
+  e4Applied(storage, doneBefore, 'R-H1 대조 11번가');
   const rows = activeIn(storage, '11번가').map(item => ({ id: item.id, option: item.option, totalPrice: item.totalPrice })).sort((a, b) => a.id.localeCompare(b.id));
-  assert.deepEqual(rows, [{ id: 'line-1', option: 'BOX', totalPrice: 3000 }, { id: 'line-2', option: 'SET', totalPrice: 6000 }]);
+  assert.deepEqual(rows, [{ id: 'line-1', option: 'BOX', totalPrice: 3500 }, { id: 'line-2', option: 'SET', totalPrice: 6500 }]);
   assert.deepEqual(openReviews(storage), []);
 });
 
@@ -180,7 +203,10 @@ test('R-M2 11번가: basket_sequence 값이 바뀐 같은 상품(사용자 규�
   const storage = createStorage();
   await importCart(storage, eCart([eSeller([eItem({ seq: 1001, product: 7201, name: '[테스트] 색연필', inner: eOpt('24색') })])]), { mall: '11번가', ids: ['old-id'] });
   await setField(storage, 'old-id', 'option', 'BOX');
+  const doneBefore = await e4Gap(storage);
   await importCart(storage, eCart([eSeller([eItem({ seq: 1002, product: 7201, name: '[테스트] 색연필', inner: eOpt('24색') })])]), { mall: '11번가', ids: ['new-id'] });
+  e4Applied(storage, doneBefore, 'R-M2 line');
+  assert.equal(reviews(storage).find(review => review?.reason === 'key-changed') !== undefined, true, 'E4: S1 사유가 key-changed 가 아님');
   assert.deepEqual(activeIn(storage, '11번가').map(item => ({ id: item.id, option: item.option })), [{ id: 'old-id', option: 'BOX' }], '기존 BOX 품목이 제외·교체되거나 새 품목이 함께 들어감');
   assert.equal(openReviews(storage).length, 1, 'S1(key-changed) 없음');
 });
@@ -189,7 +215,10 @@ test('R-M2 11번가: 판매자 키 값이 바뀐 같은 상품·같은 줄(사�
   const storage = createStorage();
   await importCart(storage, eCart([eSeller([eItem({ seq: 1011, product: 7211, name: '[테스트] 색연필', seller: 's1' })], 's1')]), { mall: '11번가', ids: ['old-id'] });
   await setField(storage, 'old-id', 'option', 'BOX');
+  const doneBefore = await e4Gap(storage);
   await importCart(storage, eCart([eSeller([eItem({ seq: 1011, product: 7211, name: '[테스트] 색연필', seller: 's2' })], 's2')]), { mall: '11번가', ids: ['new-id'] });
+  e4Applied(storage, doneBefore, 'R-M2 seller');
+  assert.equal(reviews(storage).find(review => review?.reason === 'key-changed') !== undefined, true, 'E4: S1 사유가 key-changed 가 아님');
   assert.deepEqual(activeIn(storage, '11번가').map(item => ({ id: item.id, option: item.option })), [{ id: 'old-id', option: 'BOX' }]);
   assert.equal(openReviews(storage).length, 1, 'S1(key-changed) 없음');
 });
@@ -199,7 +228,10 @@ test('R-M2 11번가: 판매자 키 값이 바뀐 같은 상품·같은 줄(사�
 test('R-M2·Q4 11번가: 사용자 입력이 없어도 줄 번호(식별키) 변경은 기존 행을 지우거나 제외하지 않고 새 행과 매칭하지 않으며 S1(key-changed)', async () => {
   const storage = createStorage();
   await importCart(storage, eCart([eSeller([eItem({ seq: 1021, product: 7221, name: '[테스트] 색연필' })])]), { mall: '11번가', ids: ['old-id'] });
+  const doneBefore = await e4Gap(storage);
   await importCart(storage, eCart([eSeller([eItem({ seq: 1022, product: 7221, name: '[테스트] 색연필' })])]), { mall: '11번가', ids: ['new-id'] });
+  e4Applied(storage, doneBefore, 'R-M2·Q4');
+  assert.equal(reviews(storage).find(review => review?.reason === 'key-changed') !== undefined, true, 'E4: S1 사유가 key-changed 가 아님');
   assert.ok(itemOf(storage, 'old-id') && !itemOf(storage, 'old-id').excluded, '기존 행이 삭제·제외됨(Q4: 원인 불확실 시 삭제 금지)');
   assert.deepEqual(activeIn(storage, '11번가').map(item => item.id), ['old-id'], '새 행이 목록에 들어가거나 기존 행과 매칭됨');
   assert.equal(openReviews(storage).length, 1, 'S1(key-changed) 없음');
@@ -333,7 +365,9 @@ test('D4: 같은 배송 그룹을 다시 가져오면 사용자가 입력한 배
   const storage = createStorage();
   const html = noFee([['A', [gCard({ code: 9501, name: '[테스트] 지우개' })]]]);
   const shipId = await userShipping(storage, html, 3000);
+  const doneBefore = await e4Gap(storage);
   await importCart(storage, html);
+  e4Applied(storage, doneBefore, 'D4 같은 그룹');
   const ships = shippingIn(storage, 'G마켓').filter(item => !item.excluded);
   assert.deepEqual(ships.map(item => ({ id: item.id, totalPrice: item.totalPrice })), [{ id: shipId, totalPrice: 3000 }]);
 });
@@ -341,7 +375,9 @@ test('D4: 같은 배송 그룹을 다시 가져오면 사용자가 입력한 배
 test('D4 반례: 판매자 A 그룹에 입력한 3,000원을 판매자 B 의 새 배송 그룹에 자동 승계하지 않는다(과다 청구 방지), A 의 입력은 보존', async () => {
   const storage = createStorage();
   const aId = await userShipping(storage, noFee([['A', [gCard({ code: 9511, name: '[테스트] A 상품' })]]]), 3000);
+  const doneBefore = await e4Gap(storage);
   await importCart(storage, noFee([['B', [gCard({ code: 9512, name: '[테스트] B 상품' })]]]));
+  e4Applied(storage, doneBefore, 'D4 반례');
   const others = shippingIn(storage, 'G마켓').filter(item => item.id !== aId && !item.excluded);
   assert.ok(others.every(item => item.totalPrice !== 3000), '판매자 A 의 3,000원이 B 그룹의 새 배송비 행에 승계됨');
   const aRow = itemOf(storage, aId);

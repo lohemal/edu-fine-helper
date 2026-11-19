@@ -207,6 +207,27 @@ async function importHtml(storage, html) {
   popup.close();
   await settle(storage);
 }
+// ---- P2-2d3 d3-0 E4(사용자 승인 2026-11-20): 의도 밖 PASS 보강 — 두 번째 관측이 B③ apply 경로(관측 간격 ≥ 1.2초)를 실제로 타는지 확인 ----
+//  관측 간격은 고정 대기가 아니라 저장된 첫 관측 시각(provenance.extractedAt)을 기준으로 조건 대기(최대 3초)한다.
+//  apply 경로 = 그 가져오기의 결과가 applied 이고 unchanged·out-of-order(hold) 가 아님. 변경 없음·S1 보류로 통과하면 해결로 세지 않는다.
+const E4_GAP_MS = 1200;
+async function e4Gap(storage) {
+  const times = (storage.data.draft?.items || []).map(item => Date.parse(item.provenance?.extractedAt)).filter(Number.isFinite);
+  assert.ok(times.length, 'E4 전제: 첫 관측 시각(provenance.extractedAt)이 저장됨');
+  const target = Math.max(...times) + E4_GAP_MS + 50;
+  assert.ok(await waitFor(() => Date.now() >= target, 3000), 'E4: 관측 간격 대기 실패');
+  return new Set(Object.keys(storage.data.draft?.done || {}));
+}
+function e4Applied(storage, doneBefore, label) {
+  const added = Object.keys(storage.data.draft?.done || {}).filter(id => !doneBefore.has(id));
+  const imports = added.filter(id => storage.writes.some(write => write && write['draftOp:' + id]?.type === 'import'));
+  assert.equal(imports.length, 1, `${label}: 두 번째 가져오기 완료 기록 ${imports.length}건`);
+  const result = storage.data.draft.opResults?.[imports[0]];
+  assert.equal(result?.status, 'applied', `${label}: 두 번째 가져오기 결과 ${JSON.stringify(result)}`);
+  assert.ok(!result.unchanged && result.observation === undefined, `${label}: B③ apply 경로가 아님(unchanged·out-of-order) — 대응(reconcile) 경로 미실행`);
+  return result;
+}
+
 test('P2DE-R2M1: 사용자가 무료배송을 확인한 배송비 행에 장바구니가 유료 3,000원을 확정 표시하면 S2 필드 충돌로 남고 사용자 확인을 덮어쓰지 않으며 Excel 을 막는다', async () => {
   const storage = createStorage();
   await importHtml(storage, shipCart('조건부 무료배송 (5만원 이상)'));
@@ -290,23 +311,29 @@ const twin = rows => page(`<div class="box__cart"><div class="box__seller-group"
 test('P2DE-R2H1: S1 상세 기록은 generation 키로 저장되고 draft 열린 표식이 그 generation 을 가리킨다(미커밋 상세 비노출)', async () => {
   const storage = createStorage();
   await importHtml(storage, twin(2));
+  const doneBefore = await e4Gap(storage);
   await importHtml(storage, twin(1));
+  e4Applied(storage, doneBefore, 'R2H1');
   const [reviewId] = Object.keys(storage.data.draft.openIdentityReviews || {});
   assert.ok(reviewId, '전제: S1 생성');
   const gen = storage.data.draft.openIdentityReviews[reviewId].gen;
   assert.ok(gen !== undefined, '열린 표식에 generation 없음');
   assert.ok(storage.data[`draftIdentityReview:${reviewId}:${gen}`], 'generation 상세 키 없음');
+  assert.equal(storage.data[`draftIdentityReview:${reviewId}:${gen}`]?.reason, 'count-mismatch', 'E4: S1 사유가 count-mismatch 가 아님(관측 순서 보류 등 다른 경로)');
 });
 
 test('P2DE-R2H1-FAILURE: S1 이 있는 묶음을 다시 가져오다 draft 쓰기가 실패해도 열린 표식은 이전 generation 을 가리키고(미커밋 비노출), 재시도 뒤 상세 키가 중복되지 않는다', async () => {
   const storage = createStorage();
   await importHtml(storage, twin(2));
+  const doneBefore = await e4Gap(storage);
   await importHtml(storage, twin(1));
+  e4Applied(storage, doneBefore, 'R2H1-FAILURE');
   const [reviewId] = Object.keys(storage.data.draft.openIdentityReviews || {});
   assert.ok(reviewId, '전제: S1 생성');
   const gen = storage.data.draft.openIdentityReviews[reviewId].gen;
   let failed = false;
   storage.failWhen = value => { if (!failed && value.draft) { failed = true; return true; } return false; };
+  await e4Gap(storage);
   await importHtml(storage, twin(3));
   assert.equal(storage.data.draft.openIdentityReviews[reviewId]?.gen, gen, 'draft 쓰기 실패 뒤 열린 표식이 미커밋 generation 으로 바뀜');
   storage.failWhen = null;
@@ -316,6 +343,7 @@ test('P2DE-R2H1-FAILURE: S1 이 있는 묶음을 다시 가져오다 draft 쓰�
   const pointed = storage.data.draft.openIdentityReviews[reviewId]?.gen;
   assert.ok(keys.includes(`draftIdentityReview:${reviewId}:${pointed}`));
   assert.ok(keys.length <= 2, `generation 상세 키 중복: ${keys.join(', ')}`);
+  assert.equal(storage.data[`draftIdentityReview:${reviewId}:${pointed}`]?.reason, 'count-mismatch', 'E4: S1 사유가 count-mismatch 가 아님');
 });
 
 // ---- 14-3-6 DE-H4: 관측 순서 vs 적용 순서 -----------------------------------------------------------------------------

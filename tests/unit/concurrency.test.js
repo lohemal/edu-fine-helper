@@ -13,6 +13,13 @@ const G = (id, name) => product(id, name, 'G마켓', { sellerKey: 'gm-group-1' }
 const E = (id, name) => product(id, name, '11번가', { sellerKey: 's1' });
 const ELEVENST_URL = { url: 'https://cart.11st.co.kr/cart/cart.tmall' };
 const field = (page, id, name) => page.rows()[page.draft().items.findIndex(item => item.id === id)].querySelector(`[data-field="${name}"]`);
+// P2-2d3 d3-0(E3, 사용자 승인 2026-11-20): 같은 쇼핑몰 동시 가져오기 — 품목 대응은 이름이 아니라 origin(식별 근거)으로 한다(N7, §14-7-26).
+//  fixture: 두 팝업의 "같은 상품"은 같은 origin, 각 팝업 전용 상품은 다른 origin, 이름만 같은 다른 origin 1건. 완전 판독 근거(coverage.complete) 포함.
+//  가져오기 전 G마켓 품목(보드마카)은 origin 을 가진 다른 상품으로 두어(legacy 경로는 conflict.test.js E1·E2 가 검증) 부재 시 Q4 규칙만 본다.
+const gOrigin = (product, extra = {}) => ({ v: 1, mall: 'G마켓', seller: 'attr:data-seller=A', sellerEvidence: 'attr', product: `goodscode:${product}`, productEvidence: 'goodscode', variant: '', line: null, lineEvidence: 'none', occ: 1, confidence: 'high', ...extra });
+const GO = (id, name, product) => ({ ...G(id, name), origin: gOrigin(product), extracted: { name, quantity: 1, quantityStatus: '', totalPrice: 1000 } });
+const openS1Reviews = storage => Object.keys(storage.data.draft?.openIdentityReviews || {}).map(id => storage.data[`draftIdentityReview:${id}:${storage.data.draft.openIdentityReviews[id]?.gen}`]).filter(Boolean);
+const s1Groups = review => (Array.isArray(review?.groups) ? review.groups : [review]);
 
 // ---- 팝업 간 저장 ------------------------------------------------------------------
 test('팝업 A/B 가 동시에 서로 다른 쇼핑몰 품목을 가져와도 둘 다 남는다', async () => {
@@ -43,17 +50,23 @@ for (const [label, delays] of [['A 저장 지연·B 먼저 완료', [150, 0]], [
 }
 
 test('같은 쇼핑몰을 두 팝업이 동시에 가져오면 각자 가져온 품목을 모두 보존하고 같은 품목은 한 번만 남긴다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
-  const a = await openPopup(storage, extraction('G마켓', [G('ga', '같은 상품'), G('ga2', 'A만 있는 상품')]));
-  const b = await openPopup(storage, extraction('G마켓', [G('gb', '같은 상품'), G('gb2', 'B만 있는 상품')]));
+  const seed = P1_ITEMS().map(item => (item.id === 'p1' ? { ...item, origin: gOrigin(9000), extracted: { name: item.name, quantity: item.quantity, quantityStatus: '', totalPrice: item.totalPrice } } : item));
+  const storage = createStorage(seedDraft(seed));
+  const complete = items => ({ ...extraction('G마켓', items), coverage: { complete: true } });
+  const a = await openPopup(storage, complete([GO('ga', '같은 상품', 9001), GO('ga2', 'A만 있는 상품', 9002), GO('ga3', '이름만 같은 상품', 9004)]));
+  const b = await openPopup(storage, complete([GO('gb', '같은 상품', 9001), GO('gb2', 'B만 있는 상품', 9003), GO('gb3', '이름만 같은 상품', 9005)]));
   storage.delays.push(80, 0);
   a.startImport(); b.startImport();
   await Promise.all([a.settle(), b.settle()]);
-  assert.equal(count(storage, '같은 상품'), 1, '같은 품목 중복');
-  assert.equal(count(storage, 'A만 있는 상품'), 1, 'A 가져오기 품목 소실');
+  assert.equal(count(storage, '같은 상품'), 1, '같은 품목(같은 origin) 중복');
+  assert.equal(count(storage, 'A만 있는 상품'), 1, 'A 가져오기 품목 소실(다른 팝업의 관측에 없다는 이유로 삭제·교체됨)');
   assert.equal(count(storage, 'B만 있는 상품'), 1, 'B 가져오기 품목 소실');
-  assert.ok(!names(storage).includes('보드마카'), '가져오기 전 G마켓 품목은 교체');
+  assert.equal(count(storage, '이름만 같은 상품'), 2, '이름만 같은 다른 origin 품목을 하나로 합침(N7: 식별 근거 없는 합침 금지)');
+  // d3(E3): 가져오기 전 G마켓 품목(보드마카)은 관측에 없다는 이유만으로 삭제·교체하지 않고 S1(removal-unconfirmed) 로 보류(Q4·결정 ③, G0 전)
+  assert.equal(count(storage, '보드마카'), 1, '가져오기 전 G마켓 품목이 관측에 없다는 이유로 삭제·교체됨');
+  assert.ok(openS1Reviews(storage).some(review => s1Groups(review).some(group => group?.reason === 'removal-unconfirmed' && (group.candidates || []).some(c => c.itemId === 'p1'))), '부재 품목이 S1(removal-unconfirmed) 로 보류되지 않음');
   assert.ok(names(storage).includes('풀'), '다른 쇼핑몰 품목 유지');
+  assert.equal(storage.maxDraftActive, 1, 'draft 쓰기가 동시에 진행됨(단일 작성자 아님)');
 });
 
 test('같은 requestId 로 두 번 제출해도 한 번만 적용된다', async () => {

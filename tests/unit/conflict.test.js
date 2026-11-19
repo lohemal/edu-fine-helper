@@ -14,6 +14,16 @@ const itemOf = (storage, id) => storage.data.draft.items.find(item => item.id ==
 const field = (page, id, name) => page.rows()[page.draft().items.findIndex(item => item.id === id)].querySelector(`[data-field="${name}"]`);
 const conflictOpen = page => page.$('conflictDialog').open === true;
 const backups = storage => storage.keys('draftBackup:').map(key => storage.data[key]);
+// P2-2d3 d3-0(E1·E2, 사용자 승인 2026-11-20): 가져오기는 기존 품목을 조용히 교체·삭제하지 않는다(§14-7-26). 완전 판독 근거(coverage.complete)가 있는
+//  가져오기에서 origin 없는 기존 G마켓 품목(legacy)이 보조 대응되지 않으면 목록에 그대로 두고 S1(legacy-unmatched)에 둔다 — 그 쇼핑몰의 미대응 새 품목도 같은 S1 에(§13-6 결정 ① B).
+const COMPLETE = { complete: true };
+const openS1 = storage => Object.keys(storage.data.draft?.openIdentityReviews || {}).map(id => {
+  const pointer = storage.data.draft.openIdentityReviews[id];
+  return storage.data[`draftIdentityReview:${id}:${pointer?.gen}`];
+}).filter(Boolean);
+const s1Groups = review => (Array.isArray(review?.groups) ? review.groups : [review]);
+const inS1 = (storage, reason, name) => openS1(storage).some(review => s1Groups(review).some(group => group?.reason === reason && JSON.stringify(group.incoming || []).includes(name)));
+const legacyHeld = (storage, itemId) => openS1(storage).some(review => s1Groups(review).some(group => group?.reason === 'legacy-unmatched' && (group.candidates || []).some(c => c.itemId === itemId)));
 function choose(page, value) {
   for (const input of page.window.document.querySelectorAll(`#conflictBody input[type=radio][value="${value}"]`)) {
     input.checked = true;
@@ -37,14 +47,21 @@ test('R10: 편집기 미저장 상태에서 팝업이 가져온 새 품목과 �
   const storage = createStorage(seedDraft(P1_ITEMS()));
   const editor = await openEditor(storage);
   editor.type(field(editor, 'p2', 'name'), '풀 대용량');
-  const popup = await openPopup(storage, GMARKET_IMPORT());
+  const p1Before = JSON.parse(JSON.stringify(itemOf(storage, 'p1')));
+  const p1RevBefore = storage.data.draft?.revs?.p1;
+  const popup = await openPopup(storage, { ...GMARKET_IMPORT(), coverage: COMPLETE }); // d3: 완전 판독 근거가 있는 가져오기
   assert.match(await popup.importCart(), /저장했습니다/);
   await waitFor(() => names(storage).includes('풀 대용량'));
-  assert.ok(names(storage).includes('팝업에서 새로 가져온 상품'));
   assert.ok(names(storage).includes('풀 대용량'));
-  assert.ok(!names(storage).includes('보드마카'), '팝업이 교체한 기존 G마켓 품목은 제외');
+  // d3(E1): origin 없는 기존 G마켓 품목(보드마카)은 조용히 교체·삭제하지 않고 그대로 두고 S1(legacy-unmatched) 로 보류
+  assert.deepEqual(itemOf(storage, 'p1'), p1Before, '보드마카(legacy)가 교체·삭제·변경됨');
+  assert.ok(legacyHeld(storage, 'p1'), '보드마카가 S1(legacy-unmatched) 후보로 보류되지 않음');
+  // 새 품목은 같은 S1 에 보존(목록에 넣으면 같은 상품이 두 줄이 될 수 있음) — 사라지지 않음
+  assert.ok(!names(storage).includes('팝업에서 새로 가져온 상품'), '대응되지 않은 새 품목이 확인 없이 목록에 들어감');
+  assert.ok(inS1(storage, 'legacy-unmatched', '팝업에서 새로 가져온 상품'), '새로 가져온 품목이 목록·S1 어디에도 없음');
   assert.deepEqual(conflictRecords(storage), []);
-  await waitFor(() => editor.draft().items.some(item => item.name === '팝업에서 새로 가져온 상품'));
+  assert.equal(storage.data.draft.revs?.p1, p1RevBefore, '가져오기가 보드마카 rev 를 바꿈');
+  await waitFor(() => editor.draft().items.some(item => item.name === '풀 대용량'));
   assert.deepEqual(editor.draft().items.map(item => item.name).sort(), names(storage).sort(), '편집기 화면 = 저장 데이터');
 });
 
@@ -99,7 +116,7 @@ test('R10: 한쪽 삭제·다른 쪽 수정은 삭제를 적용하지 않은 채
 test('R10: 팝업이 읽은 뒤 편집기가 고친 품목은 다시 가져오기로 조용히 지우지 않고 충돌로 보존한다', async () => {
   const storage = createStorage(seedDraft(P1_ITEMS()));
   const editor = await openEditor(storage);
-  const popup = await openPopup(storage, GMARKET_IMPORT());
+  const popup = await openPopup(storage, { ...GMARKET_IMPORT(), coverage: COMPLETE }); // d3: 완전 판독 근거가 있는 가져오기
   storage.delays.push(150); // 팝업 요청 기록 쓰기 지연 → 그사이 편집기 수정이 먼저 적용
   popup.startImport();
   await sleep(20);
@@ -107,12 +124,14 @@ test('R10: 팝업이 읽은 뒤 편집기가 고친 품목은 다시 가져오�
   editor.type(input, '보드마카 (편집기 수정)');
   editor.commit(input);
   await popup.settle();
-  await waitFor(() => conflictRecords(storage).length === 1);
+  await waitFor(() => storage.keys('draftOp:').length === 0);
+  // d3(E2): 그사이 수정된 legacy 품목은 지우지 않고 수정값 그대로 두며, 충돌 기록이 아니라 S1(legacy-unmatched) 로 보류한다
   assert.ok(names(storage).includes('보드마카 (편집기 수정)'), '그사이 수정된 품목을 지움');
-  assert.ok(names(storage).includes('팝업에서 새로 가져온 상품'));
-  const [record] = conflictRecords(storage);
-  assert.equal(record.items[0].kind, 'import-replace');
-  assert.equal(record.items[0].incoming, null);
+  assert.equal(itemOf(storage, 'p1')?.name, '보드마카 (편집기 수정)', '편집기 수정값이 가져오기로 덮어써짐');
+  assert.ok(legacyHeld(storage, 'p1'), '수정된 legacy 품목이 S1(legacy-unmatched) 로 보류되지 않음');
+  assert.ok(inS1(storage, 'legacy-unmatched', '팝업에서 새로 가져온 상품') || names(storage).includes('팝업에서 새로 가져온 상품'), '새로 가져온 품목이 목록·S1 어디에도 없음');
+  assert.ok(!names(storage).includes('팝업에서 새로 가져온 상품'), '대응되지 않은 새 품목이 확인 없이 목록에 들어감');
+  assert.deepEqual(conflictRecords(storage), [], '조용한 교체를 막기 위한 import-replace 충돌 대신 S1 보류(§13-12-2)');
 });
 
 test('R10: 편집기 변경 일괄 적용 / 현재 값 일괄 유지 버튼', async () => {
