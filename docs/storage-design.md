@@ -2091,6 +2091,51 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
 - **혼재가 생기는 경로(코드 근거)**: (1) 업데이트 뒤 가져오기의 P1 교체가 지우지 않는 업데이트 전 행(rev > baseSeq — 팝업이 읽은 뒤 편집, born > baseSeq — 다른 요청이 추가; 실측), (2) 충돌 해결 incoming 으로 다시 추가되는 행(deleted-elsewhere·both-added — X1 규칙으로 provenance 없이 추가, 출처 = 그 쇼핑몰; 별도 읽기 전용 분석 대상), (3) 출처가 쇼핑몰로 저장된 편집기 직접 행(보통은 '직접 추가'라 해당 없음). 시각 없는 업데이트 전 대기 요청이 만든 행은 provenance(clock unknown)를 가지므로 혼재가 아니다.
 - **알려진 한계(필수)**: ① 출처 혼합 상태의 쇼핑몰은 출처 없는 행이 정리되기 전까지 가져오기가 **계속 보류**될 수 있다(사용자가 편집기에서 그 행을 지우면 정상 판정으로 돌아감) ② 가져오기를 반복하면 S1 이 **누적**될 수 있고 자동 종료되지 않는다(Q6) ③ 충돌 해결로 출처 없는 쇼핑몰 품목이 생길 수 있다(경로 2) ④ 정식 해결 화면은 P2-2e1 소관 ⑤ 안전한 품목 대응·출처 처리는 **P2-2d3 필수 검토 대상** ⑥ 위가 해결되지 않은 상태에서는 Release·배포 금지. 그 밖 14-7-19 한계(H4 Excel = P2-2e2 미완성, CAS·실제 MV3 미검증, G0, 의도 밖 PASS 19건·배송비 사용자 입력 소실 = P2-2d3) 그대로.
 
+#### 14-7-21. B④ 저장 계약 — 삭제 증거(metaTombstone)·생성 기록·검증 가능한 복원·provenance 승계(B′) (2026-11-19, 사용자 승인 Q1~Q7, Codex B④ 반례 50건·R9-I1~I24, Claude Y1~Y4)
+
+> 승인된 저장 형식 변경: 14-6 예정분(`draft.metaTombstone`, 품목 `provenance.creation`, deleted-elsewhere 충돌 항목 `baseRev`, patch `changes[].baseItem`, 결과 코드 `restore-base-missing`·`tombstone-generation-mismatch`) + 추가 필드(tombstone `provenance` 관측 whitelist·`deletedBy{requestId,opType,cause}`·`source`) + D-2 손상 검사에 `metaTombstone`. 새 키 namespace·journal·잠금·자동 삭제·마이그레이션 없음. 기존 품목·충돌 기록·백업·대기 요청은 소급 변경하지 않는다(필드 부재는 증거가 아님). `editor/editor.js`·`popup/popup.js` 무변경. B①(hv:2·phase1·request-id-busy)·B②(결정적 키·백업 규칙 A·S1)·B③/B③-R(관측 판정·혼재 보류·X1) 계약이 우선한다.
+
+**1. metaTombstone 은 내부 삭제 증거다** — "이 품목이 draft 에서 언제·무슨 요청으로·어떤 원인으로 제거됐는가"만 기록한다. **실제 쇼핑몰에서 상품이 삭제됐다는 증거가 아니다**(가져오기 교체 제거는 장바구니 판독 결과일 뿐 — Q4·G0·P2-2d3 판단에 쓰지 않는다).
+
+**2. 구조** — `draft.metaTombstone = { itemId → [ entry … ] }`(평범한 객체, 값은 배열, 세대별 append-only, 자동 삭제·덮어쓰기 없음). entry(모두 필수, 누락·타입 오류면 그 entry 는 증거가 아님 — 기본값 보충·추측 금지):
+| 필드 | 허용 값 | 의미 |
+|---|---|---|
+| `itemBorn` | 0 이상 정수 | 삭제된 품목의 `draft.born[itemId]`(없으면 0 — 업그레이드 전 품목) |
+| `deletedSeq` | 양의 정수 | 삭제를 반영한 처리 seq |
+| `deletedBy` | `{ requestId: 문자열, opType: 'patch'\|'import'\|'resolve', cause: 'editor-delete'\|'import-replace'\|'resolve-delete' }` | 삭제 원인(편집기 삭제·가져오기 교체·충돌 해결 삭제) |
+| `hadMeta` | boolean | 삭제 직전 품목에 origin·extracted·shipping.group 중 하나라도 있었나(조정자 관찰) |
+| `metaSchema` | 1 | 기록한 조정자의 관측 메타데이터 스키마 |
+| `source` | 문자열 | 삭제 직전 품목의 `source`(쇼핑몰·직접 추가) |
+| `origin`·`extracted`·`group` | 평범한 객체 또는 null | 삭제 직전 관측 식별 메타데이터 원문(`shipping.group`) |
+| `creation` | 아래 생성 기록 형식 또는 null | 삭제 직전 품목의 조정자 생성 기록 |
+| `provenance` | 관측 provenance whitelist `{ requestId, appliedSeq, extractedAt, clock, receivedAt, oh, ohv }` 또는 null | 삭제 직전 품목의 유효한 관측 provenance(아래 판별)만 — whitelist 밖 필드는 복사하지 않음 |
+- **저장하지 않는 것(Q7 개인정보 최소화)**: 사용자 입력 필드(name·option·optionText·quantity·quantityStatus·totalPrice·shipping.status·confirmedByUser), url·pageUrl, 품목 전체·HTML·인증/세션 정보·요청자 원문. `extracted` 는 복원·식별 검증에 필요한 추출 원문(품명·수량·가격 관측값)이라 보관한다.
+
+**3. 기록 경로(Q4, 세 경로 모두 같은 helper)** — `applyPatch` 편집기 삭제(cause `editor-delete`), `applyImport` 의 P1 교체 제거(`rev ≤ baseSeq`, cause `import-replace`), `applyResolve` 의 incoming=null 선택 삭제(cause `resolve-delete`). 삭제 효과·tombstone·완료 기록은 **같은 draft set**(한 저장 단위) — 쓰기 실패·재시도에서 "기록만" 또는 "삭제만" 남지 않는다. quota 실패는 기존 저장소 오류 재시도/blocked(tombstone 생략 금지).
+
+**4. 생성 기록 `provenance.creation`** — `{ requestId, opType, channel, createdSeq, metaSchema:1 }`, 조정자가 품목을 처음 만든 처리에서만 기록: 편집기 신규 추가(`opType:'patch'`, `channel:'editor-add'`), 가져오기 추가(`opType:'import'`, `channel:'popup-import'`). 요청자가 보낸 provenance·creation 은 무시(X1). 충돌 해결로 되살린 품목은 새 creation 을 만들지 않고, 아래 검증을 통과한 경우에만 tombstone 의 creation 을 승계한다.
+- **관측 provenance 판별(Q5)**: `provenance` 가 평범한 객체이고 `requestId` 문자열·`appliedSeq` 정수·`clock ∈ {trusted, untrusted, unknown}`·`receivedAt` 문자열이면 "관측 provenance 있음". `creation` 만 있는 품목은 관측 출처 확인 품목이 아니다. B③ `observationPlan` 의 기준 관측(refs)·혼재 판정·같은 관측 판정은 이 판별만 쓴다(B③-R 혼재 보류 규칙 그대로).
+- **B③ unchanged 전진**: 관측 필드만 바꾸고 기존 `creation` 을 보존한다. 편집기 patch·resolve 교체는 현재 provenance 전체(creation 포함)를 유지(X1 그대로).
+
+**5. deleted-elsewhere 충돌 기록** — 조정자가 충돌 항목에 요청의 `baseRev`(정수)를 기록한다. 요청자 값은 tombstone 세대 범위 검사에만 쓰이며 증거 자체가 아니다(증거는 조정자가 쓴 tombstone).
+
+**6. 복원(deleted-elsewhere 를 incoming 으로 해결) — 사전 검증(B)** — 해결 요청의 모든 deleted-elsewhere 품목을 적용 전에 검증하고, 하나라도 실패하면 **요청 전체 invalid**(품목·rev·born·tombstone·충돌 기록·백업 무변경, 충돌 열린 채, Q1 유지, 같은 requestId 재전송은 같은 결과).
+- T = 그 itemId 의 **최신** tombstone entry(엄격 유효해야 함). 이전 세대는 보지 않는다.
+- 세대 일치 = 충돌 항목 `baseRev` 정수 && `T.itemBorn ≤ baseRev < T.deletedSeq`.
+- incoming 에 식별 메타(origin·extracted·shipping.group 중 하나)가 있으면: 세대 일치하는 T 가 있으면 incoming 의 식별 메타 전체가 T 와 canonical 일치(T.hadMeta false 인데 incoming 에 메타가 있으면 불일치)하고 `incoming.source === T.source` 여야 함 — 아니면 `meta-conflict`. 세대 일치하는 T 가 없으면(업그레이드 전 삭제 등) incoming 메타를 근거로 복원(L2, 기존 동작)하되 provenance·creation 은 승계하지 않음.
+- incoming 에 식별 메타가 없으면: 세대 일치하는 T 가 있어야 함 — T.hadMeta true 면 T 의 origin·extracted·group 을 복원, T.hadMeta false 면 무메타 증거(E1~E3)로 incoming 그대로, `incoming.source === T.source` 여야 함(아니면 `meta-conflict`). T 가 있으나 세대 불일치 → `tombstone-generation-mismatch`. T 없음·T 손상·충돌 항목 baseRev 없음(업그레이드 전·무버전 기록) → `restore-base-missing`.
+- 사용자 입력 필드는 항상 incoming 값(증거에서 덮지 않음).
+
+**7. provenance 승계(C, B′)** — 위 검증이 세대 일치 T 로 통과했고 다음이 **모두** 참일 때만 되살린 품목에 승계한다: 같은 itemId·최신 T·세대 범위 일치·식별 메타 전체 일치(또는 무메타 증거)·`source` 일치·`T.deletedBy.cause ∈ {editor-delete, resolve-delete}`·T.provenance 가 유효한 관측 provenance. 승계값은 T 원문 그대로(해결 시각으로 새로 만들지 않음). `creation` 은 세대 일치·식별 일치 T 의 creation 을 원인과 무관하게 승계(관측 출처가 아님). **가져오기 교체(`import-replace`)로 지워진 품목에는 관측 provenance 를 승계하지 않는다**(Y1: 승계하면 그 쇼핑몰이 혼재가 아니게 되어 다음 가져오기의 P1 교체가 되살린 품목을 S1 없이 다시 지우고, tombstone 에는 사용자 입력이 없어 영구 소실) — 그 품목은 출처 없는 행으로 남아 B③-R 혼재 보류가 유지된다(품목 대응은 P2-2d3).
+
+**8. REBASE(편집기 baseItem, Q3)** — store 편집기 동기화는 기준 품목이 있는 변경에 `baseItem`(기준 원문 사본)을 싣는다(`changes` 안이라 hv:2 입력 — 새 요청에만 해당, 기존 요청 hash 불변). 조정자는 baseItem 을 신뢰 원본으로 쓰지 않고 다음을 **모두** 확인한 뒤에만 rebase 한다: 현재 품목이 있고 `baseItem.id === itemId`, `born(itemId) ≤ baseRev`(같은 세대), 현재와 baseItem 의 사용자 필드가 같음(그사이 바뀐 것은 메타데이터뿐), 현재와 baseItem 의 `origin.product` 가 같음(같은 상품). 통과하면 incoming 사용자 필드 + 현재 식별 메타·provenance 로 적용(충돌 없음), 아니면 기존 충돌 규칙.
+
+**9. 손상(D-2)** — `draft.metaTombstone` 이 평범한 객체가 아니거나 값 중 배열이 아닌 것이 있으면 손상 컨테이너: 처리 회차 전체 중단(blocked `corrupt-container`, 원값·대기 요청 보존), store `listConflicts` 는 recoveryNeeded 항목으로 Excel 차단. 배열 안 entry 하나가 손상이면 그 entry 는 증거가 아님(복원 거부)·다른 entry 는 그대로.
+
+**10. 보존·측정(Q7)** — 자동 삭제 없음(결정 ①). 측정 항목: tombstone 총 entry 수·같은 ID 최대 세대 수·JSON bytes·draft 대비 비율(구현 기록에 남김). 보존 기간·정리 정책은 후속 결정.
+
+**11. 보장·비보장** — 단일 조정자 처리 순서 안에서 삭제·tombstone·완료 기록이 한 draft set(실제 MV3 set 원자성 미검증). 비보장: 두 worker 동시 실행·외부 저장소 변경(CAS 없음 — tombstone append 유실 가능), 업그레이드 전 삭제(tombstone 없음)의 증거, 교차-ID 대응(P2-2d3), 장바구니 실제 삭제 판정(G0·P2-2d3). Release·배포 금지 조건 유지(14-7-15~20).
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
