@@ -2363,6 +2363,296 @@ R4 후 A 항목이 없으므로 아래 B 단위는 이 순서로 시작할 수 �
   - 모델 전수 범위 밖 미검증.
   - autosave 간헐 실패 위험.
 
+#### 14-7-26. P2-2d3 계약 — 품목 대응(reconcile)·Q4 미대응 처리·S1/S2/S3 기록·배송 그룹 승계 (2026-11-20, 사용자 결정 Q1~Q8, Codex P2-2d3 반례 40건·R10-I1~I20)
+
+> 상태: **계약·재현 테스트 고정(d3-0)까지만 승인.**
+> - d3-1~d3-G 제품 코드 구현은 미승인이다.
+> - Release·배포 금지 조건은 유지한다(14-7-15~25).
+> - B①~B④ 계약(14-7-1~25)이 이 절보다 우선한다. 충돌하면 구현하지 않고 묻는다.
+
+**1. 범위와 결정**
+
+| 결정 | 내용 |
+|---|---|
+| Q1 | 기존 테스트 E1~E3(P1 3건)·E4(의도 밖 PASS 19건)는 이 계약에 맞게 기대 결과를 바꾼다(아래 11절). E5~E9는 목록만 두고 바꾸지 않는다. |
+| Q2 | 배송비 "사용자 확정"은 **기존 `shipping.confirmedByUser === true`** 로 판정한다. `shipping.userInput`은 도입하지 않는다(편집기 무변경). |
+| Q3 | `popup.js`는 d3-1에서 다음만 바꾼다. 확인 버튼 UI는 P2-2e2다. |
+| Q4 | `seen` 원소는 식별 필드 + 선택 여부만 담는다. `complete=true`는 실제 완전 판독 근거가 있을 때만이다. |
+| Q5 | 한 요청의 여러 S1 묶음은 **S1 상세 기록 하나의 묶음 목록**으로 둔다(기존 키 형식 유지). 일부 묶음만 적용하는 것은 금지다. |
+| Q6 | 기존 B③-R 출처 혼합 보류를 유지한다. 자동 복구·출처 추정 생성은 금지다(해결은 P2-2e1). |
+| Q7 | 1·2·3차 대응 전체를 범위로 한다. 결과는 4분류이고, 독립 참조 모델과 전수 비교한다. G0 의존 규칙은 실제 근거 확인 전까지 보류 기본값이다. |
+| Q8 | `shared/store.js`는 변경하지 않는다. S1·S3 표시와 Excel 차단은 P2-2e1·e2다. |
+
+Q3에서 d3-1이 `popup.js`에 허용하는 변경:
+- `seen` 생성
+- `complete` 판정
+- 같은 관측 스냅샷 고정
+- 선택 여부 전달
+- 판독 실패 시 안전 보류
+
+**2. 가져오기 요청(op) 계약 — 같은 관측 스냅샷(R10-I14)**
+
+- 팝업은 **추출 결과 하나**로 다음 전부를 만들고, 요청을 처음 만들 때 고정한다. 재시도에서 재계산하지 않는다.
+  - `items`: 선택 품목. 기존과 같다.
+  - `seen`
+  - `complete`
+  - `coverage`
+  - `partial`
+  - `extractedAt`
+  - `oh`
+- **`seen`** = 배송비가 아니고 `origin`이 있는 **모든** 추출 품목(선택·미선택)의 `{ origin: { product, variant, seller, line, occ }, selected: boolean }` 목록이다.
+  - 값이 없는 식별 필드는 `null`이다.
+  - 품명·수량·금액·옵션 원문·URL·사용자 입력은 넣지 않는다.
+  - 순서는 추출 순서다. 조정자는 정렬해서 비교한다.
+- **`complete`** = `coverage.complete === true`일 때만 `true`, 그 밖에는 `false`다.
+  - coverage가 없거나 판정할 수 없으면 `false`다.
+  - G0 전에 추가 추정으로 완전 판독을 만들지 않는다(G-R1).
+- `complete === false`이면 `partial: 'preview'`로 보낸다. 조정자는 목록을 바꾸지 않는다(13-19 ①, 5절).
+  - `partial: 'confirmed'` 요청 생성(확인 버튼)은 P2-2e2 소관이다.
+- 조정자는 `seen`과 `items`의 정합성을 확인한다. `items`의 각 선택 상품 품목은 `seen`에 `selected:true`로 같은 식별 필드를 가져야 한다.
+  - 어긋나면 그 요청은 **불완전 판독으로 처리**한다(목록 무변경 + S3). 보정하지 않는다.
+- 업그레이드 전 형식 요청(`seen`·`complete` 없음)은 필드를 보충·변형하지 않는다.
+  - `complete !== true`로 보아 S3 처리한다. 즉, 옛 요청은 목록을 바꾸지 않는다.
+  - hv:2 해시는 바뀌지 않는다(9절).
+
+**3. 품목 대응 — 1·2·3차와 4분류(Q7)**
+
+- **범위**: `source === op.mall`이고 배송비가 아니며 `excluded`가 아닌 활성 품목이다. 다른 쇼핑몰·직접 추가는 후보가 아니다(R10-I4).
+  - 중복 판정(dedup)도 같은 쇼핑몰 범위 안에서만 한다(C12).
+  - **B③ observationPlan이 `apply`일 때만** 실행한다. unchanged·hold에서는 실행하지 않는다(R10-I13).
+- **1차(정확)**: 묶음 키 = `product`·`variant`·`seller`(있음/없음과 값)·`line`(있음/없음과 값). 묶음별 기존 n·새 m:
+
+| 경우 | 판정 |
+|---|---|
+| n = m = 1 | 유일 대응 |
+| n = m ≥ 2, 13-15 교환 가능(사용자 입력 없음 또는 모두 같음 · 열린 상태 없음 · 모두 활성) | `occ` 순서 1:1 유일 대응 |
+| n = m ≥ 2, 교환 불가 | 복수 후보 S1 `order-unstable` |
+| n ≠ m, 둘 다 ≥ 1, 하나 ≥ 2 | 복수 후보 S1 `count-mismatch` |
+| n = 0 또는 m = 0 | 2차로 |
+
+- **2차(부분)**: 남은 것끼리 같은 product·variant이고, seller·line 각각이 "양쪽 같음 / 한쪽만 있음 / 양쪽 없음"인 후보 관계를 만든다.
+  - 서로 유일하면 유일 대응이다.
+  - 아니면 연결된 관련 품목 전부 복수 후보 S1 `partial-not-unique`다.
+- **3차(값 변경)**: 남은 것끼리 같은 product·variant이고 seller 또는 line이 양쪽에 있는데 값이 다르면 **증거 부족** S1 `key-changed`다. 사용자 입력 유무와 무관하다(Q4).
+- **4분류**:
+  - **유일 대응**: id·born 유지, 사용자 필드(option) 유지, 공용 필드 3자 비교, 추출 전용 필드 갱신.
+  - **복수 후보**: `order-unstable`·`count-mismatch`·`partial-not-unique`.
+  - **증거 부족**: `key-changed`·`legacy-unmatched`, 그리고 아래 origin 없는 새 품목.
+  - **대응 없음**: 새 품목은 추가 후보이고, 기존 품목은 4절로 간다.
+  - 복수 후보·증거 부족에서는 **임의 대응·삭제·제외를 하지 않는다**. 관련 기존 품목은 그대로 두고 새 품목은 S1 기록에만 둔다.
+- **제외 품목 복원**(13-17): 활성 대응 뒤 남은 새 품목만 제외 품목과 1·2차로 대응한다.
+  - 유일하면 `excluded`를 지우고 id·사용자 입력을 유지한다.
+  - 모호하면 S1이다.
+- **legacy**(origin 없는 기존 품목, 결정 ① B):
+  - URL 상품 번호 + `optionText`가 서로 정확히 하나씩일 때만 승격한다.
+  - 아니면 목록에 그대로 두고 S1 `legacy-unmatched`로 둔다. 그 쇼핑몰의 미대응 새 품목도 같은 S1에 둔다.
+- **origin.product 없는 새 품목**: 계약 공백이다. **안전 기본값**은 목록에 추가하지 않고 S1(`legacy-unmatched`와 같은 기록)에 보존하는 것이다.
+  - 별도 사유 코드 도입 여부는 d3-2 전에 사용자 결정이 필요하다(질문 D3-Q1).
+- **공용 필드 3자 비교**: 기준 = `extracted`, 현재 저장값, 새 관측값.
+  - 사용자만 바꿈 → 현재 유지.
+  - 장바구니만 바꿈 → 새 값.
+  - 같게 바꿈 → 그 값.
+  - 다르게 바꿈 → S2 `import-update`(필드별 `{base,current,incoming}`). 덮어쓰기 없음.
+  - `rev > baseSeq`여도 삭제하지 않고 같은 비교를 한다.
+- **provenance**: 대응 품목은 X1(`keepProvenance`)과 B④ `lifecycleOf` 규칙으로 `creation`·`restoration`을 보존하고, 관측 필드만 이번 관측으로 바꾼다(C36). 새 품목은 이번 관측 provenance + `creation(popup-import)`다.
+- **순수 함수 계약(전수 비교용)**: d3-2는 저장 없이 대응만 계산하는 `HelperUtils.reconcilePlan({ existing, incoming })`를 제공한다.
+  - 입력 `existing[] = { id, origin:{product,variant,seller,line,occ}, user: 사용자 입력 서명|null, open: boolean, excluded: boolean }`
+  - 입력 `incoming[] = { origin:{…} }`
+  - 반환 `{ pairs:[{id,index}], reviews:[{reason,ids,indexes}], added:[index], missing:[id] }`
+  - `tests/unit/p2-2d3-reconcile-model.test.js`가 독립 참조 모델과 이 함수를 전수 비교한다.
+  - 범위: 가족 A 457,219 + 가족 B 262,144 = 719,363 사례.
+  - 범위 밖(실제 경로 테스트가 담당): legacy·제외·배송비·origin 없는 새 품목·variant 차이.
+
+**4. 대응되지 않은 기존 품목(Q4·결정 ③ B, 13-20)**
+
+| 조건(위에서부터 첫 일치) | 처리 |
+|---|---|
+| S1 묶음 소속 | 유지(M4) |
+| `born > baseSeq` | 유지(다른 요청이 그사이 추가) |
+| `complete !== true` | 무변경 + S3(5절) |
+| `seen`에 같은 식별 필드로 있고 `selected:false` | `excluded = { reason:'unchecked', since:seq, requestId }`. 값·규격 무변경. 삭제 없음 |
+| 그 밖(`seen`에 없음) | **G0 전 무조건** S1 `removal-unconfirmed`. 제외·삭제 없음(G-R3) |
+
+- 제외 품목은 대응되지 않아도 삭제·변경하지 않는다(명시 삭제 UI는 P2-2e1).
+- 실제 삭제 자동화는 이 계약에 없다(G0 G6 결과와 별도 승인 뒤).
+- 따라서 d3 이후 가져오기는 `import-replace` tombstone을 **새로 만들지 않는다**. 기존 v1/v2 기록 읽기는 그대로다.
+
+**5. S3(불완전 판독)**
+
+- `complete !== true`이면 품목·rev·born·`excluded`를 바꾸지 않는다.
+- `importStatus[mall] = { state:'incomplete', requestId, at, coverage }`와 `done`을 효과와 같은 draft set으로 쓴다(SI9).
+- 같은 쇼핑몰의 완전 판독 apply에서만 해제한다.
+- `importWarnings` 최근 20건(13-19 ④).
+- **D-2 추가**: `draft.importStatus`가 없음·null이 아니면서 평범한 객체가 아니면 처리 회차 전체를 중단한다(blocked `corrupt-container`, 원값·대기 요청 보존). store 표시는 e1/e2다.
+
+**6. S1 기록(Q5, SI1·SI2·SI4·SI7·SI8, C09)**
+
+- 모든 S1은 기존 `planIdentityGeneration`(B② 14-7-15) **하나로만** 만든다.
+  - 순서: 상세 키 `draftIdentityReview:<reviewId>:<gen>` + 요청 phase1 선기록 → draft set(포인터·효과·done 같은 set).
+  - 다른 생성 경로는 금지다.
+- **한 요청 = S1 상세 하나**: `{ id, creator, createdSeq, gen, mall, reason, groups:[ { groupKey, reason, incoming:[…], candidates:[{itemId,current,currentRev}] } … ] }`
+  - 묶음이 하나여도 `groups` 형식이다.
+  - 최상위 `reason`은 묶음이 하나면 그 묶음의 사유, 둘 이상이면 `'multi'`다. 그래서 기존 단일 사유 단언(13-8 형식 읽기)과 호환된다.
+  - 단일 묶음이면 최상위 `incoming`·`candidates`에도 같은 값을 둔다.
+  - 열린 표식(포인터)은 `{ gen, createdSeq, mall }`이다(B② 형식 그대로, groupKeys는 상세에만).
+  - 묶음 일부만 적용하지 않는다.
+- **SI2(묶음당 열린 review 하나)**: 새 S1을 만들 때 열린 포인터들의 상세에서 같은 `(mall, groupKey)`를 찾는다.
+  - 있으면 **그 reviewId로 새 gen**을 만들고 포인터를 바꾼다. 옛 gen 상세는 SI8로 정리한다.
+  - 없으면 reviewId = 요청 id다.
+  - 새 키 namespace는 두지 않는다(설계 밖 저장 형식 추가 없음).
+- **SI4**: 같은 쇼핑몰 완전 판독 apply에서 열린 review의 묶음이 모호하지 않게 대응되면 같은 draft set에서 닫는다(`identityResolved.how='obsolete'`).
+- **C09**: orphan 정리는 회차 시작 스냅샷으로 요청 적용 **전**에 실행한다(현행 유지). 그 회차가 만드는 상세를 지우지 않는다.
+  - draft set 실패 시 포인터·효과는 미노출이고 상세+phase1만 남는다.
+  - 재처리는 같은 gen을 재사용하고 효과는 1회다(planIdentityGeneration reuse).
+  - 다른 요청이 같은 키를 점유하면 `identity-detail-occupied` 거부·원본 보존이다.
+- 해결(`identity-resolve`)은 P2-2e1이다.
+
+**7. 배송비 행(결정 ④ B, Q2)**
+
+- 사용자 확정 = `shipping.confirmedByUser === true`. 승계 값 = `status`·`totalPrice`·`confirmedByUser`.
+- 이전 사용자 확정 배송비 행 p와 새 배송비 행 q:
+  - 같은 쇼핑몰, seller가 양쪽에 있으면 같고, `shipping.group.members` **정렬 집합이 정확히 같으면** 유일 대응 → p의 id·사용자 값 승계.
+    - q가 미확인이면 사용자 값을 유지한다.
+    - q가 확정 금액·무료로 사용자 값과 다르면 **S2**(필드 `totalPrice`·`shipping`).
+  - 그 밖(members 다름·seller 한쪽만 있음·후보 2개 이상)은 p 보존 + **S1 `shipping-group`**이다. 다른 그룹으로 옮기지 않는다(M14).
+  - 사용자 확정이 없는 배송비 행만 새 관측으로 교체한다(M11).
+- **confirmedByUser 의미 일관성 테스트 계획**(d3-5에서 고정):
+  1. B② 백업 → restore-backup(규칙 A)이 `confirmedByUser`·`status`·`totalPrice`를 사용자 입력 필드로 되돌리고 식별 메타는 현재 값을 유지하는지.
+  2. B④ deleted-elsewhere 복원(incoming의 confirmedByUser 유지, tombstone에 사용자 입력 비저장 Q7)이 배송 그룹 승계와 같은 의미인지.
+  3. S2 해결 뒤 다음 가져오기에서 같은 S2가 재발하지 않는지.
+  4. 편집기 무료 확인/해제(`editor.js` 252·257행)의 저장값이 승계 판정과 일치하는지.
+
+**8. 출처 혼합(Q6)**
+
+- B③-R의 출처 혼합 보류(14-7-20)를 유지한다.
+- d3는 출처 없는 행에 provenance를 추정해 만들지 않는다.
+- tombstone의 `import-replace` provenance를 승계하지 않는다(Y1, 14-7-21 §7).
+
+**9. 저장 형식과 hv:2**
+
+- **(a) 설계 예정 — 필드 추가만, 마이그레이션 없음**
+  - 품목 `excluded`
+  - `origin`(occ 영속)·`extracted` 갱신
+  - draft `openIdentityReviews`(B② 형식)·`identityResolved`·`importStatus`·`importWarnings`
+  - 상세 `draftIdentityReview:<reviewId>:<gen>`의 `groups`
+  - S2 `draftConflict:*` `kind:'import-update'`
+  - op `seen`·`complete`·`partial`
+- **(b) 도입하지 않음**:
+  - `shipping.userInput`(Q2)
+  - 묶음 stable key namespace(SI2는 groupKeys 조회로)
+  - 삭제 DOM 증거
+  - journal/lock/CAS 토큰
+  - selector/evidence version
+- **hv:2 불변**: `OP_CONTENT_FIELDS`(utils 535행)에 d3 필드가 이미 있다. 없는 키는 해시 입력에 들어가지 않으므로 기존 요청의 `h`는 바뀌지 않는다. 증명 테스트:
+  1. `P2DE-D3-CONTROL-HV2-OLD-QUEUE`: 옛 형식 요청의 고정 `h` = 처리 뒤 완료 기록 `h`, 필드 보충 없음.
+  2. 같은 requestId에 seen을 붙인 재전송은 variant 거부(B① 기존 테스트).
+  3. 팝업 고정 요청 재전송 = duplicate(B① 기존 테스트).
+
+**10. G0 의존 규칙과 안전 기본값**(`C:\Users\monmi\AppData\Local\Temp\p2-2d3\g0-plan.md` G1~G7)
+
+| # | 규칙(미확정) | G0 | G0 전 기본값 |
+|---|---|---|---|
+| G-R1 | 행 경계·`complete` 근거 | G1·G2·G3·G7 | 추출기 현 coverage만. 근거 부족이면 `complete=false` → S3 |
+| G-R2 | 체크 해제 근거(체크박스-행 연결) | G6 | 추출기 `selected`(합성 검증 범위)만. `seen`에 없거나 불명확하면 체크 해제로 보지 않음 → S1 |
+| G-R3 | 실제 삭제의 충분한 근거 | G6 | 자동 삭제·제외 없음, 부재는 S1 `removal-unconfirmed` |
+| G-R4 | 품절·판매 종료·로딩 행 구분 | G1·G2·G6 | 구분하지 않음 → 부재/불완전 규칙 |
+| G-R5 | G마켓 seller 근거 안정성 | G4·G5 | 한쪽만 있으면 2차 서로 유일만, 값 변경은 S1 |
+| G-R6 | 11번가 line·seller 안정성 | G4·G5 | 같음 |
+| G-R7 | 배송 그룹 동일성 | G4·G5 | members 정확 일치 + seller 동일일 때만 승계, 그 밖 S1 |
+| G-R8 | `oh:v1` 입력 안정성 | G3·G5 | 현 `oh:v1` 유지, 계산 실패면 제출 보류 |
+
+**11. 기존 테스트 변경**
+
+E1~E4(승인, d3-0에서 변경):
+
+| # | 테스트(이름 유지) | 변경 전 단언·기대 | 변경 후 단언·기대 | 검증 목적 보존 |
+|---|---|---|---|---|
+| E1 | `conflict.test.js` "R10: 편집기 미저장 상태에서 팝업이 가져온 새 품목과 편집기 수정이 모두 저장된다 (충돌 없이)" | 새 품목 목록에 있음, `!보드마카`(legacy 교체), 충돌 없음, 화면=저장 | fixture에 `coverage.complete:true`(완전 판독 근거). 보드마카 품목 바이트·rev 불변 + S1 `legacy-unmatched` 후보. 새 품목은 목록이 아니라 같은 S1에 보존. 편집기 수정 저장, 충돌 없음, 화면=저장 유지 | 편집기 미저장 수정과 팝업 가져오기가 서로 지우지 않음. 조용한 교체 금지 강화 |
+| E2 | `conflict.test.js` "R10: 팝업이 읽은 뒤 편집기가 고친 품목은 다시 가져오기로 조용히 지우지 않고 충돌로 보존한다"(이름 유지 — 보존 수단이 충돌 기록에서 S1로 바뀜) | 충돌 기록 1건, `kind:'import-replace'`, `incoming:null`, 수정 품목 유지, 새 품목 목록 | fixture `coverage.complete:true`. 수정값(이름) 그대로, S1 `legacy-unmatched` 후보, 충돌 기록 0건, 새 품목은 목록이 아니라 S1 | 팝업 읽기 뒤 편집기 수정이 조용히 지워지지 않음(rev>baseSeq 보존) |
+| E3 | `concurrency.test.js` "같은 쇼핑몰을 두 팝업이 동시에 가져오면 …" | 이름으로 합침(같은 상품 1), A/B 전용 각 1, `!보드마카`(교체), 풀 유지 | fixture: 두 팝업 품목에 origin·extracted, 같은 상품=같은 origin, 이름만 같은 다른 origin 1건 추가, `coverage.complete:true`, 보드마카에 다른 origin(legacy 경로는 E1·E2가 담당). 같은 상품 1, A·B 전용 각 1, 이름만 같은 다른 origin 2(N7), 보드마카 1 + S1 `removal-unconfirmed`, 풀 유지, 단일 작성자 | 동시 가져오기 무손실·같은 품목 1회. 부재 품목 삭제 금지 강화 |
+| E4 | 의도 밖 PASS 19건 | 1초 이내(hold) 또는 같은 관측(unchanged)으로 통과 | 두 번째 관측 전 첫 관측 시각 + 1,250ms까지 조건 대기, 그 가져오기가 apply 경로(applied·unchanged 아님·out-of-order 아님)임을 단언, unchanged형 7건은 장바구니 값(가격)을 실제로 바꿈. 결과 단언 추가(가격 반영, 같은 그룹 배송비 같은 행 승계, S1 사유 `key-changed`/`count-mismatch`) | 원래 결함 경로(대응) 실행을 단언 — 변경 없음·보류로 통과하면 해결로 세지 않음 |
+
+E5~E9(**변경하지 않음** — d3 구현 시 개별 사전 승인 대상):
+- 목록은 실행 탐침으로 만들었다. 임시 복사본에서 가져오기의 기존 품목 제거만 끈 코드로 전체 테스트를 1회 실행해, 기준 대비 PASS→FAIL 18건을 얻었다. 여기에 grep 보조 2건을 더했다.
+- 이 탐침은 d3 의미와 같지 않으므로 **후보 목록**이다. 최종 목록은 d3 구현 단위마다 다시 실행해 확정한다.
+
+| # | 테스트 | 현재 기대 | d3 뒤 예상 | 이유 | 검증력 보존 방안 |
+|---|---|---|---|---|---|
+| E5 | `P2DE-B4-TOMBSTONE-IMPORT-REMOVE` | 두 번째 가져오기가 품목을 지우고 `import-replace` tombstone | 가져오기가 지우지 않음 → 전제 붕괴 | 4절 | fixture로 v1/v2 `import-replace` tombstone을 직접 구성해 같은 형식·whitelist 단언 유지 |
+| E6 | `P2DE-B4-PATH2-IMPORT-CAUSE-NO-TRANSFER` | 실제 교체 삭제 뒤 복원 시 관측 provenance 미승계 | 실제 경로로 교체 삭제 불가 | 같음 | fixture tombstone(cause `import-replace`)으로 Y1 단언 유지 |
+| E7 | `P2DE-B3R-N1-CONTROL-ALL-NO-PROVENANCE`, `P2DE-B3R-N1-CONTROL-ALL-PROVENANCE`, (grep) `P2DE-B3R-N1-MIXED-NEWER-MISSING` | B③-R 판정 뒤 P1 교체 결과 | 판정은 같고 결과는 대응 결과 | 3·4절 | 관측 판정(apply/hold) 단언은 그대로, 결과 단언만 대응 기준으로 |
+| E8 | `P2DE-B3-CLOCKMARK-ATOMIC [SET-FAIL]`, `P2DE-B3-CONTROL-PROVENANCE [AFTER-2000]`·`[BEFORE-600000]`·`[FUTURE-WITHIN]`·`[TIE-1001]`, `P2DE-B3-LEGACY-NO-PROVENANCE-P1 대조`, `P2DE-B3-LEGACY-NO-TIME [CUR_UNKNOWN_INC_NOTIME_DIFF]`, `P2DE-B3-S1-NO-AUTO-CLOSE`, `P2DE-N5-CLOCK-AFTER-2000 대조`, `P2DE-N5-CLOCK-BEFORE-600000 대조`, `P2DE-N5-CLOCK-FUTURE-WITHIN 대조`, `P2DE-N5-CLOCK-TIE-1001 대조`, (grep) `P2DE-B3-G0-NO-POLICY` | B③ apply 뒤 P1 교체 결과(새 id·옛 행 제거) | 대응 결과(id 유지·제외/삭제 없음) | 3·4절 | 시각·순서 판정 단언 유지, 결과는 같은 origin 유일 대응 기준 |
+| E9 | 도우미 `b3Op`(p2-2de-design) | seen·complete 없음 | d3 계약 형식 요청 필요 시 인자 추가 | 2절 | 기존 호출 결과 불변(새 인자 기본값 없음) |
+
+- 탐침 PASS→FAIL 18건에는 E1(`R10 …충돌 없이`)·E3(같은 쇼핑몰 두 팝업)도 들어 있다. 이 둘은 이번에 E1·E3로 이미 변경했다.
+- 탐침 FAIL→PASS 1건(`MISS-1/M1 legacy unmatched`)은 d3 소유 재현이다.
+
+**12. 비보장(R10-I19·C40)**: 다음은 계속 비보장이다(14-7-21 §11과 같음).
+- CAS 없는 다중 MV3 worker·외부 저장소 변경 경쟁
+- 실제 MV3 중단 시점·`set` 원자성
+- 실제 quota
+- 실제 DOM(G0)
+
+같은 worker 안의 직렬화와 저장 단계 실패 복구만 보장한다.
+
+**13. Codex 반례 40건 대응**(해소 단위는 14절)
+
+| ID | 해소(단위) | 고정 테스트(d3-0) | G0·한계 |
+|---|---|---|---|
+| C01·C02 | 1차 유일 대응·origin 매칭(d3-2) | E4 SPEC-R1·MISS-7, `P2DE-D3-SAME-CART-TWICE-ID-STABLE`, `…-RECONCILE-PROVENANCE-PRESERVE`, 모델 | — |
+| C03·C04 | count-mismatch(d3-2·3) | MISS-4/NEW-H2·S1 2→1, `P2DE-D3-S1-GROUPS-ONE-RECORD`, 모델 | — |
+| C05 | order-unstable(d3-2) | R-H1, 모델 | — |
+| C06 | seller 3단계(d3-2) | NEW-L1, MISS-8, E4 MISS-8, 모델 | G-R5 |
+| C07·C08·C17 | key-changed(d3-2) | E4 R-M2 3건, 모델 | G-R5·G-R6 |
+| C09 | 2차 서로 유일(d3-2) | MISS-8/NEW-M1, E4, 모델 | — |
+| C10·C11 | legacy 승격·S1(d3-2·3) | D1·MISS-1, E1·E2 | — |
+| C12 | 같은 쇼핑몰 dedup(d3-2) | DEDUP 6건 | — |
+| C13 | seen·excluded(d3-1·4) | `P2DE-D3-POPUP-SEEN-SNAPSHOT`, D3·M13 | G-R2 |
+| C14 | removal-unconfirmed(d3-4) | MISS-4/Q4, P2DE-DEC3, E3 | G-R3 |
+| C15 | S3 무변경(d3-1·4) | `…-POPUP-COMPLETE-NEEDS-EVIDENCE`, D5, MISS-4/M3/S3 | G-R1 |
+| C16 | 구분 없음(보류) | (G0 뒤) | **G0**(G-R4) |
+| C18 | 3자 비교 S2(d3-2) | MISS-3, D2, E4 MISS-7/M2 | 편집기 adopt는 e1 |
+| C19·C20 | 제외 복원·보존(d3-4) | D3 2건 | 명시 삭제 UI e1 |
+| C21·C22·C24·C25 | 배송 그룹 승계/S1(d3-5) | E4 MISS-9 2건·D4 2건 | G-R7 |
+| C23 | 배송 S2(d3-5) | P2DE-R2M1 2건 | Excel 차단 e2 |
+| C26 | 근거 없으면 S1 | (G0 뒤) | **G0**(G-R7) |
+| C27·C28·C29 | 테스트 게이트 | E4 19건 | — |
+| C30·C31·C32 | S1 단일 생성 경로·실패 종단(d3-3) | `P2DE-D3-C09-S1-POINTER-FAIL-RESTART`, E4 R2H1 2건 | 다중 worker 비보장 |
+| C33·C38 | SI2 groupKeys·점유 거부(d3-3) | R-M1 SI2, Q5 | — |
+| C34·C35 | 혼합 보류 유지·직접 승계 금지 | `P2DE-D3-CONTROL-MIXED-PROVENANCE-HOLD`, B④ Y1 | 해소는 e1 |
+| C36 | provenance 보존(d3-2) | `…-RECONCILE-PROVENANCE-PRESERVE` | — |
+| C37 | 옛 요청 불변(d3-1) | `P2DE-D3-CONTROL-HV2-OLD-QUEUE` | — |
+| C39 | importStatus D-2(d3-1) | `P2DE-D3-IMPORTSTATUS-CORRUPT` 2건 | — |
+| C40 | 비보장 | — | CAS·다중 worker |
+
+**14. 구현 단위·순서**
+
+- 단위:
+  - d3-1: op 계약·S3·importStatus D-2·hv:2 — `popup/popup.js`(Q3 범위), `shared/coordinator.js`, `shared/utils.js`
+  - d3-2: `reconcilePlan`·대응 적용·3자 비교·provenance 보존
+  - d3-3: S1 단일 경로·Q5·SI2/SI4·C09
+  - d3-4: unchecked/excluded·부재 S1·제외 보존
+  - d3-5: 배송 그룹·confirmedByUser 일관성
+  - d3-G: G0 결과 반영(별도 계획)
+- 각 단위의 순서:
+  1. 승인
+  2. 재현 테스트 고정(필요 시 E5~E9 해당 항목 사전 승인)
+  3. 구현
+  4. 전체 3회·ID 비교(현재 53건·공식 98건·의도 밖 19건 상태, P1 원본/개정 기준 구분)
+  5. 구현 커밋
+  6. §14 기록
+  7. Codex 재검증
+- `store.js`·`editor/editor.js`·content script·`manifest.json`은 변경하지 않는다.
+- **Codex 독립 검증 계획**(d3 각 단위 뒤):
+  1. 이 계약과 코드의 1:1 대조.
+  2. reconcile 모델 전수 비교 재실행과 반례 탐색. 범위 밖 legacy·제외·배송비는 직접 반례로 탐색한다.
+  3. Q4 fail-closed(부재·불완전·체크 해제 경계).
+  4. S1 단일 경로 실패 주입·재시작.
+  5. 배송 그룹 승계·S2·S1.
+  6. hv:2 옛 요청.
+  7. B①~B④ 회귀(P1 개정 기준·B② 89·B③ 68·B④ 125·모델 2)와 공식 실패 ID 차분.
+  8. 새 High·Medium은 독립 재검증 대상이다.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
