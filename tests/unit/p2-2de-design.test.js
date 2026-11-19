@@ -4914,3 +4914,34 @@ test('P2DE-B3-POPUP-MESSAGES (Q3): 저장 성공·변경 없음·보류·오류 
   assert.ok(/저장하지 않음/.test(heldText) && /확인 대상/.test(heldText) && !/저장했습니다/.test(heldText), `보류: ${heldText}`);
   assert.ok(/저장 실패/.test(errorText) && !/저장했습니다/.test(errorText), `오류: ${errorText}`);
 });
+
+
+// R2(사용자 승인 2026-11-19): 관측 순서 판정 불가로 보류(S1 observation-out-of-order)된 경우에만 재시도·자동 해제 없음 안내를 표시한다.
+const B3_HOLD_GUIDANCE = '관측 순서를 확인할 수 없어 품목을 저장하지 않았습니다. 잠시 뒤 다시 가져올 수 있지만, 기존 보류 기록은 자동으로 해제되지 않습니다.';
+test('P2DE-B3-POPUP-HOLD-GUIDANCE (R2): 관측 순서 보류에서만 재시도·자동 해제 없음 안내 — 저장 성공·변경 없음·오류에서는 표시하지 않는다', async () => {
+  const older = B3_CART_3000();
+  await sleep(1200);
+  const newer = B3_CART_3500();
+  const storage = createStorage();
+  const saved = await openPopup(storage, { ok: true, ...newer });
+  const savedText = await saved.importCart();
+  await settle(storage);
+  saved.window.chrome.tabs.sendMessage = async () => clone({ ok: true, ...newer, extractedAt: new Date(Date.parse(newer.extractedAt) + 5).toISOString() });
+  const sameText = await saved.importCart();
+  saved.close();
+  await settle(storage);
+  const held = await openPopup(storage, { ok: true, ...older });
+  const heldText = await held.importCart();
+  held.close();
+  await settle(storage);
+  const failing = await openPopup(storage, { ok: true, ...newer });
+  storage.failures = 1;
+  const errorText = await failing.importCart();
+  failing.close();
+  assert.ok(heldText.includes(B3_HOLD_GUIDANCE), `보류 안내 없음: ${heldText}`);
+  assert.ok(!/저장했습니다/.test(heldText), `보류인데 저장 성공 문구: ${heldText}`);
+  for (const [label, text] of [['저장 성공', savedText], ['변경 없음', sameText], ['오류', errorText]]) {
+    assert.ok(!text.includes('관측 순서를 확인할 수 없어') && !text.includes('자동으로 해제되지 않습니다'), `${label} 상태에 보류 안내가 표시됨: ${text}`);
+  }
+  assert.ok(/저장했습니다/.test(savedText) && /변경 사항이 없습니다/.test(sameText) && /저장 실패/.test(errorText), '전제: 상태별 문구');
+});
