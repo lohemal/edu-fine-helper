@@ -66,13 +66,13 @@ test('P2DE-D3-POPUP-SEEN-SNAPSHOT (Q3·Q4·R10-I14): 팝업 가져오기 요청�
   const op = await popupOp(html);
   assert.ok(op, '전제: 가져오기 요청 기록');
   assert.ok(Array.isArray(op.seen), '요청에 seen 이 없음(체크 해제와 부재를 구분할 수 없음)');
-  assert.deepEqual(op.seen, seenOf(ex), 'seen 이 같은 관측(추출 결과)의 식별 필드·선택 여부와 다름');
+  assert.deepEqual(clone(op.seen), seenOf(ex), 'seen 이 같은 관측(추출 결과)의 식별 필드·선택 여부와 다름'); // 팝업 realm 배열을 값 기준 복사(순서·중복·필드 유지) 후 비교
   for (const entry of op.seen) {
     assert.deepEqual(Object.keys(entry).sort(), ['origin', 'selected'], 'seen 원소에 허용 밖 필드');
     assert.deepEqual(Object.keys(entry.origin).sort(), [...SEEN_FIELDS].sort(), 'seen origin 에 허용 밖 필드(품명·금액 등)');
   }
   assert.ok(!JSON.stringify(op.seen).includes('[테스트]') && !JSON.stringify(op.seen).includes('3000'), 'seen 에 품명·금액이 들어감');
-  assert.deepEqual(op.items.map(item => item.name), ex.items.filter(item => item.selected).map(item => item.name), 'items 는 선택 품목(같은 관측)');
+  assert.deepEqual(clone(op.items.map(item => item.name)), ex.items.filter(item => item.selected).map(item => item.name), 'items 는 선택 품목(같은 관측)'); // 팝업 realm 배열을 값 기준 복사(순서·중복·값 유지) 후 비교
   assert.equal(op.complete, ex.coverage?.complete === true, 'complete 가 coverage 완전 판독 근거와 다름');
 });
 test('P2DE-D3-POPUP-COMPLETE-NEEDS-EVIDENCE (Q4·G-R1): 완전 판독 근거(coverage.complete === true)가 없으면 complete 는 true 가 아니고 partial:preview 로 보낸다(G0 전 완전 판독 추정 금지)', async () => {
@@ -364,7 +364,7 @@ test('P2DE-D3-1-POPUP-SNAPSHOT-TWO-CLICKS (R10-I14·B③ Q8): 가져오기를 �
   for (const op of ops) {
     const source = [exA, exB].find(ex => JSON.stringify(op.items.map(item => item.name)) === JSON.stringify(ex.items.filter(item => item.selected).map(item => item.name)));
     assert.ok(source, 'items 가 어느 한 추출 결과의 선택 품목과도 같지 않음');
-    assert.deepEqual(op.seen, seenOf(source), 'seen 이 items 와 다른 추출 결과에서 나옴');
+    assert.deepEqual(clone(op.seen), seenOf(source), 'seen 이 items 와 다른 추출 결과에서 나옴'); // 팝업 realm 배열을 값 기준 복사(순서·중복·필드 유지) 후 비교
     assert.equal(op.oh, await popup.window.HelperUtils.ohOf(clone(source)), 'oh 가 items 와 다른 추출 결과에서 나옴');
   }
   popup.close();

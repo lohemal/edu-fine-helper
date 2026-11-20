@@ -401,7 +401,7 @@ async function storeClient(storage) {
 test('MISS-8/NEW-M3: 같은 requestId 로 complete·seen 만 다른 가져오기 요청은 다시 적용하지 않고 보관(rejected)한다', async () => {
   const storage = createStorage();
   const DS = await storeClient(storage);
-  const op = { type: 'import', source: 'popup', mall: 'G마켓', baseSeq: 0, requestId: DS.newRequestId(), items: [{ id: 'x', selected: true, name: '[테스트] 상품', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }], seen: ['G마켓|goodscode:1|-'], complete: true };
+  const op = { type: 'import', source: 'popup', mall: 'G마켓', baseSeq: 0, requestId: DS.newRequestId(), items: [{ id: 'x', selected: true, name: '[테스트] 상품', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }], seen: [{ origin: { product: 'goodscode:1', variant: '', seller: null, line: null, occ: 1 }, selected: false }], complete: true }; // d3-1(§14-7-26 2절, 사용자 승인 2026-11-20): 옛 문자열 seen('G마켓|goodscode:1|-')을 계약 형식으로
   assert.ok(['applied', 'duplicate'].includes((await DS.submit(op)).status));
   assert.equal((await DS.submit({ ...op, complete: false })).status, 'rejected', 'complete 차이를 같은 내용으로 봄');
   assert.equal((await DS.submit({ ...op, seen: [] })).status, 'rejected', 'seen 차이를 같은 내용으로 봄');
