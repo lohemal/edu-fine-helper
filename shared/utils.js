@@ -613,6 +613,29 @@
     return { tomb };
   }
   // metaTombstone 컨테이너 손상(D-2): 평범한 객체가 아니거나 값 중 배열이 아닌 것이 있음. 없음(undefined·null)은 손상 아님.
+  // P2-2d3 d3-1(§14-7-26 2절): 가져오기 요청 seen — 배송비가 아니고 origin 이 있는 모든 추출 품목(선택·미선택)의 식별 필드 + 선택 여부.
+  //  품명·수량·금액·옵션 원문·URL·사용자 입력은 넣지 않는다. 팝업(생산자)과 조정자(검증)가 같은 함수를 쓴다.
+  const SEEN_FIELDS = ['product', 'variant', 'seller', 'line', 'occ'];
+  const seenOf = items => (Array.isArray(items) ? items : []).filter(item => isPlainObject(item) && !item.shipping && isPlainObject(item.origin))
+    .map(item => ({ origin: Object.fromEntries(SEEN_FIELDS.map(field => [field, item.origin[field] ?? null])), selected: item.selected !== false }));
+  const seenValue = value => value === null || typeof value === 'string' || Number.isInteger(value);
+  const isSeenEntry = entry => isPlainObject(entry) && exactKeys(entry, ['origin', 'selected']) && typeof entry.selected === 'boolean'
+    && isPlainObject(entry.origin) && exactKeys(entry.origin, SEEN_FIELDS) && SEEN_FIELDS.every(field => seenValue(entry.origin[field]));
+  // 요청 형식 6분류(§14-7-26 2절): legacy(① 이전 형식) / invalid(② 일부 누락 import-fields-incomplete, ③ 형식 오류 import-fields-invalid) /
+  //  new + s3(④ complete=false 'incomplete', ⑤ 의미 모순 'contradiction') / new(⑥ complete=true). 모순 관측은 판정 근거로 쓰지 않는다.
+  function importFormOf(op) {
+    if (!['seen', 'complete', 'partial'].some(field => hasKey(op, field))) return { form: 'legacy' };
+    if (!hasKey(op, 'seen') || !hasKey(op, 'complete') || (op.complete === false && !hasKey(op, 'partial'))) return { form: 'invalid', code: 'import-fields-incomplete' };
+    if (!Array.isArray(op.seen) || !op.seen.every(isSeenEntry) || typeof op.complete !== 'boolean'
+      || (hasKey(op, 'partial') && op.partial !== 'preview')) return { form: 'invalid', code: 'import-fields-invalid' };
+    if (op.complete === false) return { form: 'new', s3: 'incomplete' };
+    if (op.coverage?.complete !== true || hasKey(op, 'partial')) return { form: 'new', s3: 'contradiction' };
+    const keyOf = origin => canon(SEEN_FIELDS.map(field => origin[field] ?? null));
+    const selected = seenOf(op.items).map(entry => keyOf(entry.origin)).sort();
+    const seenSelected = op.seen.filter(entry => entry.selected).map(entry => keyOf(entry.origin)).sort();
+    if (selected.length !== seenSelected.length || selected.some((key, index) => key !== seenSelected[index])) return { form: 'new', s3: 'contradiction' };
+    return { form: 'new', s3: null };
+  }
   const isCorruptTombstoneContainer = value => value !== undefined && value !== null && (!isPlainObject(value) || Object.values(value).some(list => !Array.isArray(list)));
 
   // B③(§14-7-18, 14-3-10-3) 관측 요약 oh:v1 — 추출 결과 하나(선택·미선택·배송 행 모두)와 고정 coverage 목록으로 만든다.
@@ -676,5 +699,5 @@
   }
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf };
 })();

@@ -871,7 +871,23 @@
       let observation = null;
       let clockMarkNext = null;
       let identityPlan = null;
+      let importForm = null;
       if (op.type === 'import') {
+        // P2-2d3 d3-1(§14-7-26 2절): 요청 형식 6분류. 신규 필드 일부 누락·형식 오류는 효과·importStatus 없는 invalid(S3 와 섞지 않음).
+        importForm = U().importFormOf(op);
+        if (importForm.form === 'invalid') return terminal({ status: 'invalid', code: importForm.code, requestId: id });
+      }
+      if (op.type === 'import' && importForm.s3) {
+        // S3(④ 판독 불완전·⑤ 관측 의미 모순): 목록·rev·born·사용자 입력 무변경, 관측 순서 판정·clockMark·provenance 도 바꾸지 않는다.
+        //  쇼핑몰별 상태와 경고 이력(최근 20)만 효과·완료 기록과 같은 draft set 으로 기록(SI9).
+        observation = { mode: 's3' };
+        clockMarkNext = draft.clockMark;
+        const at = now();
+        const coverage = U().isPlainObject(op.coverage) ? { complete: op.coverage.complete === true, items: op.coverage.items ?? null, unread: Array.isArray(op.coverage.unread) ? op.coverage.unread.length : null, mergedCards: op.coverage.mergedCards ?? null, rowEvidence: op.coverage.rowEvidence ?? null } : null;
+        draft.importStatus = { ...(U().isPlainObject(draft.importStatus) ? draft.importStatus : {}), [op.mall]: { state: 'incomplete', requestId: id, at, reason: importForm.s3, coverage } };
+        draft.importWarnings = [...(Array.isArray(draft.importWarnings) ? draft.importWarnings : []), { mall: op.mall, requestId: id, at, state: 'incomplete', reason: importForm.s3, coverage }].slice(-20);
+        outcome = { conflicts: [], added: 0, skipped: 0 };
+      } else if (op.type === 'import') {
         // B③(§14-7-18): 관측 시각·순서 판정 → 전체 적용 / 변경 없음 / 보류(S1 observation-out-of-order)
         const receivedMs = Date.now();
         observation = observationPlan(draft, op, receivedMs);
@@ -1045,6 +1061,12 @@
         // B③(§14-7-18): clockMark·보류 S1 포인터·결과 표시를 효과·완료 기록과 같은 draft set 으로
         draft.clockMark = clockMarkNext;
         if (observation.mode === 'unchanged') result.unchanged = true;
+        if (observation.mode === 's3') result.importStatus = 'incomplete';
+        // P2-2d3 d3-1(§14-7-26 15절): 같은 쇼핑몰의 완전 판독(⑥) 요청이 적용(apply)·변경 없음(unchanged)으로 처리되면 S3 해제(hold 는 해제 안 함)
+        if (importForm?.form === 'new' && !importForm.s3 && (observation.mode === 'apply' || observation.mode === 'unchanged') && U().isPlainObject(draft.importStatus) && U().hasKey(draft.importStatus, op.mall)) {
+          const { [op.mall]: cleared, ...rest } = draft.importStatus;
+          draft.importStatus = rest;
+        }
         if (observation.mode === 'hold') {
           draft.openIdentityReviews = { ...(U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {}), [id]: identityPlan.pointer };
           result.observation = 'out-of-order';
@@ -1109,7 +1131,8 @@
         // B①-R6(D-2): 열린 목록 컨테이너가 손상(평범한 객체 아님)이면 이 회차에 어떤 쓰기도 하지 않는다 — 원값 보존, 대기열 blocked.
         const rawDraft = all[KEY];
         //  B②(§14-7-15): openIdentityReviews(S1 포인터 목록) 손상도 같은 규칙(orphan 정리 포함 쓰기 없음).
-        const corrupt = U().isPlainObject(rawDraft) ? ['openConflicts', 'openLegacyReviews', 'openIdentityReviews'].filter(field => rawDraft[field] !== undefined && rawDraft[field] !== null && !U().isPlainObject(rawDraft[field])) : [];
+        //  P2-2d3 d3-1(§14-7-26 5절, C39): importStatus(쇼핑몰별 S3 상태) 손상도 같은 규칙.
+        const corrupt = U().isPlainObject(rawDraft) ? ['openConflicts', 'openLegacyReviews', 'openIdentityReviews', 'importStatus'].filter(field => rawDraft[field] !== undefined && rawDraft[field] !== null && !U().isPlainObject(rawDraft[field])) : [];
         if (U().isPlainObject(rawDraft) && U().isCorruptTombstoneContainer(rawDraft.metaTombstone)) corrupt.push('metaTombstone'); // B④(§14-7-21 §9)
         if (corrupt.length) {
           await writeStatus({ state: 'blocked', kind: 'corrupt-container', pending: ops.length, at: now(), reason: `저장 상태 목록(${corrupt.join(', ')})이 손상되어 저장을 멈췄습니다. 손상된 값은 그대로 보존되며 대기 중인 요청도 보관되어 있습니다(복구 필요).` });

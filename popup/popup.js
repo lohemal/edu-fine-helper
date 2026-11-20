@@ -59,6 +59,8 @@ function importedMessage(applied, delayed = false) {
 function terminalMessage(result, delayed = false) {
   // B③(§14-7-18 Q3): 보류(관측 순서 판정 불가 — 저장하지 않음)·변경 없음은 저장 성공 문구와 구분한다.
   if ((result.status === 'applied' || result.status === 'duplicate') && result.observation === 'out-of-order') return { done: true, error: true, text: '저장하지 않음(확인 대상으로 보관): 관측 순서를 확인할 수 없어 품목을 저장하지 않았습니다. 잠시 뒤 다시 가져올 수 있지만, 기존 보류 기록은 자동으로 해제되지 않습니다.' }; // R2(2026-11-19): 관측 순서 보류에서만
+  // P2-2d3 d3-1(13-19 ②, §14-7-26 15절): 판독 불완전·관측 모순(S3)은 목록을 바꾸지 않았으므로 저장 성공 문구와 구분한다. 다음 시도는 새 요청.
+  if ((result.status === 'applied' || result.status === 'duplicate') && result.importStatus === 'incomplete') return { done: true, error: true, text: '장바구니 일부를 읽지 못해 적용하지 않았습니다.' };
   if ((result.status === 'applied' || result.status === 'duplicate') && result.unchanged === true) return { done: true, error: false, text: '변경 사항이 없습니다(확인 시각만 갱신).' };
   if (result.status === 'applied' || result.status === 'duplicate') return { done: true, error: false, text: importedMessage(result, delayed) };
   if (result.status === 'rejected') return { done: true, error: true, text: `저장되지 않음: ${result.reason || '요청이 적용되지 않고 보관되었습니다.'} 장바구니를 다시 가져와 주세요.` };
@@ -100,7 +102,10 @@ $('extractBtn').addEventListener('click', async () => {
       message('먼저 누른 가져오기는 나중에 누른 가져오기와 겹쳐 저장하지 않았습니다. 목록을 확인하고 필요하면 장바구니를 다시 가져와 주세요.', true);
       return;
     }
-    const op = { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen, ...(result.coverage ? { coverage: result.coverage } : {}), ...(result.extractedAt !== undefined ? { extractedAt: result.extractedAt } : {}), oh, ohv: HelperUtils.OH_VERSION };
+    // P2-2d3 d3-1(§14-7-26 2절): seen·complete·partial 도 같은 추출 결과(result)에서 만든다 — items·coverage·extractedAt·oh 와 같은 스냅샷.
+    //  complete 는 추출기의 판독 근거(coverage.complete === true)가 있을 때만 true, 근거가 없거나 불완전하면 false + partial:'preview'(조정자 S3).
+    const complete = result.coverage?.complete === true;
+    const op = { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen, seen: HelperUtils.seenOf(result.items), complete, ...(complete ? {} : { partial: 'preview' }), ...(result.coverage ? { coverage: result.coverage } : {}), ...(result.extractedAt !== undefined ? { extractedAt: result.extractedAt } : {}), oh, ohv: HelperUtils.OH_VERSION };
     if (!importRequest || importRequest.oh !== oh || importRequest.ohv !== op.ohv || importRequest.done) {
       // 직전 요청이 끝나지 않았고 같은 관측(oh)이면 처음 만든 요청(첫 extractedAt 포함)을 그대로 다시 보낸다 — 재추출 시각으로 바꾸지 않는다.
       importRequest = { oh, ohv: op.ohv, done: false, op: { ...op, requestId: DraftStore.newRequestId(), createdAt: new Date().toISOString() } };
