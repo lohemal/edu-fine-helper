@@ -401,10 +401,37 @@ async function storeClient(storage) {
 test('MISS-8/NEW-M3: 같은 requestId 로 complete·seen 만 다른 가져오기 요청은 다시 적용하지 않고 보관(rejected)한다', async () => {
   const storage = createStorage();
   const DS = await storeClient(storage);
-  const op = { type: 'import', source: 'popup', mall: 'G마켓', baseSeq: 0, requestId: DS.newRequestId(), items: [{ id: 'x', selected: true, name: '[테스트] 상품', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }], seen: [{ origin: { product: 'goodscode:1', variant: '', seller: null, line: null, occ: 1 }, selected: false }], complete: true }; // d3-1(§14-7-26 2절, 사용자 승인 2026-11-20): 옛 문자열 seen('G마켓|goodscode:1|-')을 계약 형식으로
-  assert.ok(['applied', 'duplicate'].includes((await DS.submit(op)).status));
+  // d3-1-R(D31-N1, 사용자 승인 2026-11-20): 첫 요청이 S3·invalid 가 아니라 실제 적용 경로(§14-7-26 2절 ⑥)로 들어가도록 이 fixture 안에서만
+  //  품목에 계약 형식 origin, seen 에 같은 origin 을 selected:true, 실제 추출기 형식의 완전 판독 근거(coverage.complete:true)를 둔다.
+  const origin = { v: 1, mall: 'G마켓', seller: null, sellerEvidence: 'none', product: 'goodscode:1', productEvidence: 'goodscode', variant: '', line: null, lineEvidence: 'none', occ: 1, confidence: 'high' };
+  const coverage = { links: 1, cards: 1, roots: 1, items: 1, excluded: [], unread: [], mergedCards: 0, rowEvidence: 'quantity-controls', rowControls: 1, nestedCards: 0, complete: true, products: [{ key: 'goodscode:1||-|-', selected: true }] };
+  const op = { type: 'import', source: 'popup', mall: 'G마켓', baseSeq: 0, requestId: DS.newRequestId(), items: [{ id: 'x', selected: true, name: '[테스트] 상품', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '', origin }], coverage, seen: [{ origin: { product: 'goodscode:1', variant: '', seller: null, line: null, occ: 1 }, selected: true }], complete: true };
+  const first = await DS.submit(op);
+  assert.ok(['applied', 'duplicate'].includes(first.status));
+  // 실제 적용 경로: 결과·완료 기록에 S3(importStatus incomplete)·invalid 표지가 없고, 품목이 draft 에 추가되며 S3 보류 상태가 남지 않는다
+  await waitFor(() => storage.keys('draftOp:').length === 0);
+  const result = storage.data.draft.opResults[op.requestId];
+  assert.equal(result?.status, 'applied', `첫 요청 결과 ${JSON.stringify(result)}`);
+  assert.equal(result.importStatus, undefined, '첫 요청이 S3(불완전·모순) 경로로 처리됨');
+  assert.ok(!result.unchanged && result.observation === undefined, '첫 요청이 적용 경로가 아님(unchanged·out-of-order)');
+  assert.equal(result.added, 1, '첫 요청 품목이 적용되지 않음');
+  assert.equal(storage.data.draft.importStatus?.['G마켓'], undefined, 'S3 보류 상태가 남음');
+  const added = storage.data.draft.items.filter(item => item.source === 'G마켓' && !item.shipping);
+  assert.deepEqual(added.map(item => ({ name: item.name, option: item.option, totalPrice: item.totalPrice, product: item.origin?.product })), [{ name: '[테스트] 상품', option: 'EA', totalPrice: 1000, product: 'goodscode:1' }], '품목이 draft 에 반영되지 않음');
+  const done = JSON.parse(JSON.stringify(storage.data.draft.done[op.requestId]));
+  const items = JSON.parse(JSON.stringify(storage.data.draft.items));
   assert.equal((await DS.submit({ ...op, complete: false })).status, 'rejected', 'complete 차이를 같은 내용으로 봄');
   assert.equal((await DS.submit({ ...op, seen: [] })).status, 'rejected', 'seen 차이를 같은 내용으로 봄');
+  // 두 변형: 같은 requestId·다른 내용(다른 해시) → 변형 격리(conflicting-duplicate), 원래 완료 기록·해시·품목·사용자 입력 불변
+  const after = JSON.parse(JSON.stringify(storage.data.draft.done[op.requestId]));
+  const { x, ...kept } = after;
+  assert.deepEqual(kept, done, '원래 완료 기록(t·h·hv·s)이 바뀜');
+  assert.equal(Object.keys(x || {}).length, 2, '두 변형이 각각 다른 해시로 격리되지 않음');
+  for (const [h, variant] of Object.entries(x || {})) {
+    assert.notEqual(h, done.h, '변형 해시가 원래 해시와 같음');
+    assert.equal(variant.kind, 'conflicting-duplicate', `변형 거부 사유 ${variant.kind}`);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(storage.data.draft.items)), items, '변형 요청으로 품목·사용자 입력이 바뀜');
 });
 
 test('MISS-8/NEW-M3 회귀: 같은 requestId 로 편집기 변경의 baseItem 만 다른 요청은 다시 적용하지 않고 보관(rejected)한다', async () => {
