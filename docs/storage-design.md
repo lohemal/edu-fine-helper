@@ -2675,6 +2675,100 @@ E5~E9(**변경하지 않음** — d3 구현 시 개별 사전 승인 대상):
   7. B①~B④ 회귀(P1 개정 기준·B② 89·B③ 68·B④ 125·모델 2)와 공식 실패 ID 차분.
   8. 새 High·Medium은 독립 재검증 대상이다.
 
+#### 14-7-27. P2-2d3 d3-1 기록 — 요청 형식 6분류·S3 안전 보류·팝업 동일 스냅샷 (2026-11-20, 계약 14-7-26 2절·5절·15절, 사용자 결정 2026-11-20)
+
+> 판정은 Codex 재검증 전이다. 전체 통합 테스트는 PASS 가 아니다(79건 실패). Release·배포 금지는 유지한다(14-7-15~26).
+
+**커밋**
+
+| 커밋 | 내용 |
+|---|---|
+| e7c4d25 | 계약 보강 |
+| 0e663d4 | 테스트 고정(도우미 E10 + 신규 19건) |
+| f3326b2 | 승인된 테스트 수정 3건 |
+| f1ea1a9 | 구현 |
+
+**구현** — 변경 파일은 `popup/popup.js`·`shared/coordinator.js`·`shared/utils.js` 뿐이다. store·editor·content script·manifest 는 변경하지 않았다.
+- `HelperUtils.seenOf`: 팝업(생산자)과 조정자(검증)가 같은 함수를 쓴다.
+- `HelperUtils.importFormOf`: 6분류.
+  - ① 이전 형식 → 기존 경로.
+  - ② 일부 누락 → invalid `import-fields-incomplete`.
+  - ③ 형식 오류 → invalid `import-fields-invalid`.
+  - ④ complete=false → S3 `incomplete`.
+  - ⑤ 의미 모순 → S3 `contradiction`.
+  - ⑥ complete=true → 기존 경로.
+- 조정자:
+  - invalid 는 효과·importStatus 없는 종결이다(done `s:'invalid'`, `e:<코드>`).
+  - S3 는 품목·rev·born·clockMark·provenance 를 바꾸지 않는다. `importStatus[mall] = {state:'incomplete', requestId, at, reason, coverage 요약}` 와 `importWarnings`(최근 20)를 같은 draft set 에 기록한다.
+  - 같은 쇼핑몰의 ⑥ 요청이 apply 또는 unchanged 로 처리되면 S3 를 해제한다(hold 는 해제하지 않음).
+  - `importStatus` 손상은 D-2(처리 회차 전체 blocked)다.
+- 팝업:
+  - 같은 추출 응답 객체에서 `seen`·`complete`(`coverage.complete === true` 일 때만 true)·`partial:'preview'` 를 만든다.
+  - 기존 `clickGen` 세대 검사가 비동기 `oh` 계산 중 다른 클릭 결과의 혼입을 막는다.
+
+**S3 완료 기록의 의미(사용자 결정)**
+- done `s:'applied'` 는 **요청 처리가 영속적으로 완료됨**을 뜻하고, 품목 변경 성공을 뜻하지 않는다.
+  - B③ 관측 순서 보류(hold)·변경 없음(unchanged)과 같은 규칙이다.
+  - store `submit` 주석의 "draft 에 반영됨(영속화 확인)" 과도 같다.
+- S3 의 구분:
+  1. 요청 처리 완료: done applied, appliedOps 포함.
+  2. 품목 변경 없음: items 바이트 동일, added 0.
+  3. 상태 기록: `importStatus` incomplete, `importWarnings`, 결과 `importStatus:'incomplete'`.
+  4. 중복 재시도: `duplicate` + `importStatus:'incomplete'`.
+  5. 사용자 표시: 팝업 "장바구니 일부를 읽지 못해 적용하지 않았습니다." — 저장 성공 분기보다 먼저 판정하고 오류 표시로 보여 준다. 의미 모순(⑤)도 목록 무변경이라 문구가 사실과 맞다.
+- 서비스 워커 재시작 뒤 대기 요청을 재처리해도 같은 기록·표시가 나온다(계측).
+
+**opResults 보존 한계 — P2-2e2 필수 검토·Release 차단 조건**
+- 재현 조건:
+  1. S3 보류 요청이 처리된다.
+  2. 이후 다른 요청이 100건(`MAX_RESULTS`, `shared/coordinator.js:16`)을 넘게 처리되어 그 요청의 `opResults` 가 정리된다.
+  3. 같은 requestId 로 재시도한다.
+  4. 결과는 `duplicate` 이고 `importStatus` 세부 결과가 없다.
+  5. 팝업이 "0개 품목을 저장했습니다." 라는 **잘못된 성공 문구**를 표시한다(계측 확인).
+- 데이터 손실은 없다(목록 무변경).
+- B③ 관측 순서 보류(`observation:'out-of-order'` 도 opResults 에만 있음)에도 같은 위험이 있다.
+- 해결 전까지 정상 성공 표시가 항상 보장된다고 주장하지 않는다. 해결 여부(done 표지 등 저장 형식 결정)는 P2-2e2 에서 정한다.
+
+**MISS-8/NEW-M3 경로(승인된 fixture 변경 — 단언 불변)**
+- 첫 요청은 seen 이 계약 형식(`[{origin:{product:'goodscode:1',…}, selected:false}]`)이고 `complete:true`·coverage 가 없다.
+  - ⑤ **S3(contradiction) 경로**다 — 결과 applied + `importStatus:'incomplete'`, done applied.
+  - h = `s256:aizECZa9xnxZ1nXE2Xc5MtAYJ5y8UiNrl_lczViDrWo`.
+- 두 번째 요청(같은 requestId, `complete:false`)은 h = `s256:n6E8E_XoQk2DwpUgXdB-RLwTKnKmoElgTjFLfa7gi6c` 로 다르다.
+  - B① 해시 불일치 판정이 형식 판별보다 먼저라 `rejected`(conflicting-duplicate)다. 변형 그 자체로는 ② invalid 대상이지만 그 결과로 통과한 것이 아니다.
+- 세 번째 요청(같은 requestId, `seen:[]`)은 h = `s256:mXhSGXqpPpFnfAeVTqCKlySkojnb6qsXUj1W4ZwfaNQ` 로 다르고 `rejected`(conflicting-duplicate)다.
+- 원본 완료 기록(t·h·hv·s)은 불변이고, 변형 2건은 `x` 에 격리 기록된다.
+- 실제 적용 경로의 요청 ID 충돌 테스트 7건은 유지되고 통과한다: P2DE-N1-HASH-COLLISION, P2DE-M2-APPLIED-THEN-VARIANTS, P2DE-REJECTED-NO-DUP-QUARANTINE, P2DE-N4-VARIANT-STRESS, P2DE-N4-VARIANT-CAPPED, P2DE-H2-SAME-ID-NEW-EXTRACTEDAT, MISS-8/NEW-M3 회귀(baseItem).
+
+**승인된 테스트 수정(f3326b2)**
+- `P2DE-D3-POPUP-SEEN-SNAPSHOT`·`P2DE-D3-1-POPUP-SNAPSHOT-TWO-CLICKS`: 팝업 realm 배열(`op.seen`, 앞 테스트는 `op.items` 품명 배열 포함)을 비교 전 값 기준으로 복사했다(`clone`, 순서·중복·필드 유지).
+  - 원인은 교차 realm prototype 차이로 인한 `deepStrictEqual` 실패다. JSON 은 동일했다.
+- `MISS-8/NEW-M3`: seen fixture 를 위 계약 형식으로 바꿨다.
+
+**검증**
+- 전체 `npm test` 3회 각 **1199 / 1120 / 79**, 실패 이름 3회 동일.
+- d3-0 기준 84건 대비:
+  - **해결 6** — MISS-4/M3/S3, D5/SI9, P2DE-D3-IMPORTSTATUS-CORRUPT ×2, P2DE-D3-POPUP-COMPLETE-NEEDS-EVIDENCE, P2DE-D3-POPUP-SEEN-SNAPSHOT.
+  - **새 실패 1** — P2DE-D3-1-ORIGIN-PRODUCT-MISSING. D3-Q1, **d3-2 소관의 알려진 미완성**이다.
+- d3-1 신규 19건 중 18건 PASS.
+- 공식 기준 98건 대비 새 실패 9 = d3-0 의 E1~E3 3 + d3-0·d3-1 신규 중 미해결 6(d3-2/d3-3 소관).
+- 의도 밖 PASS 19는 E4 보강으로 계속 FAIL 이며, 해결로 세지 않는다.
+- P1:
+  - **원본 기준**(191f694 의 E1~E3 변경 전 테스트를 현재 코드로 실행): 91/91.
+  - **개정 기준**(E1~E3 반영): 88/91. E1~E3 는 d3-2 이후 소관이다.
+  - 두 기준은 다른 기준이다.
+- 회귀: P2DE-B2 89/89, P2DE-B3(B③·B③-R) 68/68, P2DE-B4 계열 + 계보 모델 127/127.
+- 도우미 E10 영향: 구현 전 기준으로 다른 테스트 결과 변화 0(1199/1099/100 = d3-0 84 + 신규 16).
+
+**남은 한계**
+- 실제 장바구니에서 `coverage.complete` 가 true 가 되는 비율은 **미검증(G0)**이다. G1·G2·G7 은 d3-2 구현 전 필수다(14-7-26 15절). 실제 장바구니가 자주 불완전하면 그 쇼핑몰 가져오기는 P2-2e2 확인 버튼 전까지 S3 로 막힌다(데이터 손실 없음).
+- complete=true 요청은 d3-2 전까지 현행 P1 교체 경로다. 데이터 손실 위험은 d3-2 소관이며 그대로 남아 있다.
+- 이전 형식 위장 강화안은 d3-2 전 별도 결정이다.
+- opResults 보존 한계는 위와 같다(P2-2e2·Release 차단).
+- S3 미리보기·확인 버튼·Excel 차단은 P2-2e2 다.
+- E1·E2 S1 원문 보존 단언은 d3-3 또는 P2-2e1 전 필수다.
+- E5~E9 는 개별 승인 대상이다.
+- 실제 MV3·CAS·quota 는 미검증이다.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
