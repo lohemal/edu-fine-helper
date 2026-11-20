@@ -2769,6 +2769,31 @@ E5~E9(**변경하지 않음** — d3 구현 시 개별 사전 승인 대상):
 - E5~E9 는 개별 승인 대상이다.
 - 실제 MV3·CAS·quota 는 미검증이다.
 
+**d3-1-R(2026-11-20, Codex d3-1 검증 ad4f56b D31-N1 Medium 테스트 공백 — 제품 결함 없음, 사용자 승인)**
+
+- **원인**: 위 MISS-8/NEW-M3 첫 요청이 `complete:true` + coverage 없음 + origin 없는 품목 + `selected:false` seen 이었다. 그래서 실제 적용이 아니라 ⑤ S3(contradiction) 경로로 처리됐다. 변형 거부는 해시 선행 판정 때문에 통과했을 뿐, 적용 경로의 변형 격리를 증명하지 못했다.
+- **수정**(테스트 1건만, `tests/unit/p2-2-identity-r.test.js`, 커밋 84933d2):
+  - fixture 안에서만 품목에 계약 형식 origin(goodscode:1)을 두었다.
+  - seen 은 같은 origin 을 `selected:true` 로 두었다.
+  - 실제 추출기 형식의 coverage(`complete:true`)를 넣었다.
+  - 추가 단언:
+    - 첫 결과 applied·`importStatus` 없음·unchanged/out-of-order 아님·`added:1`
+    - 품목 draft 반영(product goodscode:1)
+    - S3 상태 없음
+    - 두 변형이 서로 다른 해시로 `x` 에 격리(conflicting-duplicate)
+    - 원래 done(t·h·hv·s)·품목·사용자 입력 불변
+  - 기존 단언 3개는 그대로 두었다. 공통 도우미는 변경하지 않았다.
+- **계측(제품 코드 그대로)**:
+  - importFormOf: 첫 요청 `{form:'new', s3:null}`(⑥ 적용 경로), `complete:false` 변형 → invalid, `seen:[]` 변형 → contradiction.
+  - 해시: 원본 `s256:_EvVGxNqPrgwv-THBlK62tiiyymCOqZA8jkjkmqz6Tw`, 변형 `s256:GukPY7nQbL4a4_-pQetFwep3sO8dUDLEoweCY_JbuMY`·`s256:qwpLt1tjI9fKDYPh64vh2O0Dz0Ld422n5Ggo9wr5tF4`.
+  - 두 변형 모두 `rejected`/`conflicting-duplicate` 이다. 해시 불일치 판정이 형식 판별보다 먼저이므로 invalid·S3 로 통과한 것이 아니다.
+- **검증**:
+  - 전체 3회 각 1199 / 1120 / 79, 실패 이름 동일. 79건 대비 새 실패 0·빠진 것 0, 테스트 수 불변.
+  - P1 원본(191f694 테스트 버전, 임시 사본) 91/91, 개정 88/91.
+  - B② 89/89, B③·B③-R 68/68, B④ 계열 + 모델 127/127. 의도 밖 PASS 19는 계속 FAIL.
+  - 제품 코드 diff(ad4f56b..HEAD, shared·popup·editor·content·background·manifest) 없음.
+  - 전체 통합 테스트는 PASS 가 아니다.
+
 ### 14-8. 남는 위험
 - G0 미확정 항목(14-0-3)이 불안정하면 S1·S3 가 늘어난다(손실은 막지만 사용성 저하). 특히 Q4 충분한 근거가 G0 전까지 없으므로 장바구니에서 지운 상품마다 검토(S1)가 생기고 Q1 에 따라 Excel 이 막힌다.
 - 삭제 기록 자동 삭제가 없으므로 장기 사용 시 저장 크기가 늘 수 있다(정책 ④ 측정으로 재결정).
