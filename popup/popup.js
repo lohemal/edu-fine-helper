@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id);
 let currentTab;
 let currentMall = '';
+let importReady = false; // 탭·쇼핑몰 확인이 끝나야 true
 // v1.1.2: G마켓 장바구니 추출 결과(할인 가격·옵션 구분 등)를 신뢰할 수 없어 G마켓 가져오기를 일시 중단한다.
 // 추출기를 부르기 전에 멈추므로 빈 결과로 기존 G마켓 품목을 교체하는 일도 없다. 저장소는 읽지도 쓰지도 않는다.
 const BLOCKED_MALL = 'G마켓';
@@ -24,15 +25,23 @@ async function refresh() {
   $('review').textContent = draft.items.length ? reviewSummary(draft.items) : '';
 }
 async function init() {
-  [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const url = currentTab?.url || '';
+  // 가져오기 버튼은 popup.html 에서 비활성으로 시작하고, 탭과 쇼핑몰을 확인한 뒤에만 활성화한다.
+  try {
+    [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  } catch {
+    currentTab = undefined;
+  }
+  const tabKnown = typeof currentTab?.id === 'number';
+  const url = tabKnown ? currentTab.url || '' : '';
   const mall = /^https:\/\/([^.]+\.)?gmarket\.(co\.kr|com)\//i.test(url) ? 'G마켓'
     : /^https:\/\/([^.]+\.)?11st\.co\.kr\//i.test(url) ? '11번가' : '';
   currentMall = mall;
-  $('siteStatus').textContent = mall === BLOCKED_MALL ? 'G마켓 장바구니 가져오기는 일시 중단되었습니다.'
+  importReady = Boolean(mall);
+  $('siteStatus').textContent = !tabKnown ? '현재 탭을 확인하지 못했습니다. 장바구니 페이지에서 팝업을 다시 열어 주세요.'
+    : mall === BLOCKED_MALL ? 'G마켓 장바구니 가져오기는 일시 중단되었습니다.'
     : mall ? `${mall} 페이지가 확인되었습니다.` : 'G마켓 또는 11번가 장바구니에서 실행해 주세요.';
   $('extractBtn').textContent = mall === BLOCKED_MALL ? 'G마켓 장바구니 가져오기 (일시 중단)' : mall ? `${mall} 장바구니 가져오기` : '장바구니 가져오기';
-  $('extractBtn').disabled = !mall;
+  $('extractBtn').disabled = !importReady;
   await refresh();
 }
 function message(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : ''; }
@@ -59,6 +68,8 @@ function importedMessage(applied, delayed = false) {
     + (conflicts ? ` 그사이 편집기에서 수정된 품목 ${conflicts}개는 지우지 않고 보존했습니다. 편집기에서 확인해 주세요.` : '');
 }
 $('extractBtn').addEventListener('click', async () => {
+  // 탭 확인 전·실패·지원하지 않는 페이지에서 이벤트가 직접 호출돼도 저장소·장바구니에 접근하지 않는다.
+  if (!importReady) return message('현재 페이지를 확인하지 못해 가져오지 않았습니다. 장바구니 페이지에서 팝업을 다시 열어 주세요.', true);
   if (currentMall === BLOCKED_MALL) return message(BLOCKED_MESSAGE, true);
   message('장바구니 상품을 읽는 중…');
   try {
