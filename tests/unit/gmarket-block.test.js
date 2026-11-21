@@ -20,10 +20,14 @@ const SAVED_ITEMS = () => [
 ];
 const bytes = storage => JSON.stringify(storage.data);
 
-// 팝업의 확장 API 호출을 기록한다(추출기 요청·주입, background 제출).
+// 팝업의 확장 API 호출을 기록한다(추출기 요청·주입, background 제출, 저장소 읽기).
 function spy(popup) {
-  const calls = { tabsSendMessage: 0, executeScript: 0, runtimeSendMessage: 0 };
+  const calls = { tabsSendMessage: 0, executeScript: 0, runtimeSendMessage: 0, readRaw: 0, storageGet: 0 };
   const chrome = popup.window.chrome;
+  const readRaw = popup.window.DraftStore.readRaw;
+  popup.window.DraftStore.readRaw = async (...args) => { calls.readRaw++; return readRaw(...args); };
+  const storageGet = chrome.storage.local.get;
+  chrome.storage.local.get = async (...args) => { calls.storageGet++; return storageGet(...args); };
   const sendMessage = chrome.tabs.sendMessage;
   chrome.tabs.sendMessage = async (...args) => { calls.tabsSendMessage++; return sendMessage(...args); };
   const executeScript = chrome.scripting.executeScript;
@@ -45,6 +49,8 @@ for (const url of GMARKET_URLS) {
     assert.equal(calls.tabsSendMessage, 0, '장바구니 추출 요청(requestCart)이 호출됨');
     assert.equal(calls.executeScript, 0, '추출기 주입(executeScript)이 호출됨');
     assert.equal(calls.runtimeSendMessage, 0, 'background 제출(DraftStore.submit)이 호출됨');
+    assert.equal(calls.readRaw, 0, '차단 전에 저장소 읽기(DraftStore.readRaw)가 호출됨');
+    assert.equal(calls.storageGet, 0, '차단 경로에서 chrome.storage 읽기가 호출됨');
     assert.match(text, /G마켓/);
     assert.match(text, /일시 중단/);
     assert.match(text, /기존에 저장된 품목/);
@@ -75,6 +81,7 @@ test('C안: G마켓 추출 결과가 빈 목록이어도 빈 성공을 만들지
   const text = await popup.importCart();
   await sleep(100);
   assert.equal(calls.tabsSendMessage + calls.executeScript + calls.runtimeSendMessage, 0);
+  assert.equal(calls.readRaw + calls.storageGet, 0, '차단 경로에서 저장소 읽기 발생');
   assert.doesNotMatch(text, SUCCESS);
   assert.doesNotMatch(text, /0개 품목/);
   assert.doesNotMatch(text, /상품을 찾지 못했습니다/, '추출을 시도한 결과가 아니라 차단 안내여야 함');
@@ -91,6 +98,7 @@ test('C안: 같은 G마켓 팝업에서 여러 번 눌러도 매번 차단되고
   for (let i = 0; i < 3; i++) assert.match(await popup.importCart(), /일시 중단/);
   await sleep(100);
   assert.equal(calls.tabsSendMessage + calls.executeScript + calls.runtimeSendMessage, 0);
+  assert.equal(calls.readRaw + calls.storageGet, 0, '차단 경로에서 저장소 읽기 발생');
   assert.equal(bytes(storage), before);
   popup.close();
 });
@@ -126,6 +134,9 @@ test('C안 경고: 출처가 G마켓인 기존 행에만 재확인 표시가 붙
   const text = notice.textContent;
   assert.match(text, /2개/, 'G마켓 행 수');
   for (const word of [/금액/, /옵션/, /품목 수/, /장바구니/, /주문 내역/]) assert.match(text, word);
+  // 보완(2026-11-22 승인): 옵션 EA 저장 가능성, 편집기에서 옵션 복원·수정 불가, 기존 Excel 파일 출처 부재와 원본 대조
+  for (const word of [/'EA'/, /할인/, /복원하거나 수정할 수 없습니다/, /이미 만든 Excel 파일/, /출처 정보가 없/]) assert.match(text, word);
+  assert.doesNotMatch(text, /옵션을 (고쳐|수정해) 주세요/, '옵션을 편집기에서 고칠 수 있다고 안내함');
   page.close();
 });
 
@@ -208,3 +219,140 @@ test('C안 경고: Excel 내보내기 결과·흐름은 경고와 무관하게 �
   ]);
   page.close();
 });
+
+// ---- 팝업: 초기화 전·초기화 실패 경계 (보완, 2026-11-22 승인) -------------------------------
+// 공통 헬퍼(openPopup)는 탭 조회가 즉시 끝나므로, 탭 조회 완료 시점을 테스트가 정하는 팝업을 여기서만 따로 연다.
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+const { ROOT } = require('./helpers/dom');
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+async function openPopupPending(storage, extractionValue) {
+  const html = fs.readFileSync(path.join(ROOT, 'popup/popup.html'), 'utf8').replace(/<script[^>]*><\/script>/g, '');
+  const dom = new JSDOM(html, { url: 'https://extension.test/popup/popup.html', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const query = deferred();
+  const calls = { tabsQuery: 0, tabsSendMessage: 0, executeScript: 0, runtimeSendMessage: 0, readRaw: 0, storageGet: 0 };
+  window.chrome = {
+    storage: {
+      local: {
+        get: async key => { calls.storageGet++; return storage.get(key); },
+        set: value => storage.set(value),
+        remove: key => storage.remove(key)
+      },
+      onChanged: { addListener: fn => storage.listeners.add(fn), removeListener: fn => storage.listeners.delete(fn) }
+    },
+    runtime: { sendMessage: async message => { calls.runtimeSendMessage++; return storage.ensureWorker().deliver(message); } },
+    tabs: {
+      query: () => { calls.tabsQuery++; return query.promise; },
+      sendMessage: async () => { calls.tabsSendMessage++; return JSON.parse(JSON.stringify(extractionValue)); }
+    },
+    scripting: { executeScript: async () => { calls.executeScript++; } }
+  };
+  for (const file of ['shared/store.js', 'shared/utils.js', 'popup/popup.js']) window.eval(fs.readFileSync(path.join(ROOT, file), 'utf8'));
+  const readRaw = window.DraftStore.readRaw;
+  window.DraftStore.readRaw = async (...args) => { calls.readRaw++; return readRaw(...args); };
+  await sleep(20);
+  const $ = id => window.document.getElementById(id);
+  return {
+    window, $, calls, query,
+    // 버튼이 비활성이어도 이벤트가 직접 호출되는 경우를 흉내 낸다(코드 수준 방어 확인).
+    async forceClick() {
+      $('extractBtn').disabled = false;
+      $('extractBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      await sleep(60);
+      return $('message').textContent;
+    },
+    async settle(timeout = 4000) {
+      const started = Date.now();
+      while (/읽는 중|연결하는 중|저장하는 중/.test($('message').textContent) && Date.now() - started < timeout) await sleep(5);
+      return $('message').textContent;
+    },
+    close() { window.close(); }
+  };
+}
+const importCalls = calls => calls.tabsSendMessage + calls.executeScript + calls.runtimeSendMessage + calls.readRaw;
+
+test('보완: 팝업을 열 때 가져오기 버튼은 탭 확인이 끝나기 전까지 비활성이다', async () => {
+  const storage = createStorage(seedDraft(SAVED_ITEMS()));
+  const popup = await openPopupPending(storage, extraction('11번가', []));
+  assert.equal(popup.calls.tabsQuery, 1);
+  assert.equal(popup.$('extractBtn').disabled, true, '초기화 전 버튼 활성');
+  popup.query.resolve([{ id: 1, url: ELEVENST_URL.url }]);
+  await sleep(30);
+  assert.equal(popup.$('extractBtn').disabled, false, '11번가 확인 후 활성화');
+  popup.close();
+});
+
+for (const [label, url] of [['G마켓', GMARKET_URLS[0]], ['11번가', ELEVENST_URL.url]]) {
+  test(`보완: 탭 확인 전(${label})에 가져오기가 직접 호출돼도 저장소 읽기·추출·저장 요청 없이 거부한다`, async () => {
+    const storage = createStorage(seedDraft(SAVED_ITEMS()));
+    const before = bytes(storage);
+    const popup = await openPopupPending(storage, extraction(label, [product('n1', `${label} 새 상품`, label, { sellerKey: 's1' })]));
+    const text = await popup.forceClick();
+    assert.equal(importCalls(popup.calls), 0, `초기화 전 가져오기 경로 진입: ${JSON.stringify(popup.calls)}`);
+    assert.equal(popup.calls.storageGet, 0, '초기화 전 저장소 읽기');
+    assert.doesNotMatch(text, SUCCESS);
+    assert.doesNotMatch(text, /읽는 중/);
+    assert.equal(popup.$('message').className, 'error');
+    // 그 뒤 탭 확인이 끝나도 앞선 클릭이 늦게 실행되지 않는다.
+    popup.query.resolve([{ id: 1, url }]);
+    await sleep(60);
+    assert.equal(popup.calls.tabsSendMessage + popup.calls.executeScript + popup.calls.runtimeSendMessage + popup.calls.readRaw, 0);
+    assert.equal(bytes(storage), before);
+    assert.equal(storage.writes.length, 0);
+    popup.close();
+  });
+}
+
+test('보완: 탭 확인이 끝난 뒤 G마켓은 차단 안내, 11번가는 정상 가져오기 (초기화 방어가 기존 동작을 바꾸지 않음)', async () => {
+  const storage = createStorage(seedDraft(SAVED_ITEMS()));
+  const gm = await openPopupPending(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]));
+  gm.query.resolve([{ id: 1, url: GMARKET_URLS[0] }]);
+  await sleep(30);
+  assert.equal(gm.$('extractBtn').disabled, false, 'G마켓은 차단 안내를 보여 주도록 버튼 활성');
+  const readsAfterInit = gm.calls.storageGet;
+  gm.$('extractBtn').dispatchEvent(new gm.window.MouseEvent('click', { bubbles: true }));
+  await sleep(60);
+  assert.match(gm.$('message').textContent, /일시 중단/);
+  assert.equal(importCalls(gm.calls), 0);
+  assert.equal(gm.calls.storageGet, readsAfterInit, '차단 클릭에서 저장소 읽기');
+  gm.close();
+
+  const st = await openPopupPending(storage, extraction('11번가', [product('en', '새 11번가 상품', '11번가', { sellerKey: 's1' })]));
+  st.query.resolve([{ id: 2, url: ELEVENST_URL.url }]);
+  await sleep(30);
+  st.$('extractBtn').dispatchEvent(new st.window.MouseEvent('click', { bubbles: true }));
+  assert.match(await st.settle(), /1개 품목을 저장했습니다/);
+  assert.equal(st.calls.tabsSendMessage, 1);
+  st.close();
+});
+
+for (const [label, outcome] of [
+  ['탭 조회 실패', query => query.reject(new Error('No tab with id'))],
+  ['탭 없음', query => query.resolve([])],
+  ['탭 id 없음', query => query.resolve([{ url: ELEVENST_URL.url }])],
+  ['지원하지 않는 페이지', query => query.resolve([{ id: 3, url: 'https://example.com/cart' }])]
+]) {
+  test(`보완: ${label}이면 버튼을 비활성으로 두고, 직접 호출돼도 저장소 읽기·추출·저장 요청 없이 거부한다`, async () => {
+    const storage = createStorage(seedDraft(SAVED_ITEMS()));
+    const before = bytes(storage);
+    const popup = await openPopupPending(storage, extraction('11번가', [product('en', '새 11번가 상품', '11번가')]));
+    outcome(popup.query);
+    await sleep(40);
+    assert.equal(popup.$('extractBtn').disabled, true, `${label}: 버튼 활성`);
+    assert.ok(popup.$('siteStatus').textContent.trim(), '상태 안내 없음');
+    const text = await popup.forceClick();
+    assert.equal(importCalls(popup.calls), 0, `가져오기 경로 진입: ${JSON.stringify(popup.calls)}`);
+    assert.doesNotMatch(text, SUCCESS);
+    assert.doesNotMatch(text, /읽는 중/);
+    assert.equal(bytes(storage), before);
+    assert.equal(storage.writes.length, 0);
+    popup.close();
+  });
+}
