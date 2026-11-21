@@ -17,6 +17,9 @@ const field = (page, id, name) => page.rows()[page.draft().items.findIndex(item 
 // 시드 P1_ITEMS: G마켓 그룹(p1 보드마카 + s1 배송비, gm-group-1) / 11번가 그룹(p2 풀 + s2 배송비, s77)
 const G = (id, name) => product(id, name, 'G마켓', { sellerKey: 'gm-group-1' });
 const E = (id, name) => product(id, name, '11번가', { sellerKey: 's77' });
+// 어느 가져오기에도 속하지 않는 직접 추가 품목 — 두 쇼핑몰 교체가 겹쳐도 남아야 한다.
+const DIRECT = { id: 'm-direct', selected: true, name: '직접 추가 유지 품목', option: 'EA', quantity: 1, totalPrice: 5000, source: '직접 추가', url: '' };
+const SEED = () => seedDraft([...P1_ITEMS(), { ...DIRECT }]);
 const importOp = (requestId, mall, items, baseSeq = 0) => ({ type: 'import', requestId, source: 'popup', mall, baseSeq, items, createdAt: new Date().toISOString() });
 
 // 요청을 보낼 페이지(DraftStore). 팝업 UI 버튼은 누르지 않는다.
@@ -24,7 +27,7 @@ const sender = storage => openPopup(storage, extraction('11번가', []), ELEVENS
 
 for (const [label, delays] of [['G마켓 요청 기록 지연·11번가 먼저', [150, 0]], ['11번가 요청 기록 지연·G마켓 먼저', [0, 150]]]) {
   test(`쇼핑몰 간 동시 가져오기 (${label}): 두 쇼핑몰 품목이 모두 남고 각자 자기 쇼핑몰 기존 품목만 교체한다`, async () => {
-    const storage = createStorage(seedDraft(P1_ITEMS()));
+    const storage = createStorage(SEED());
     const a = await sender(storage);
     const b = await sender(storage);
     storage.delays.push(...delays); // 각 요청의 첫 쓰기(요청 기록) 지연
@@ -39,6 +42,7 @@ for (const [label, delays] of [['G마켓 요청 기록 지연·11번가 먼저',
     assert.equal(count(storage, '11번가 동시 상품'), 1, '11번가 품목 소실/중복');
     assert.ok(!names(storage).includes('보드마카'), 'G마켓 기존 품목 교체 안 됨');
     assert.ok(!names(storage).includes('풀'), '11번가 기존 품목 교체 안 됨');
+    assert.equal(count(storage, DIRECT.name), 1, '가져오기와 무관한 직접 추가 품목이 지워짐');
     const sources = storage.data.draft.items.map(item => `${item.source}:${item.name}`);
     assert.ok(sources.includes('G마켓:G마켓 동시 상품') && sources.includes('11번가:11번가 동시 상품'), '출처가 섞임');
     assert.equal(storage.maxDraftActive, 1, 'draft 쓰기가 동시에 진행됨(단일 작성자 아님)');
@@ -49,7 +53,7 @@ for (const [label, delays] of [['G마켓 요청 기록 지연·11번가 먼저',
 }
 
 test('쇼핑몰 간 동시 가져오기: 같은 requestId 를 동시에·다시 제출해도 쇼핑몰마다 한 번만 적용된다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(SEED());
   const a = await sender(storage);
   const b = await sender(storage);
   const g = importOp('cm-dup-g', 'G마켓', [G('gn', 'G마켓 멱등 상품')]);
@@ -65,6 +69,7 @@ test('쇼핑몰 간 동시 가져오기: 같은 requestId 를 동시에·다시 
   assert.equal(re.status, 'duplicate');
   assert.equal(count(storage, 'G마켓 멱등 상품'), 1);
   assert.equal(count(storage, '11번가 멱등 상품'), 1);
+  assert.equal(count(storage, DIRECT.name), 1, '가져오기와 무관한 직접 추가 품목이 지워짐');
   assert.equal(storage.data.draft.appliedOps.filter(id => id === 'cm-dup-g').length, 1);
   assert.equal(storage.data.draft.appliedOps.filter(id => id === 'cm-dup-e').length, 1);
   assert.equal(storage.data.draft.seq, seq, '중복 제출이 순번을 올림');
@@ -72,7 +77,7 @@ test('쇼핑몰 간 동시 가져오기: 같은 requestId 를 동시에·다시 
 });
 
 test('쇼핑몰 간 동시 가져오기: 읽은 뒤 편집된 G마켓 품목은 충돌로 보존되고, 동시에 온 11번가 교체는 충돌 없이 적용된다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(SEED());
   const editor = await openEditor(storage);
   const input = field(editor, 'p1', 'name');
   editor.type(input, '보드마카 (편집기 수정)');
@@ -91,6 +96,7 @@ test('쇼핑몰 간 동시 가져오기: 읽은 뒤 편집된 G마켓 품목은 
   assert.ok(names(storage).includes('G마켓 새 상품'));
   assert.ok(names(storage).includes('11번가 새 상품'));
   assert.ok(!names(storage).includes('풀'), '11번가 기존 품목 교체 안 됨');
+  assert.equal(count(storage, DIRECT.name), 1, '가져오기와 무관한 직접 추가 품목이 지워짐');
   const records = conflictRecords(storage);
   assert.equal(records.length, 1, '충돌 기록 수');
   assert.equal(records[0].items.length, 1);
