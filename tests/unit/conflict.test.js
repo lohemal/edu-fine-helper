@@ -14,6 +14,13 @@ const itemOf = (storage, id) => storage.data.draft.items.find(item => item.id ==
 const field = (page, id, name) => page.rows()[page.draft().items.findIndex(item => item.id === id)].querySelector(`[data-field="${name}"]`);
 const conflictOpen = page => page.$('conflictDialog').open === true;
 const backups = storage => storage.keys('draftBackup:').map(key => storage.data[key]);
+// v1.1.2 C안: 팝업의 G마켓 가져오기가 차단되어 GMARKET_IMPORT(helpers) 와 같은 구성(상품 1 + 유료 배송비 1,
+// 시드 배송 그룹에 연결)을 11번가로 운반한다. 시드 11번가 배송 그룹은 s77 이다.
+const ELEVENST_URL = { url: 'https://cart.11st.co.kr/cart/cart.tmall' };
+const ELEVENST_IMPORT = () => extraction('11번가', [
+  product('e-new', '팝업에서 새로 가져온 상품', '11번가', { quantity: 2, totalPrice: 7000, sellerKey: 's77' }),
+  { id: 'e-ship', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 2500, source: '11번가', sellerKey: 's77', shipping: { status: 'paid', sellerKey: 's77', evidence: '배송비 2,500원' }, url: '' }
+]);
 function choose(page, value) {
   for (const input of page.window.document.querySelectorAll(`#conflictBody input[type=radio][value="${value}"]`)) {
     input.checked = true;
@@ -36,13 +43,13 @@ async function sameItemConflict() {
 test('R10: 편집기 미저장 상태에서 팝업이 가져온 새 품목과 편집기 수정이 모두 저장된다 (충돌 없이)', async () => {
   const storage = createStorage(seedDraft(P1_ITEMS()));
   const editor = await openEditor(storage);
-  editor.type(field(editor, 'p2', 'name'), '풀 대용량');
-  const popup = await openPopup(storage, GMARKET_IMPORT());
+  editor.type(field(editor, 'p1', 'name'), '보드마카 대용량');
+  const popup = await openPopup(storage, ELEVENST_IMPORT(), ELEVENST_URL);
   assert.match(await popup.importCart(), /저장했습니다/);
-  await waitFor(() => names(storage).includes('풀 대용량'));
+  await waitFor(() => names(storage).includes('보드마카 대용량'));
   assert.ok(names(storage).includes('팝업에서 새로 가져온 상품'));
-  assert.ok(names(storage).includes('풀 대용량'));
-  assert.ok(!names(storage).includes('보드마카'), '팝업이 교체한 기존 G마켓 품목은 제외');
+  assert.ok(names(storage).includes('보드마카 대용량'));
+  assert.ok(!names(storage).includes('풀'), '팝업이 교체한 기존 11번가 품목은 제외');
   assert.deepEqual(conflictRecords(storage), []);
   await waitFor(() => editor.draft().items.some(item => item.name === '팝업에서 새로 가져온 상품'));
   assert.deepEqual(editor.draft().items.map(item => item.name).sort(), names(storage).sort(), '편집기 화면 = 저장 데이터');
@@ -99,16 +106,16 @@ test('R10: 한쪽 삭제·다른 쪽 수정은 삭제를 적용하지 않은 채
 test('R10: 팝업이 읽은 뒤 편집기가 고친 품목은 다시 가져오기로 조용히 지우지 않고 충돌로 보존한다', async () => {
   const storage = createStorage(seedDraft(P1_ITEMS()));
   const editor = await openEditor(storage);
-  const popup = await openPopup(storage, GMARKET_IMPORT());
+  const popup = await openPopup(storage, ELEVENST_IMPORT(), ELEVENST_URL);
   storage.delays.push(150); // 팝업 요청 기록 쓰기 지연 → 그사이 편집기 수정이 먼저 적용
   popup.startImport();
   await sleep(20);
-  const input = field(editor, 'p1', 'name');
-  editor.type(input, '보드마카 (편집기 수정)');
+  const input = field(editor, 'p2', 'name');
+  editor.type(input, '풀 (편집기 수정)');
   editor.commit(input);
   await popup.settle();
   await waitFor(() => conflictRecords(storage).length === 1);
-  assert.ok(names(storage).includes('보드마카 (편집기 수정)'), '그사이 수정된 품목을 지움');
+  assert.ok(names(storage).includes('풀 (편집기 수정)'), '그사이 수정된 품목을 지움');
   assert.ok(names(storage).includes('팝업에서 새로 가져온 상품'));
   const [record] = conflictRecords(storage);
   assert.equal(record.items[0].kind, 'import-replace');
