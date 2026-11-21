@@ -129,6 +129,22 @@ test('C안 경고: 출처가 G마켓인 기존 행에만 재확인 표시가 붙
   page.close();
 });
 
+test('C안 경고: 출처가 정확히 G마켓이 아닌 값(공백 포함·영문 표기·출처 없음)에는 경고가 없고 출처값을 고치지 않는다', async () => {
+  const similar = [
+    { id: 'x1', selected: true, name: '공백 출처', option: 'EA', quantity: 1, totalPrice: 1000, unitPrice: 1000, source: 'G마켓 ', url: '' },
+    { id: 'x2', selected: true, name: '영문 출처', option: 'EA', quantity: 1, totalPrice: 1000, unitPrice: 1000, source: 'Gmarket', url: 'https://item.gmarket.co.kr/Item?goodscode=2' },
+    { id: 'x3', selected: true, name: '출처 없음', option: 'EA', quantity: 1, totalPrice: 1000, unitPrice: 1000, url: 'https://item.gmarket.co.kr/Item?goodscode=3' }
+  ];
+  const storage = createStorage(seedDraft(similar));
+  const before = bytes(storage);
+  const page = await openEditor(storage);
+  await sleep(400);
+  assert.equal(page.$('gmarketNotice').hidden, true);
+  assert.doesNotMatch(page.$('rows').textContent, GMARKET_BADGE);
+  assert.equal(bytes(storage), before, '출처값 자동 보정·저장 발생');
+  page.close();
+});
+
 test('C안 경고: G마켓 행이 없으면 안내·표시가 없다', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS().filter(item => item.source !== 'G마켓')));
   const page = await openEditor(storage);
