@@ -1,5 +1,10 @@
 const $ = id => document.getElementById(id);
 let currentTab;
+let currentMall = '';
+// v1.1.2: G마켓 장바구니 추출 결과(할인 가격·옵션 구분 등)를 신뢰할 수 없어 G마켓 가져오기를 일시 중단한다.
+// 추출기를 부르기 전에 멈추므로 빈 결과로 기존 G마켓 품목을 교체하는 일도 없다. 저장소는 읽지도 쓰지도 않는다.
+const BLOCKED_MALL = 'G마켓';
+const BLOCKED_MESSAGE = 'G마켓 장바구니 가져오기는 오류 점검을 위해 일시 중단되었습니다. 할인 가격이나 옵션 구분이 잘못 저장될 수 있어 장바구니를 읽지 않았습니다. 기존에 저장된 품목은 그대로 두었습니다. 필요한 품목은 편집기에서 직접 추가해 주세요(11번가 가져오기는 계속 사용할 수 있습니다).';
 
 function reviewSummary(items) {
   const report = HelperUtils.inspect(items);
@@ -23,8 +28,10 @@ async function init() {
   const url = currentTab?.url || '';
   const mall = /^https:\/\/([^.]+\.)?gmarket\.(co\.kr|com)\//i.test(url) ? 'G마켓'
     : /^https:\/\/([^.]+\.)?11st\.co\.kr\//i.test(url) ? '11번가' : '';
-  $('siteStatus').textContent = mall ? `${mall} 페이지가 확인되었습니다.` : 'G마켓 또는 11번가 장바구니에서 실행해 주세요.';
-  $('extractBtn').textContent = mall ? `${mall} 장바구니 가져오기` : '장바구니 가져오기';
+  currentMall = mall;
+  $('siteStatus').textContent = mall === BLOCKED_MALL ? 'G마켓 장바구니 가져오기는 일시 중단되었습니다.'
+    : mall ? `${mall} 페이지가 확인되었습니다.` : 'G마켓 또는 11번가 장바구니에서 실행해 주세요.';
+  $('extractBtn').textContent = mall === BLOCKED_MALL ? 'G마켓 장바구니 가져오기 (일시 중단)' : mall ? `${mall} 장바구니 가져오기` : '장바구니 가져오기';
   $('extractBtn').disabled = !mall;
   await refresh();
 }
@@ -52,6 +59,7 @@ function importedMessage(applied, delayed = false) {
     + (conflicts ? ` 그사이 편집기에서 수정된 품목 ${conflicts}개는 지우지 않고 보존했습니다. 편집기에서 확인해 주세요.` : '');
 }
 $('extractBtn').addEventListener('click', async () => {
+  if (currentMall === BLOCKED_MALL) return message(BLOCKED_MESSAGE, true);
   message('장바구니 상품을 읽는 중…');
   try {
     // P1-R3: 가져오기 직전 목록 버전(seq). 이 시점에 있던 해당 쇼핑몰 품목만 교체 대상이다.

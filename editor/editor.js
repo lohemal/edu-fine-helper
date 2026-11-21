@@ -180,6 +180,16 @@ function updateSummary() {
   if (!report.errors.length && !report.warnings.length) parts.push('<p class="ok">✓ Excel로 내보낼 수 있습니다.</p>');
   else if (!report.errors.length) parts.push('<p class="notice">위 항목을 확인한 뒤 Excel로 내보낼 수 있습니다. 내보내기 직전에 확인 창이 한 번 더 표시됩니다.</p>');
   $('validation').innerHTML = parts.join('');
+  showGmarketNotice(items);
+}
+// v1.1.2: G마켓 가져오기 일시 중단. 출처가 정확히 'G마켓' 인 기존 행은 재확인을 안내한다(표시만, 저장·Excel 영향 없음).
+const isGmarketRow = item => item?.source === 'G마켓';
+function showGmarketNotice(items) {
+  const count = items.filter(isGmarketRow).length;
+  $('gmarketNotice').hidden = count === 0;
+  $('gmarketNotice').querySelector('.text').textContent = count
+    ? `G마켓에서 가져온 행 ${count}개가 있습니다. G마켓 가져오기는 할인 가격·옵션 구분이 잘못 저장될 수 있어 일시 중단되었습니다. Excel을 만들기 전에 'G마켓 값 재확인' 표시가 있는 행의 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 직접 대조해 주세요. 같은 상품의 옵션이 여러 개였다면 일부 행이 빠졌을 수 있습니다.`
+    : '';
 }
 // 행의 확인 필요 표시(배지·강조·무료배송 버튼)를 현재 상태에 맞게 갱신한다.
 function decorateRow(tr, index) {
@@ -193,6 +203,7 @@ function decorateRow(tr, index) {
   else if (shippingFree) badges.push(`<span class="badge ok">${item.shipping.confirmedByUser ? '무료배송 확인됨' : '무료배송'}</span><span class="hint">${escapeHtml(groupLabel(item))} · Excel 미포함</span>`);
   else if (shipping && item.shipping.confirmedByUser) badges.push('<span class="badge ok">배송비 확인됨</span>');
   if (item.quantityStatus === 'unknown') badges.push('<span class="badge error">수량 확인 필요</span>');
+  if (isGmarketRow(item)) badges.push('<span class="badge warn" title="금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 대조해 주세요">G마켓 값 재확인</span>');
   const rounding = issues.find(issue => issue.type === 'rounding');
   if (rounding) badges.push(`<span class="badge warn" title="${escapeHtml(rounding.message)}">단가 반올림 ${rounding.diff}원 차이</span>`);
   tr.querySelector('.badges').innerHTML = badges.join(' ');
