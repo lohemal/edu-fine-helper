@@ -1,0 +1,120 @@
+{
+  "description": "실제 배포 코드로 만든 저장 스냅샷 — v1.1.1(d0c2af3) 팝업·추출기로 G마켓 합성 장바구니(gmarket-G02-mixed-sellers.html) 가져오기 → v1.1.2(b51263b) 팝업·추출기로 11번가 합성 장바구니(elevenst-E03-multi-seller.html) 가져오기·G마켓 탭 차단 → v1.1.2 편집기 직접 추가 1행·G마켓 행 수량 3. 시각·UUID 는 v1.1.2 하네스 고정값. 실제 사용자·쇼핑몰 데이터 아님.",
+  "generatedBy": {
+    "v111": "d0c2af3",
+    "v112": "b51263b",
+    "steps": [
+      [
+        "v1.1.1 G마켓 가져오기",
+        "4개 품목을 저장했습니다."
+      ],
+      [
+        "v1.1.2 11번가 가져오기",
+        "3개 품목을 저장했습니다 (중복 1개 제외)."
+      ],
+      [
+        "v1.1.2 G마켓 탭 클릭(차단)",
+        "G마켓 장바구니 가져오기는 오류 점검을 위해 일시 중단되었습니다. 할인 가격이나 옵션 구분이 잘못 저장될 수 있어 장바구니를 읽지 않았습니다. 기존에 저장된 품목은 그대로 두었습니다. 필요한 품목은 편집기에서 직접 추가해 주세요(11번가 가져오기는 계속 사용할 수 있습니다)."
+      ],
+      [
+        "v1.1.2 편집기",
+        "notice=G마켓에서 가져온 행 4개가 있습니다. G마켓 가져오기는 할인 가격·옵션…"
+      ]
+    ]
+  },
+  "storage": {
+    "draft": {
+      "items": [
+        {
+          "id": "gm-1795389015212-0-0",
+          "selected": true,
+          "name": "보드마카 검정 12자루",
+          "option": "EA",
+          "quantity": 3,
+          "totalPrice": 8900,
+          "unitPrice": 2967,
+          "source": "G마켓",
+          "url": "https://item.gmarket.co.kr/Item?goodscode=2001"
+        },
+        {
+          "id": "gm-1795389015217-1-0",
+          "selected": true,
+          "name": "화이트보드 지우개",
+          "option": "EA",
+          "quantity": 2,
+          "totalPrice": 6000,
+          "unitPrice": 3000,
+          "source": "G마켓",
+          "url": "https://item.gmarket.co.kr/Item?goodscode=2002"
+        },
+        {
+          "id": "gm-1795389015218-2-0",
+          "selected": true,
+          "name": "스테이플러 심 10통",
+          "option": "EA",
+          "quantity": 1,
+          "totalPrice": 4500,
+          "unitPrice": 4500,
+          "source": "G마켓",
+          "url": "https://item.gmarket.co.kr/Item?goodscode=3001"
+        },
+        {
+          "id": "gm-shipping-1795389015220-0",
+          "selected": true,
+          "name": "배송비",
+          "option": "",
+          "quantity": 1,
+          "totalPrice": 3000,
+          "unitPrice": 3000,
+          "source": "G마켓",
+          "url": "https://cart.gmarket.co.kr/ko/cart"
+        },
+        {
+          "id": "11st-1795389015754-0",
+          "selected": true,
+          "name": "색종이 100매",
+          "option": "EA",
+          "quantity": 1,
+          "totalPrice": 3000,
+          "unitPrice": 3000,
+          "source": "11번가",
+          "url": "https://www.11st.co.kr/products/7201"
+        },
+        {
+          "id": "11st-1795389015756-1",
+          "selected": true,
+          "name": "크레파스 24색",
+          "option": "EA",
+          "quantity": 2,
+          "totalPrice": 10000,
+          "unitPrice": 5000,
+          "source": "11번가",
+          "url": "https://www.11st.co.kr/products/7202"
+        },
+        {
+          "id": "11st-1795389015757-2",
+          "selected": true,
+          "name": "물티슈 10팩",
+          "option": "EA",
+          "quantity": 1,
+          "totalPrice": 9900,
+          "unitPrice": 9900,
+          "source": "11번가",
+          "url": "https://www.11st.co.kr/products/7301"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "selected": true,
+          "name": "[합성] 직접 추가 품목",
+          "option": "EA",
+          "quantity": 1,
+          "totalPrice": 0,
+          "unitPrice": 0,
+          "source": "직접 추가",
+          "url": ""
+        }
+      ],
+      "updatedAt": "2026-11-22T03:00:00.000Z"
+    }
+  }
+}
