@@ -461,8 +461,8 @@ test('D5/SI9: 같은 쇼핑몰의 완전 추출이 오면 S3 상태가 해제되
 // ---- 정상 갱신 (M11·M13) ----------------------------------------------------------------------------------
 test('M11: 사용자 편집 없는 가격·수량 변경은 확인 없이 반영되고 id 유지, S1·S2·S3 없음', async () => {
   const storage = createStorage();
-  await importCart(storage, one(), { ids: ['old-id'] });
-  await importCart(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] });
+  await importCartPipeline(storage, one(), { ids: ['old-id'] });
+  await importCartPipeline(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] });
   assert.deepEqual(activeIn(storage, 'G마켓').map(item => ({ id: item.id, quantity: item.quantity, totalPrice: item.totalPrice })), [{ id: 'old-id', quantity: 2, totalPrice: 6000 }]);
   assert.deepEqual(openReviews(storage), []);
   assert.deepEqual(openConflicts(storage), []);

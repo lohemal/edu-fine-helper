@@ -213,8 +213,8 @@ test('MISS-4/NEW-H2·R-H1 G마켓: 같은 상품·같은 옵션 줄 2개(사용�
 
 test('MISS-4/S1 G마켓: 같은 묶음 줄 수가 2→1 로 바뀌면(어느 줄인지 모름) 기존 두 품목을 지우지 않고 식별 확인(S1) 기록 — 충돌(S2)·불완전(S3)과 구분', async () => {
   const storage = createStorage();
-  await importCart(storage, twinRows([{ option: '색상: 빨강' }, { option: '색상: 빨강' }]), { ids: ['row-a', 'row-b'] });
-  await importCart(storage, twinRows([{ option: '색상: 빨강' }]), { ids: ['new-a'] });
+  await importCartPipeline(storage, twinRows([{ option: '색상: 빨강' }, { option: '색상: 빨강' }]), { ids: ['row-a', 'row-b'] });
+  await importCartPipeline(storage, twinRows([{ option: '색상: 빨강' }]), { ids: ['new-a'] });
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.id).sort(), ['row-a', 'row-b'], '모호한 묶음의 기존 품목을 지우거나 바꿈(M4)');
   assert.equal(identityReviews(storage).length, 1, 'S1 기록(draftIdentityReview:*) 없음');
   assert.equal(Object.keys(storage.data.draft.openIdentityReviews || {}).length, 1, 'S1 열린 표식 없음');
@@ -255,8 +255,8 @@ test('MISS-4/M3/S3 G마켓: 한 상품의 가격을 읽지 못한 불완전 추�
 // G0 미확정이므로 합성 DOM 의 단순 부재는 삭제 근거가 아니다 → 사라진 상품은 보존하고 S1(removal-unconfirmed) 검토로 남긴다(§14-3-12).
 test('MISS-4/M11·M13·Q4 회귀(WEAK #11 보강): 완전 판독에서 장바구니 추출 결과에 없을 뿐인 상품은 삭제되지 않고 보존되며(검토 S1), 남은 상품은 id·메타데이터 유지, S2·S3 없음', async () => {
   const storage = createStorage();
-  await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' }), gCard({ code: 9512, name: '[테스트] 지운 상품' })])]), { ids: ['keep', 'gone'] });
-  await importCart(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' })])]), { ids: ['new-keep'] });
+  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' }), gCard({ code: 9512, name: '[테스트] 지운 상품' })])]), { ids: ['keep', 'gone'] });
+  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' })])]), { ids: ['new-keep'] });
   const active = productsIn(storage, 'G마켓').filter(item => !item.excluded);
   assert.deepEqual(active.map(item => item.id), ['keep'], '남은 상품의 id 유지');
   assert.ok(active[0].origin && active[0].extracted, '남은 상품의 origin·extracted');
@@ -269,8 +269,8 @@ test('MISS-4/M11·M13·Q4 회귀(WEAK #11 보강): 완전 판독에서 장바구
 // WEAK #12 보강(P2-2b-R2): 기존 품목 id 유지, 새 품목의 origin·extracted 생성, 상태 정리까지 확인.
 test('MISS-4/M11 회귀(WEAK #12 보강): 다시 가져오기에서 새로 담은 상품은 확인 없이 추가되고(origin·extracted 생성), 기존 상품 id 는 유지, S1·S2·S3 없음', async () => {
   const storage = createStorage();
-  await importCart(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' })])]), { ids: ['old'] });
-  await importCart(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' }), gCard({ code: 9522, name: '[테스트] 새 상품' })])]), { ids: ['old-again', 'fresh'] });
+  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' })])]), { ids: ['old'] });
+  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' }), gCard({ code: 9522, name: '[테스트] 새 상품' })])]), { ids: ['old-again', 'fresh'] });
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, name: item.name })), [{ id: 'old', name: '[테스트] 기존 상품' }, { id: 'fresh', name: '[테스트] 새 상품' }]);
   const fresh = itemOf(storage, 'fresh');
   assert.ok(fresh.origin && fresh.extracted, '새 품목의 origin·extracted');
