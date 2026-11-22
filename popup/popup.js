@@ -68,6 +68,36 @@ function terminalMessage(result, delayed = false) {
   if (result.status === 'error' && result.unverified) return { done: false, error: true, text: `저장 결과를 확인하지 못했습니다(${result.error}). 같은 장바구니로 다시 가져오면 중복 없이 다시 확인합니다.` };
   return null;
 }
+// 추출 결과(관측 스냅샷 하나) → 가져오기 요청(op). requestId·createdAt 은 붙이지 않는다(클릭 처리에서 재사용 판정 후 부여).
+//  추출 실패·선택 상품 없음·관측 요약(oh) 계산 실패는 안내 문구를 담은 오류로 던진다.
+//  팝업 페이지 안의 함수일 뿐 메시지 API 로 노출하지 않는다(테스트는 같은 함수로 요청을 만든다).
+async function buildImportOp(result, before) {
+  if (!result?.ok) throw new Error(result?.error || '장바구니를 읽지 못했습니다. 페이지를 새로고침해 주세요.');
+  const chosen = result.items.filter(item => item.selected).map(HelperUtils.normalizeItem);
+  const products = chosen.filter(item => !HelperUtils.isShipping(item));
+  if (!products.length) {
+    const valid = (result.items || []).filter(item => !item.shipping);
+    if (valid.length && valid.every(item => !item.selected)) {
+      throw new Error(`추출 가능한 상품 ${valid.length}개를 찾았지만 선택된 상품이 없습니다. 장바구니 체크박스를 확인해 주세요.`);
+    }
+    throw new Error(`상품을 찾지 못했습니다. 링크 ${result.detectedLinks || 0} · 영역 ${result.detectedRoots || 0} · 품명 ${result.namedItems || 0} · 가격 ${result.pricedItems || 0}`);
+  }
+  // P1-R3: draft 를 직접 쓰지 않고 가져오기 요청을 background 단일 작성자에게 보낸다.
+  // 다시 가져오면 해당 쇼핑몰 품목을 현재 장바구니의 체크 상태로 교체한다(직접 추가·다른 쇼핑몰 품목 유지).
+  // P2-2c: 추출기의 추출 완전성 근거(coverage, 설계 §13-5)를 그대로 전달한다(판단은 P2-2d 의 조정자 몫).
+  // B③(§14-7-18): 같은 추출 결과(관측 스냅샷 하나)에서 관측 시각(extractedAt, 추출기 값 그대로)과 관측 요약(oh:v1)을 만든다.
+  //  oh 를 계산하지 못하면 요청을 만들지 않는다(이전 signature 로 대체하지 않음).
+  let oh;
+  try {
+    oh = await HelperUtils.canonDigest('oh:v1', HelperUtils.ohInputOf(result)); // = HelperUtils.ohOf(result)
+  } catch (error) {
+    throw new Error(`가져오기 실패: 장바구니 관측 정보를 계산하지 못해 저장하지 않았습니다(${error.message}). 다시 시도해 주세요.`);
+  }
+  // P2-2d3 d3-1(§14-7-26 2절): seen·complete·partial 도 같은 추출 결과(result)에서 만든다 — items·coverage·extractedAt·oh 와 같은 스냅샷.
+  //  complete 는 추출기의 판독 근거(coverage.complete === true)가 있을 때만 true, 근거가 없거나 불완전하면 false + partial:'preview'(조정자 S3).
+  const complete = result.coverage?.complete === true;
+  return { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen, seen: HelperUtils.seenOf(result.items), complete, ...(complete ? {} : { partial: 'preview' }), ...(result.coverage ? { coverage: result.coverage } : {}), ...(result.extractedAt !== undefined ? { extractedAt: result.extractedAt } : {}), oh, ohv: HelperUtils.OH_VERSION };
+}
 $('extractBtn').addEventListener('click', async () => {
   const gen = ++clickGen;
   message('장바구니 상품을 읽는 중…');
@@ -75,37 +105,14 @@ $('extractBtn').addEventListener('click', async () => {
     // P1-R3: 가져오기 직전 목록 버전(seq). 이 시점에 있던 해당 쇼핑몰 품목만 교체 대상이다.
     const before = await DraftStore.readRaw();
     const result = await requestCart(currentTab.id);
-    if (!result?.ok) throw new Error(result?.error || '장바구니를 읽지 못했습니다. 페이지를 새로고침해 주세요.');
-    const chosen = result.items.filter(item => item.selected).map(HelperUtils.normalizeItem);
-    const products = chosen.filter(item => !HelperUtils.isShipping(item));
-    if (!products.length) {
-      const valid = (result.items || []).filter(item => !item.shipping);
-      if (valid.length && valid.every(item => !item.selected)) {
-        throw new Error(`추출 가능한 상품 ${valid.length}개를 찾았지만 선택된 상품이 없습니다. 장바구니 체크박스를 확인해 주세요.`);
-      }
-      throw new Error(`상품을 찾지 못했습니다. 링크 ${result.detectedLinks || 0} · 영역 ${result.detectedRoots || 0} · 품명 ${result.namedItems || 0} · 가격 ${result.pricedItems || 0}`);
-    }
-    // P1-R3: draft 를 직접 쓰지 않고 가져오기 요청을 background 단일 작성자에게 보낸다.
-    // 다시 가져오면 해당 쇼핑몰 품목을 현재 장바구니의 체크 상태로 교체한다(직접 추가·다른 쇼핑몰 품목 유지).
-    // 같은 장바구니 내용으로 다시 누르면(직전 요청이 실패·대기) 같은 requestId 로 재시도해 중복 적용을 막는다.
-    // P2-2c: 추출기의 추출 완전성 근거(coverage, 설계 §13-5)를 그대로 전달한다(판단은 P2-2d 의 조정자 몫).
-    // B③(§14-7-18): 같은 추출 결과(관측 스냅샷 하나)에서 관측 시각(extractedAt, 추출기 값 그대로)과 관측 요약(oh:v1)을 만든다.
-    //  oh 를 계산하지 못하면 요청을 만들지 않는다(이전 signature 로 대체하지 않음).
-    let oh;
-    try {
-      oh = await HelperUtils.canonDigest('oh:v1', HelperUtils.ohInputOf(result)); // = HelperUtils.ohOf(result)
-    } catch (error) {
-      if (gen !== clickGen) return;
-      throw new Error(`가져오기 실패: 장바구니 관측 정보를 계산하지 못해 저장하지 않았습니다(${error.message}). 다시 시도해 주세요.`);
-    }
+    // 오류는 아래 catch 가 이 클릭이 최신일 때만 안내한다(늦게 끝난 앞선 클릭의 oh 계산 실패는 조용히 버림 — 이전과 같음).
+    const op = await buildImportOp(result, before);
+    const oh = op.oh;
     if (gen !== clickGen) {
       message('먼저 누른 가져오기는 나중에 누른 가져오기와 겹쳐 저장하지 않았습니다. 목록을 확인하고 필요하면 장바구니를 다시 가져와 주세요.', true);
       return;
     }
-    // P2-2d3 d3-1(§14-7-26 2절): seen·complete·partial 도 같은 추출 결과(result)에서 만든다 — items·coverage·extractedAt·oh 와 같은 스냅샷.
-    //  complete 는 추출기의 판독 근거(coverage.complete === true)가 있을 때만 true, 근거가 없거나 불완전하면 false + partial:'preview'(조정자 S3).
-    const complete = result.coverage?.complete === true;
-    const op = { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen, seen: HelperUtils.seenOf(result.items), complete, ...(complete ? {} : { partial: 'preview' }), ...(result.coverage ? { coverage: result.coverage } : {}), ...(result.extractedAt !== undefined ? { extractedAt: result.extractedAt } : {}), oh, ohv: HelperUtils.OH_VERSION };
+    // 같은 장바구니 내용으로 다시 누르면(직전 요청이 실패·대기) 같은 requestId 로 재시도해 중복 적용을 막는다.
     if (!importRequest || importRequest.oh !== oh || importRequest.ohv !== op.ohv || importRequest.done) {
       // 직전 요청이 끝나지 않았고 같은 관측(oh)이면 처음 만든 요청(첫 extractedAt 포함)을 그대로 다시 보낸다 — 재추출 시각으로 바꾸지 않는다.
       importRequest = { oh, ohv: op.ohv, done: false, op: { ...op, requestId: DraftStore.newRequestId(), createdAt: new Date().toISOString() } };
