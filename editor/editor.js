@@ -14,6 +14,16 @@ function updateSummary() {
   $('empty').style.display = items.length ? 'none' : 'block';
   const errors = HelperUtils.validate({ ...draft, items });
   $('validation').innerHTML = errors.length ? `<ul class="errors">${errors.map(e => `<li>${escapeHtml(e)}</li>`).join('')}</ul>` : '<p class="ok">✓ Excel로 내보낼 수 있습니다.</p>';
+  showGmarketNotice(items);
+}
+// v1.1.2: G마켓 가져오기 일시 중단. 출처가 정확히 'G마켓' 인 기존 행은 재확인을 안내한다(화면 표시만, 저장하지 않음).
+const isGmarketRow = item => item?.source === 'G마켓';
+function showGmarketNotice(items) {
+  const count = items.filter(isGmarketRow).length;
+  $('gmarketNotice').hidden = count === 0;
+  $('gmarketNotice').textContent = count
+    ? `G마켓에서 가져온 행 ${count}개가 있습니다. G마켓 가져오기는 할인 가격·옵션 구분이 잘못 저장될 수 있어 일시 중단되었습니다. Excel을 만들기 전에 '값 재확인' 표시가 있는 행의 할인 적용 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 직접 대조해 주세요. 옵션은 실제 옵션 대신 'EA'로 저장되었을 수 있으며, 현재 편집기에서는 옵션을 복원하거나 수정할 수 없습니다. 같은 상품의 옵션이 여러 개였다면 일부 행이 빠졌을 수 있습니다. 이미 만든 Excel 파일에는 출처 정보가 없어 파일만으로 G마켓 품목을 구분할 수 없으니, 그 파일의 할인 가격·옵션·품목 수도 원본 주문 내역과 대조해 주세요.`
+    : '';
 }
 function escapeHtml(value) { const d = document.createElement('div'); d.textContent = value; return d.innerHTML; }
 function render() {
@@ -27,7 +37,7 @@ function render() {
       <td><input class="num" data-field="quantity" type="number" min="1" value="${item.quantity}"></td>
       <td><input class="num" value="${item.unitPrice.toLocaleString()}" readonly tabindex="-1"></td>
       <td><input class="num" data-field="totalPrice" type="number" min="0" value="${item.totalPrice}"></td>
-      <td><span class="source">${escapeHtml(item.source)}</span></td>
+      <td><span class="source">${escapeHtml(item.source)}</span>${isGmarketRow(item) ? '<span class="recheck">값 재확인</span>' : ''}</td>
       <td class="row-actions"><button class="icon-btn detail" title="상세보기">상세</button><button class="icon-btn delete" title="삭제">삭제</button></td>`;
     tr.querySelectorAll('[data-field]').forEach(input => input.addEventListener('input', e => {
       const key = e.target.dataset.field;
