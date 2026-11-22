@@ -177,7 +177,8 @@ for (const order of [['G마켓', '11번가'], ['11번가', 'G마켓']]) {
       'G마켓': gCart([gSeller([gCard({ code: 9201, name: '[테스트] 물풀' })])]),
       '11번가': eCart([eSeller([eItem({ seq: 601, product: 7601, name: '[테스트] 물풀' })])])
     };
-    for (const mall of order) await importCart(storage, carts[mall], { mall });
+    // P2 안전 통합: G마켓 가져오기만 파이프라인 드라이버로(11번가는 팝업 경로 그대로), 순서는 그대로
+    for (const mall of order) await (mall === 'G마켓' ? importCartPipeline(storage, carts[mall], { mall }) : importCart(storage, carts[mall], { mall }));
     assert.deepEqual(productsIn(storage).map(item => item.source).sort(), ['11번가', 'G마켓'].sort());
   });
 }
