@@ -10,11 +10,11 @@
 // 재현 테스트와, 정상 재시도·P1 동작 보존을 확인하는 대조 테스트를 함께 둔다. 모든 DOM 은 합성 DOM 이다(G0 미검증).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { extract } = require('./helpers/dom');
+const { extract, ELEVENST } = require('./helpers/dom');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { createStorage, openEditor, openPopup, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
+const { createStorage, openEditor, openPopup, importViaPipeline, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
 
 const meta = seller => ({ v: 1, mall: 'G마켓', seller, sellerEvidence: seller ? 'attr' : 'none', product: 'goodscode:1', productEvidence: 'goodscode', variant: '', line: null, lineEvidence: 'none', occ: 1, confidence: 'high' });
 const EXT = { name: '풀', quantity: 1, quantityStatus: '', totalPrice: 1000 };
@@ -201,12 +201,28 @@ const page = body => `<!doctype html><html lang="ko"><body>${body}</body></html>
 const shipCart = fee => page(`<div class="box__cart"><div class="box__seller-group" data-seller="A"><div class="box__seller-info"><span class="text__delivery">${fee}</span></div><ul>
   <li class="cart--basket_item"><input type="checkbox" checked><a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=501">[테스트] 지우개</a><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">3,000원</span></div></li>
 </ul></div></div>`);
-async function importHtml(storage, html) {
-  const popup = await openPopup(storage, { ok: true, ...extract(html) });
+// P2 안전 통합(사용자 승인 2026-11-22): options 를 주면(ELEVENST) 그 쇼핑몰 주소로 추출·팝업을 연다(기본값은 그대로 G마켓).
+async function importHtml(storage, html, options) {
+  const popup = await openPopup(storage, { ok: true, ...extract(html, options) }, options);
   await popup.importCart();
   popup.close();
   await settle(storage);
 }
+// P2 안전 통합: G마켓 고유 기능 테스트용 — 팝업 화면의 쇼핑몰 정책 검사만 건너뛰고 제품 코드 그대로의 요청 생성·조정자·저장 경로.
+async function importHtmlPipeline(storage, html) {
+  await importViaPipeline(storage, { ok: true, ...extract(html) });
+  await settle(storage);
+}
+// ---- P2 안전 통합(사용자 승인 2026-11-22): 팝업 공통 기능 테스트의 11번가 운반용 장바구니 ----
+//  G마켓 빌더(sellerCart·twoProducts·twoCards)와 같은 상품 수·가격·선택 상태를 11번가 합성 DOM 으로 만든다.
+//  lineless: basket_sequence 없이(lineEvidence none) — G마켓 빌더처럼 line 근거가 없는 상태가 필요한 테스트용.
+const eRowHtml = ({ seq, product, name, price, seller, lineless }) => `<li class="prd_item"><input type="checkbox" checked>
+    <div class="prd_name"><a href="https://www.11st.co.kr/products/${product}" name="${name}"${lineless ? '' : ` data-log-body='{"basket_sequence":"${seq}","content_name":"${name}"}'`}>${name}</a></div>
+    <input class="input_count_modify" name="qty_${seq}" value="1"${lineless ? '' : ` data-log-body='{"basket_sequence":"${seq}","order_quantity":"1"}'`}>
+    <div id="price_box_${seller}_sale_price"><i class="number">${price}</i>원</div></li>`;
+const eCartHtml = (seller, rows, { lineless = false } = {}) => page(`<div class="seller_box"><ul>${rows.map((row, index) => eRowHtml({ seq: 9000 + index, seller, lineless, ...row })).join('')}</ul><div class="delivery"><span>배송비</span> <span id="delivery_fee_sum_${seller}">2,500원</span></div></div>`);
+// G마켓 sellerCart 와 같은 상품 1개·가격·배송비 2,500원
+const sellerCartE = (seller, price) => eCartHtml(seller, [{ product: 901, name: '[테스트] 볼펜', price: price.replace(/원$/, '') }]);
 // ---- P2-2d3 d3-0 E4(사용자 승인 2026-11-20): 의도 밖 PASS 보강 — 두 번째 관측이 B③ apply 경로(관측 간격 ≥ 1.2초)를 실제로 타는지 확인 ----
 //  관측 간격은 고정 대기가 아니라 저장된 첫 관측 시각(provenance.extractedAt)을 기준으로 조건 대기(최대 3초)한다.
 //  apply 경로 = 그 가져오기의 결과가 applied 이고 unchanged·out-of-order(hold) 가 아님. 변경 없음·S1 보류로 통과하면 해결로 세지 않는다.
@@ -230,7 +246,7 @@ function e4Applied(storage, doneBefore, label) {
 
 test('P2DE-R2M1: 사용자가 무료배송을 확인한 배송비 행에 장바구니가 유료 3,000원을 확정 표시하면 S2 필드 충돌로 남고 사용자 확인을 덮어쓰지 않으며 Excel 을 막는다', async () => {
   const storage = createStorage();
-  await importHtml(storage, shipCart('조건부 무료배송 (5만원 이상)'));
+  await importHtmlPipeline(storage, shipCart('조건부 무료배송 (5만원 이상)'));
   const ship = storage.data.draft.items.find(item => item.shipping);
   assert.equal(ship?.shipping.status, 'unknown', '전제: 미확인 배송비');
   const editor = await openEditor(storage);
@@ -238,7 +254,7 @@ test('P2DE-R2M1: 사용자가 무료배송을 확인한 배송비 행에 장바�
   editor.click(editor.row(index).querySelector('.free'));
   assert.ok(await waitFor(() => storage.data.draft.items.find(item => item.id === ship.id)?.shipping.confirmedByUser === true, 3000), '전제: 무료배송 확인 저장');
   editor.close();
-  await importHtml(storage, shipCart('배송비 3,000원'));
+  await importHtmlPipeline(storage, shipCart('배송비 3,000원'));
   const s2 = storage.keys('draftConflict:').flatMap(key => storage.data[key].items || []).filter(entry => entry.kind === 'import-update' && entry.itemId === ship.id);
   assert.equal(s2.length, 1, '무료 확인 vs 장바구니 유료 확정이 S2 로 기록되지 않음(14-3-8)');
   assert.equal(storage.data.draft.items.find(item => item.id === ship.id)?.shipping.confirmedByUser, true, '사용자 무료배송 확인이 덮어써짐');
@@ -252,7 +268,7 @@ test('P2DE-R2M1: 사용자가 무료배송을 확인한 배송비 행에 장바�
 
 test('P2DE-R2M1 금액 X→Y: 사용자가 입력한 배송비 3,000원과 장바구니 확정 2,500원이 다르면 S2(totalPrice), 사용자 금액은 덮어쓰지 않는다', async () => {
   const storage = createStorage();
-  await importHtml(storage, shipCart('조건부 무료배송 (5만원 이상)'));
+  await importHtmlPipeline(storage, shipCart('조건부 무료배송 (5만원 이상)'));
   const ship = storage.data.draft.items.find(item => item.shipping);
   const editor = await openEditor(storage);
   const index = editor.draft().items.findIndex(item => item.id === ship.id);
@@ -261,21 +277,23 @@ test('P2DE-R2M1 금액 X→Y: 사용자가 입력한 배송비 3,000원과 장�
   editor.commit(input);
   assert.ok(await waitFor(() => storage.data.draft.items.find(item => item.id === ship.id)?.totalPrice === 3000, 3000), '전제: 사용자 금액 저장');
   editor.close();
-  await importHtml(storage, shipCart('배송비 2,500원'));
+  await importHtmlPipeline(storage, shipCart('배송비 2,500원'));
   const s2 = storage.keys('draftConflict:').flatMap(key => storage.data[key].items || []).filter(entry => entry.kind === 'import-update' && entry.itemId === ship.id);
   assert.equal(s2.length, 1, '사용자 금액 vs 장바구니 확정 금액 차이가 S2 로 기록되지 않음');
   assert.equal(storage.data.draft.items.find(item => item.id === ship.id)?.totalPrice, 3000, '사용자 금액이 덮어써짐');
 });
 
 // ---- 14-3-12 Q3: S3 2단계 승인 -------------------------------------------------------------------------------------
+// P2 안전 통합: 11번가 운반용 — B 의 가격을 읽지 못하면(빈 가격) 일부 판독 실패
+const twoCardsE = unreadableB => eCartHtml('A', [{ product: 601, name: '[테스트] A', price: '3,000' }, { product: 602, name: '[테스트] B', price: unreadableB ? '' : '2,000' }]);
 const twoCards = unreadableB => page(`<div class="box__cart"><div class="box__seller-group" data-seller="A"><div class="box__seller-info"><span class="text__delivery">배송비 2,500원</span></div><ul>
   <li class="cart--basket_item"><input type="checkbox" checked><a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=601">[테스트] A</a><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">3,000원</span></div></li>
   <li class="cart--basket_item"><input type="checkbox" checked><a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=602">[테스트] B</a><input class="text__count" value="1">${unreadableB ? '<div class="box__info">가격 정보를 불러오는 중</div>' : '<div class="box__price-seller"><span class="text__value">2,000원</span></div>'}</li>
 </ul></div></div>`);
 test('P2DE-Q3-EXCEL: 1차 승인(제한 적용) 뒤에도 Excel 생성 직전마다 일부 미확인을 다시 알리고 그 생성 1회 승인을 받는다', async () => {
   const storage = createStorage();
-  await importHtml(storage, twoCards(false));
-  const popup = await openPopup(storage, { ok: true, ...extract(twoCards(true)) });
+  await importHtml(storage, twoCardsE(false), ELEVENST);
+  const popup = await openPopup(storage, { ok: true, ...extract(twoCardsE(true), ELEVENST) }, ELEVENST);
   await popup.importCart();
   const confirmButton = popup.$('confirmPartialBtn');
   assert.ok(confirmButton, '전제: 1차 승인 버튼(§13-19)');
@@ -310,9 +328,9 @@ const twin = rows => page(`<div class="box__cart"><div class="box__seller-group"
 </ul></div></div>`);
 test('P2DE-R2H1: S1 상세 기록은 generation 키로 저장되고 draft 열린 표식이 그 generation 을 가리킨다(미커밋 상세 비노출)', async () => {
   const storage = createStorage();
-  await importHtml(storage, twin(2));
+  await importHtmlPipeline(storage, twin(2));
   const doneBefore = await e4Gap(storage);
-  await importHtml(storage, twin(1));
+  await importHtmlPipeline(storage, twin(1));
   e4Applied(storage, doneBefore, 'R2H1');
   const [reviewId] = Object.keys(storage.data.draft.openIdentityReviews || {});
   assert.ok(reviewId, '전제: S1 생성');
@@ -324,9 +342,9 @@ test('P2DE-R2H1: S1 상세 기록은 generation 키로 저장되고 draft 열린
 
 test('P2DE-R2H1-FAILURE: S1 이 있는 묶음을 다시 가져오다 draft 쓰기가 실패해도 열린 표식은 이전 generation 을 가리키고(미커밋 비노출), 재시도 뒤 상세 키가 중복되지 않는다', async () => {
   const storage = createStorage();
-  await importHtml(storage, twin(2));
+  await importHtmlPipeline(storage, twin(2));
   const doneBefore = await e4Gap(storage);
-  await importHtml(storage, twin(1));
+  await importHtmlPipeline(storage, twin(1));
   e4Applied(storage, doneBefore, 'R2H1-FAILURE');
   const [reviewId] = Object.keys(storage.data.draft.openIdentityReviews || {});
   assert.ok(reviewId, '전제: S1 생성');
@@ -334,7 +352,7 @@ test('P2DE-R2H1-FAILURE: S1 이 있는 묶음을 다시 가져오다 draft 쓰�
   let failed = false;
   storage.failWhen = value => { if (!failed && value.draft) { failed = true; return true; } return false; };
   await e4Gap(storage);
-  await importHtml(storage, twin(3));
+  await importHtmlPipeline(storage, twin(3));
   assert.equal(storage.data.draft.openIdentityReviews[reviewId]?.gen, gen, 'draft 쓰기 실패 뒤 열린 표식이 미커밋 generation 으로 바뀜');
   storage.failWhen = null;
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
@@ -357,13 +375,10 @@ test('P2DE-H4-OBSERVATION-ORDER-POPUP: 실제 추출기로 먼저 읽은(오래�
   const newer = extract(sellerCart('A', '3,500원'));
   assert.ok(Date.parse(newer.extractedAt) - Date.parse(older.extractedAt) > 1000, '전제: 실측 추출 시각 차이');
   const storage = createStorage();
-  const popupNew = await openPopup(storage, { ok: true, ...newer });
-  await popupNew.importCart();
-  popupNew.close();
+  // P2 안전 통합: 팝업 버튼 대신 파이프라인 드라이버(같은 buildImportOp·조정자 경로)로 두 관측을 보낸다
+  await importViaPipeline(storage, { ok: true, ...newer });
   await settle(storage);
-  const popupOld = await openPopup(storage, { ok: true, ...older }); // 오래된 관측이 늦게 도착
-  await popupOld.importCart();
-  popupOld.close();
+  await importViaPipeline(storage, { ok: true, ...older }); // 오래된 관측이 늦게 도착
   await settle(storage);
   const products = storage.data.draft.items.filter(item => !item.shipping);
   assert.equal(products.length, 1, '같은 상품이 두 행으로 남음(관측 순서 판정·갱신 경로 없음, P2-2d 구현 대상)');
@@ -526,15 +541,15 @@ test('P2DE-H2-SAME-ID-NEW-EXTRACTEDAT: 같은 requestId 에 관측 시각만 다
 });
 
 test('P2DE-H2-RECLICK-SAME-STATE: 같은 장바구니를 다시 가져오면(직전 완료) 새 requestId 의 변화 없는 새 관측 — unchanged, provenance 최신 관측 시각, oh 동일, 값·S1·S2·격리 없음 (설계-R3 R2-N6·WEAK #30)', async () => {
-  const ex1 = extract(sellerCart('A', '3,000원'));
+  const ex1 = extract(sellerCartE('A', '3,000원'), ELEVENST);
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...ex1 });
+  const popup = await openPopup(storage, { ok: true, ...ex1 }, ELEVENST);
   await popup.importCart();
   await settle(storage);
   const before = clone(storage.data.draft.items.map(item => [item.id, item.name, item.quantity, item.totalPrice]));
   const oh1 = storage.data.draft.items.find(item => !item.shipping)?.provenance?.oh;
   await sleep(10);
-  const ex2 = extract(sellerCart('A', '3,000원'));
+  const ex2 = extract(sellerCartE('A', '3,000원'), ELEVENST);
   assert.notEqual(ex2.extractedAt, ex1.extractedAt, '전제: 재추출 시각');
   popup.window.chrome.tabs.sendMessage = async () => clone({ ok: true, ...ex2 });
   await popup.importCart();
@@ -554,12 +569,12 @@ test('P2DE-H2-RECLICK-SAME-STATE: 같은 장바구니를 다시 가져오면(직
 });
 
 test('P2DE-H2-RECLICK-COVERAGE-CHANGED: 직전 저장이 실패한 뒤 판독 근거(coverage)만 바뀐 장바구니로 다시 누르면 이전 op 를 재사용하지 않는다(popup 재사용 판정 = 관측 요약 oh)', async () => {
-  const ex = extract(sellerCart('A', '3,000원'));
+  const ex = extract(sellerCartE('A', '3,000원'), ELEVENST);
   assert.equal(ex.coverage?.complete, true, '전제: 완전 판독');
   const incomplete = clone(ex);
   incomplete.coverage = { ...incomplete.coverage, complete: false, unread: [{ reason: '테스트: 일부 미판독' }] };
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...incomplete });
+  const popup = await openPopup(storage, { ok: true, ...incomplete }, ELEVENST);
   storage.failures = 1; // 첫 요청 기록 실패 → 미완료
   await popup.importCart();
   assert.equal(opsWritten(storage).length, 0, '전제: 첫 요청이 기록되지 않음');
@@ -573,9 +588,9 @@ test('P2DE-H2-RECLICK-COVERAGE-CHANGED: 직전 저장이 실패한 뒤 판독 �
 });
 
 test('P2DE-M1-POPUP-EXTRACTEDAT: 실제 popup 경로에서 추출기 extractedAt 이 요청(op)과 품목 provenance 에 그대로 전달된다', async () => {
-  const ex = extract(sellerCart('A', '3,000원'));
+  const ex = extract(sellerCartE('A', '3,000원'), ELEVENST);
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...ex });
+  const popup = await openPopup(storage, { ok: true, ...ex }, ELEVENST);
   await popup.importCart();
   popup.close();
   await settle(storage);
@@ -587,14 +602,14 @@ test('P2DE-M1-POPUP-EXTRACTEDAT: 실제 popup 경로에서 추출기 extractedAt
 });
 
 test('P2DE-M1-RETRY-FROZEN-EXTRACTEDAT: 저장 실패 뒤 같은 장바구니로 다시 누르면 같은 op(첫 추출의 extractedAt)를 다시 보낸다 — 재추출 시각으로 바꾸지 않음', async () => {
-  const ex1 = extract(sellerCart('A', '3,000원'));
+  const ex1 = extract(sellerCartE('A', '3,000원'), ELEVENST);
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...ex1 });
+  const popup = await openPopup(storage, { ok: true, ...ex1 }, ELEVENST);
   storage.failures = 1;
   await popup.importCart();
   assert.equal(opsWritten(storage).length, 0, '전제: 첫 요청 기록 실패');
   await sleep(10);
-  const ex2 = extract(sellerCart('A', '3,000원'));
+  const ex2 = extract(sellerCartE('A', '3,000원'), ELEVENST);
   assert.notEqual(ex2.extractedAt, ex1.extractedAt, '전제: 재추출 시각이 다름');
   popup.window.chrome.tabs.sendMessage = async () => clone({ ok: true, ...ex2 });
   await popup.importCart();
@@ -715,13 +730,14 @@ test('P2DE-M4-FUTURE: 미래 시각(요청 시각이 처리 시각보다 1시간
 });
 
 // ---- DER-H3 / 결정 ③: 단순 부재는 삭제·제외가 아니다 ---------------------------------------------------------------
+const twoProductsE = (codes, options) => eCartHtml('A', codes.map(code => ({ product: code, name: `[테스트] 상품${code}`, price: '3,000' })), options); // P2 안전 통합: 11번가 운반용
 const twoProducts = codes => page(`<div class="box__cart"><div class="box__seller-group" data-seller="A"><div class="box__seller-info"><span class="text__delivery">배송비 2,500원</span></div><ul>
 ${codes.map(code => `  <li class="cart--basket_item"><input type="checkbox" checked><a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=${code}">[테스트] 상품${code}</a><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">3,000원</span></div></li>`).join('\n')}
 </ul></div></div>`);
 test('P2DE-DEC3-REMOVAL-UNCONFIRMED-EXCEL: 완전 판독에서 장바구니 결과에 없을 뿐인 상품은 삭제·Excel 제외 없이 S1(removal-unconfirmed)로 남고 정상 Excel 이 차단된다(결정 ③)', async () => {
   const storage = createStorage();
-  await importHtml(storage, twoProducts([951, 952]));
-  await importHtml(storage, twoProducts([951]));
+  await importHtmlPipeline(storage, twoProducts([951, 952]));
+  await importHtmlPipeline(storage, twoProducts([951]));
   const gone = storage.data.draft.items.find(item => item.name === '[테스트] 상품952');
   assert.ok(gone, '단순 부재로 삭제됨(Q4)');
   assert.equal(gone.excluded, undefined, '단순 부재로 Excel 제외됨(§13-20 (5) 정리 전 규칙)');
@@ -989,9 +1005,9 @@ test('P2DE-Q3-EXPORT-CHANGE-REAPPROVE: S3 2차 승인 뒤 변경이 감지되면
 });
 
 // ---- R2-N3: oh:v1 명세 (popup 재사용 판정으로 관찰) ------------------------------------------------------------------
-async function reuseCase(first, second) {
+async function reuseCase(first, second, popupOptions) { // P2 안전 통합: popupOptions(ELEVENST)로 팝업 주소 지정, 기본값 그대로
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...first });
+  const popup = await openPopup(storage, { ok: true, ...first }, popupOptions);
   storage.failures = 1; // 첫 요청 기록 실패 → 미완료
   await popup.importCart();
   assert.equal(opsWritten(storage).length, 0, '전제: 첫 요청 미기록');
@@ -1005,23 +1021,23 @@ async function reuseCase(first, second) {
 }
 const withUnread = (ex, reasons) => { const out = clone(ex); out.coverage = { ...out.coverage, unread: reasons.map(reason => ({ reason })) }; return out; };
 test('P2DE-N3-OH-ORDER-INSENSITIVE: 행 순서·unread 순서만 다른 같은 장바구니는 같은 oh — 미완료 재클릭은 이전 op(첫 순서)를 재사용', async () => {
-  const base = extract(twoProducts([961, 962]));
+  const base = extract(twoProductsE([961, 962]), ELEVENST);
   const first = withUnread(base, ['사유 가', '사유 나']);
   const second = withUnread(base, ['사유 나', '사유 가']);
   second.items = [...second.items].reverse();
-  const op = await reuseCase(first, second);
+  const op = await reuseCase(first, second, ELEVENST);
   assert.deepEqual(clone(op.items.map(item => item.name)), first.items.filter(item => item.selected).map(item => item.name), 'DOM 순서만 바뀐 같은 상태에서 이전 op 를 재사용하지 않음(oh 정렬)');
 });
 test('P2DE-N3-OH-MULTIPLICITY 대조: 같은 상품 행 수가 다르면(1 → 2) 다른 상태 — 새 op', async () => {
-  const one = extract(twoProducts([963]));
-  const two = extract(twoProducts([963, 963]));
+  const one = extract(twoProductsE([963]), ELEVENST);
+  const two = extract(twoProductsE([963, 963]), ELEVENST);
   assert.equal(two.items.filter(item => !item.shipping).length, 2, '전제: 같은 상품 2행');
-  const op = await reuseCase(one, two);
+  const op = await reuseCase(one, two, ELEVENST);
   assert.equal(op.items.filter(item => !item.shipping).length, 2, '행 수가 바뀌었는데 이전 op 를 재사용함');
 });
 test('P2DE-N3-OH-COVERAGE-SENSITIVE: 품목은 같고 unread 사유가 하나 늘면 다른 oh — 새 op', async () => {
-  const base = extract(twoProducts([964]));
-  const op = await reuseCase(withUnread(base, ['사유 가']), withUnread(base, ['사유 가', '사유 나']));
+  const base = extract(twoProductsE([964]), ELEVENST);
+  const op = await reuseCase(withUnread(base, ['사유 가']), withUnread(base, ['사유 가', '사유 나']), ELEVENST);
   assert.equal(op.coverage?.unread?.length, 2, '판독 근거가 바뀌었는데 이전 op 를 재사용함');
 });
 
@@ -1823,8 +1839,8 @@ for (const mode of ['초기 조회는 저장 전 값', '초기 조회도 저장 
 // ---- B1R-N4: popup 지연 수신이 직접 응답과 같은 분기(C6) ---------------------------------------------------------
 test('P2DE-B1R2-N4-POPUP-DELAYED-REJECTED: popup 가져오기가 대기 중일 때 나중에 저장된 거부(같은 requestId 변형)는 "저장했습니다"가 아니라 저장되지 않음으로 표시', async () => {
   const storage = createStorage();
-  const ex = extract(sellerCart('A', '3,000원'));
-  const popup = await openPopup(storage, { ok: true, ...ex });
+  const ex = extract(sellerCartE('A', '3,000원'), ELEVENST);
+  const popup = await openPopup(storage, { ok: true, ...ex }, ELEVENST);
   popup.window.chrome.runtime.sendMessage = async () => null; // 응답 없음 → pending, 지연 감시
   storage.afterSet = value => {
     for (const [key, op] of Object.entries(value)) {
@@ -1849,7 +1865,7 @@ test('P2DE-B1R2-N4-POPUP-DELAYED-REJECTED: popup 가져오기가 대기 중일 �
 });
 test('P2DE-B1R2-N4-POPUP-DELAYED-UNVERIFIED: 지연 수신 결과의 내용 동일성을 검증할 수 없으면 popup 은 저장 성공으로 표시하지 않는다', async () => {
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...extract(sellerCart('A', '3,000원')) });
+  const popup = await openPopup(storage, { ok: true, ...extract(sellerCartE('A', '3,000원'), ELEVENST) }, ELEVENST);
   popup.window.chrome.runtime.sendMessage = async () => null;
   storage.afterSet = value => {
     for (const [key, op] of Object.entries(value)) {
@@ -2151,7 +2167,7 @@ test('P2DE-B1R3-N3-HASHLESS-FAILURE-DIRECT: hash 없는 구형 실패 기록에 
 test('P2DE-B1R3-WEAK-POPUP-HASHLESS-APPLIED-DIRECT: hash 없는 적용 기록(h:null,s:applied)과 같은 requestId 의 popup 가져오기 직접 응답은 저장 성공으로 표시하지 않는다', async () => {
   const requestId = `r1-${Date.now().toString(36)}-hashless-popup`;
   const storage = hashlessStorage(requestId, { s: 'applied' });
-  const popup = await openPopup(storage, { ok: true, ...extract(sellerCart('A', '3,000원')) });
+  const popup = await openPopup(storage, { ok: true, ...extract(sellerCartE('A', '3,000원'), ELEVENST) }, ELEVENST);
   popup.window.DraftStore.newRequestId = () => requestId;
   await popup.importCart();
   assert.ok(!/저장했습니다/.test(popup.message()), `검증 불가를 성공으로 표시: ${popup.message()}`);
@@ -2160,7 +2176,7 @@ test('P2DE-B1R3-WEAK-POPUP-HASHLESS-APPLIED-DIRECT: hash 없는 적용 기록(h:
 });
 test('P2DE-B1R3-WEAK-POPUP-HASHLESS-APPLIED-DELAYED: 지연 수신한 hash 없는 적용 기록(h:null,s:applied)도 popup 은 저장 성공으로 표시하지 않는다', async () => {
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...extract(sellerCart('A', '3,000원')) });
+  const popup = await openPopup(storage, { ok: true, ...extract(sellerCartE('A', '3,000원'), ELEVENST) }, ELEVENST);
   popup.window.chrome.runtime.sendMessage = async () => null;
   storage.afterSet = value => {
     for (const [key, op] of Object.entries(value)) {
@@ -2230,14 +2246,14 @@ test('P2DE-B1R3-N7-SUBMITTED-BOUND-200: 보낸 요청 기억은 정확히 200건
 // ---- R3-6: popup 재실행은 실제 저장 상태를 새로 읽고 과거 성공 안내를 보여 주지 않는다(B1R2-N6 — 한계 기록의 근거) -------
 test('P2DE-B1R3-N6-POPUP-REOPEN-FRESH: 가져오기 성공 뒤 popup 을 닫고 저장소가 바뀐 다음 다시 열면 현재 품목 수를 새로 읽고 이전 "저장했습니다" 안내는 없다', async () => {
   const storage = createStorage();
-  const first = await openPopup(storage, { ok: true, ...extract(sellerCart('A', '3,000원')) });
+  const first = await openPopup(storage, { ok: true, ...extract(sellerCartE('A', '3,000원'), ELEVENST) }, ELEVENST);
   await first.importCart();
   assert.match(first.message(), /저장했습니다/, '전제: 가져오기 성공');
   first.close();
   const draft = clone(storage.data.draft);
   draft.items = [];
   await storage.set({ draft });
-  const again = await openPopup(storage, { ok: true, mall: 'G마켓', items: [] });
+  const again = await openPopup(storage, { ok: true, mall: '11번가', items: [] }, ELEVENST); // P2 안전 통합: 같은 11번가 탭에서 다시 연다
   await sleep(50);
   assert.ok(!/저장했습니다/.test(again.message()), `다시 연 popup 이 과거 성공 안내를 표시: ${again.message()}`);
   assert.equal(again.$('itemCount').textContent, '0개', '다시 연 popup 이 현재 저장 상태를 읽지 않음');
@@ -3474,7 +3490,7 @@ test('P2DE-B1R6-OVERWRITE-DETECTED-DONE-X-CONSISTENT: 쓰기 뒤 재읽기 불�
 test('P2DE-B1R6-REQUESTID-UUID-UNAVAILABLE: crypto.randomUUID 를 쓸 수 없으면 약한 난수로 대체하지 않고 요청 생성이 실패한다 — 저장소 무변경, popup 은 저장 실패 안내', async () => {
   const storage = createStorage(seedDraft([plain()]));
   const before = JSON.stringify(storage.data);
-  const popup = await openPopup(storage, { ok: true, ...extract(sellerCart('A', '3,000원')) });
+  const popup = await openPopup(storage, { ok: true, ...extract(sellerCartE('A', '3,000원'), ELEVENST) }, ELEVENST);
   Object.defineProperty(popup.window.crypto, 'randomUUID', { value: undefined, configurable: true });
   assert.throws(() => popup.window.DraftStore.newRequestId(), error => error.code === 'request-id-unavailable', '약한 난수로 대체됨');
   await popup.importCart();
@@ -4248,6 +4264,9 @@ async function b3Pair(first, second) {
 }
 const B3_CART_3000 = () => extract(sellerCart('A', '3,000원'));
 const B3_CART_3500 = () => extract(sellerCart('A', '3,500원'));
+// P2 안전 통합: 11번가 운반용(B3_CART_*E). G마켓 B3_CART_* 와 같은 상품 1개·가격·배송비 2,500원.
+const B3_CART_3000E = () => extract(sellerCartE('A', '3,000원'), ELEVENST);
+const B3_CART_3500E = () => extract(sellerCartE('A', '3,500원'), ELEVENST);
 const assertHeld = (ctx, label) => {
   const { storage, before, secondOp } = ctx;
   assert.deepEqual(clone(storage.data.draft.items), clone(before.items), `${label}: 보류인데 품목이 바뀜`);
@@ -4275,43 +4294,43 @@ const assertUnchanged = (ctx, label, { advanced }) => {
 
 // ---- A. popup oh·재사용 (R4-N4 포함) ---------------------------------------------------------------------------------
 test('P2DE-B3-OH-SELLER-EVIDENCE (A09·R4-N4): 판매자 값은 같고 sellerEvidence 만 바뀐 재판독은 다른 oh — 미완료 재클릭이 이전 op 를 재사용하지 않음', async () => {
-  const strong = extract(twoProducts([971]));
+  const strong = extract(twoProductsE([971]), ELEVENST);
   const weak = clone(strong);
   for (const item of weak.items) if (!item.shipping && item.origin) item.origin.sellerEvidence = 'class';
   weak.extractedAt = new Date(Date.parse(strong.extractedAt) + 5).toISOString();
-  const op = await reuseCase(strong, weak);
+  const op = await reuseCase(strong, weak, ELEVENST);
   assert.equal(op.items.find(item => !item.shipping)?.origin?.sellerEvidence, 'class', '근거가 바뀌었는데 이전 op 재사용');
   assert.equal(op.extractedAt, weak.extractedAt);
 });
 test('P2DE-B3-OH-LINE-EVIDENCE (A10·R4-N4): line 값은 같고 lineEvidence 만 바뀐 재판독은 다른 oh — 새 op', async () => {
-  const base = extract(twoProducts([972]));
+  const base = extract(twoProductsE([972], { lineless: true }), ELEVENST);
   const changed = clone(base);
   for (const item of changed.items) if (!item.shipping && item.origin) item.origin.lineEvidence = 'basket_sequence';
   changed.extractedAt = new Date(Date.parse(base.extractedAt) + 5).toISOString();
-  const op = await reuseCase(base, changed);
+  const op = await reuseCase(base, changed, ELEVENST);
   assert.equal(op.items.find(item => !item.shipping)?.origin?.lineEvidence, 'basket_sequence', '근거가 바뀌었는데 이전 op 재사용');
 });
 for (const field of ['sellerEvidence', 'memberEvidence']) {
   test(`P2DE-B3-OH-SHIPPING-EVIDENCE [${field}] (A11·A12·R4-N4): 배송 그룹 ${field} 만 바뀐 재판독은 다른 oh — 새 op`, async () => {
-    const base = B3_CART_3000();
+    const base = B3_CART_3000E();
     const changed = clone(base);
     const ship = changed.items.find(item => item.shipping);
     assert.ok(ship?.shipping?.group, '전제: 배송 그룹 근거');
     ship.shipping.group[field] = `${ship.shipping.group[field]}-changed`;
     changed.extractedAt = new Date(Date.parse(base.extractedAt) + 5).toISOString();
-    const op = await reuseCase(base, changed);
+    const op = await reuseCase(base, changed, ELEVENST);
     assert.equal(op.items.find(item => item.shipping)?.shipping?.group?.[field], ship.shipping.group[field], `${field} 가 바뀌었는데 이전 op 재사용`);
   });
 }
 test('P2DE-B3-OH-EVIDENCE-SAME 대조: 값·근거가 같은 재추출은 같은 oh — 미완료 재클릭이 첫 op(첫 extractedAt)를 재사용', async () => {
-  const first = B3_CART_3000();
+  const first = B3_CART_3000E();
   const second = clone(first);
   second.extractedAt = new Date(Date.parse(first.extractedAt) + 5).toISOString();
-  const op = await reuseCase(first, second);
+  const op = await reuseCase(first, second, ELEVENST);
   assert.equal(op.extractedAt, first.extractedAt, '같은 관측인데 새 op');
 });
 test('P2DE-B3-OH-UNSELECTED-ROW (A13): 미선택 행의 값만 바뀌어도 다른 oh — 새 op, 적용 뒤 미선택 품목은 추가·제외·삭제되지 않음', async () => {
-  const base = extract(twoProducts([973, 974]));
+  const base = extract(twoProductsE([973, 974]), ELEVENST);
   const unselected = base.items.find(item => !item.shipping && item.name.includes('974'));
   unselected.selected = false;
   const changed = clone(base);
@@ -4320,7 +4339,7 @@ test('P2DE-B3-OH-UNSELECTED-ROW (A13): 미선택 행의 값만 바뀌어도 다�
   if (row.extracted) row.extracted.totalPrice = 9999;
   changed.extractedAt = new Date(Date.parse(base.extractedAt) + 5).toISOString();
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...base });
+  const popup = await openPopup(storage, { ok: true, ...base }, ELEVENST);
   storage.failures = 1;
   await popup.importCart();
   popup.window.chrome.tabs.sendMessage = async () => clone({ ok: true, ...changed });
@@ -4334,20 +4353,20 @@ test('P2DE-B3-OH-UNSELECTED-ROW (A13): 미선택 행의 값만 바뀌어도 다�
   assert.ok(!storage.data.draft.items.some(item => item.excluded), '관측 변화만으로 제외 표시');
 });
 test('P2DE-B3-OH-SHIPPING-MULTIPLICITY 대조: 같은 배송 행 1 ↔ 2 는 다른 관측 — 새 op', async () => {
-  const one = B3_CART_3000();
+  const one = B3_CART_3000E();
   const two = clone(one);
   two.items.push(clone(two.items.find(item => item.shipping)));
   two.extractedAt = new Date(Date.parse(one.extractedAt) + 5).toISOString();
-  const op = await reuseCase(one, two);
+  const op = await reuseCase(one, two, ELEVENST);
   assert.equal(op.items.filter(item => item.shipping).length, 2, '배송 행 수가 바뀌었는데 이전 op 재사용');
 });
 test('P2DE-B3-OH-COVERAGE-ARRAY-ORDER 대조 (A14): coverage 배열(products) 원소 순서만 다르면 같은 oh — 첫 op 재사용', async () => {
-  const first = extract(twoProducts([975, 976]));
+  const first = extract(twoProductsE([975, 976]), ELEVENST);
   assert.ok(Array.isArray(first.coverage?.products) && first.coverage.products.length >= 2, '전제: coverage.products');
   const second = clone(first);
   second.coverage.products = [...second.coverage.products].reverse();
   second.extractedAt = new Date(Date.parse(first.extractedAt) + 5).toISOString();
-  const op = await reuseCase(first, second);
+  const op = await reuseCase(first, second, ELEVENST);
   assert.equal(op.extractedAt, first.extractedAt, '배열 순서만 다른데 새 op');
 });
 test('P2DE-B3-OH-WHITELIST-GUARD (A15·R8-I20): 두 추출기의 실제 coverage 키가 모두 oh:v1 whitelist 안에 있다(추출기가 근거를 추가하면 oh:v2 필요)', async () => {
@@ -4360,7 +4379,7 @@ test('P2DE-B3-OH-WHITELIST-GUARD (A15·R8-I20): 두 추출기의 실제 coverage
 });
 test('P2DE-B3-OH-ERROR-FAIL-CLOSED (A16): oh 계산이 실패하면 요청을 만들지 않고 오류를 표시한다(fallback 없음), 다음 정상 클릭은 정상 저장', async () => {
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...B3_CART_3000() });
+  const popup = await openPopup(storage, { ok: true, ...B3_CART_3000E() }, ELEVENST);
   const real = popup.window.HelperUtils.canonDigest;
   popup.window.HelperUtils.canonDigest = async () => { throw new Error('digest unavailable'); };
   const text = await popup.importCart();
@@ -4375,9 +4394,9 @@ test('P2DE-B3-OH-ERROR-FAIL-CLOSED (A16): oh 계산이 실패하면 요청을 �
 });
 async function inversionCase({ laterFails }) {
   const storage = createStorage();
-  const exA = B3_CART_3000();
-  const exB = clone(B3_CART_3500());
-  const popup = await openPopup(storage, { ok: true, ...exA });
+  const exA = B3_CART_3000E(); // P2 안전 통합: 11번가 운반
+  const exB = clone(B3_CART_3500E());
+  const popup = await openPopup(storage, { ok: true, ...exA }, ELEVENST);
   const real = popup.window.HelperUtils.canonDigest;
   let calls = 0;
   popup.window.HelperUtils.canonDigest = async (prefix, value) => {
@@ -4408,9 +4427,9 @@ test('P2DE-B3-POPUP-ASYNC-INVERSION-LATER-FAILS (Q8): 나중 클릭이 실패해
   assert.ok(!/저장했습니다/.test(text), `저장 성공 문구: ${text}`);
 });
 test('P2DE-B3-SAME-SNAPSHOT (Q1): popup op 의 oh·extractedAt·items 는 같은 추출 결과(관측 스냅샷) 하나에서 만들어진다', async () => {
-  const ex = B3_CART_3000();
+  const ex = B3_CART_3000E();
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...ex });
+  const popup = await openPopup(storage, { ok: true, ...ex }, ELEVENST);
   await popup.importCart();
   popup.close();
   await settle(storage);
@@ -4531,12 +4550,12 @@ for (const [label, tag, spec] of [
   });
 }
 test('P2DE-B3-TWO-POPUPS-REVERSE (B19·D07): 서로 다른 popup·requestId, 추출 순서와 도착 순서가 반대면 최신 값 유지·보류(S1)·provenance 최신', async () => {
-  const older = B3_CART_3000();
+  const older = B3_CART_3000E();
   await sleep(1200);
-  const newer = B3_CART_3500();
+  const newer = B3_CART_3500E();
   const storage = createStorage();
   for (const ex of [newer, older]) {
-    const popup = await openPopup(storage, { ok: true, ...ex });
+    const popup = await openPopup(storage, { ok: true, ...ex }, ELEVENST);
     await popup.importCart();
     popup.close();
     await settle(storage);
@@ -4923,22 +4942,22 @@ test('P2DE-B3-G0-NO-POLICY (D08·R8-I19): 신뢰 가능한 새 관측의 적용 
 
 // ---- popup 문구(Q3) -----------------------------------------------------------------------------------------------------
 test('P2DE-B3-POPUP-MESSAGES (Q3): 저장 성공·변경 없음·보류·오류 문구가 서로 구분되고, 저장되지 않은 결과는 저장 성공으로 표시하지 않는다', async () => {
-  const older = B3_CART_3000();
+  const older = B3_CART_3000E();
   await sleep(1200);
-  const newer = B3_CART_3500();
+  const newer = B3_CART_3500E();
   const storage = createStorage();
-  const saved = await openPopup(storage, { ok: true, ...newer });
+  const saved = await openPopup(storage, { ok: true, ...newer }, ELEVENST);
   const savedText = await saved.importCart();
   await settle(storage);
   saved.window.chrome.tabs.sendMessage = async () => clone({ ok: true, ...newer, extractedAt: new Date(Date.parse(newer.extractedAt) + 5).toISOString() });
   const sameText = await saved.importCart();
   saved.close();
   await settle(storage);
-  const held = await openPopup(storage, { ok: true, ...older });
+  const held = await openPopup(storage, { ok: true, ...older }, ELEVENST);
   const heldText = await held.importCart();
   held.close();
   await settle(storage);
-  const failing = await openPopup(storage, { ok: true, ...newer });
+  const failing = await openPopup(storage, { ok: true, ...newer }, ELEVENST);
   storage.failures = 1;
   const errorText = await failing.importCart();
   failing.close();
@@ -4952,22 +4971,22 @@ test('P2DE-B3-POPUP-MESSAGES (Q3): 저장 성공·변경 없음·보류·오류 
 // R2(사용자 승인 2026-11-19): 관측 순서 판정 불가로 보류(S1 observation-out-of-order)된 경우에만 재시도·자동 해제 없음 안내를 표시한다.
 const B3_HOLD_GUIDANCE = '관측 순서를 확인할 수 없어 품목을 저장하지 않았습니다. 잠시 뒤 다시 가져올 수 있지만, 기존 보류 기록은 자동으로 해제되지 않습니다.';
 test('P2DE-B3-POPUP-HOLD-GUIDANCE (R2): 관측 순서 보류에서만 재시도·자동 해제 없음 안내 — 저장 성공·변경 없음·오류에서는 표시하지 않는다', async () => {
-  const older = B3_CART_3000();
+  const older = B3_CART_3000E();
   await sleep(1200);
-  const newer = B3_CART_3500();
+  const newer = B3_CART_3500E();
   const storage = createStorage();
-  const saved = await openPopup(storage, { ok: true, ...newer });
+  const saved = await openPopup(storage, { ok: true, ...newer }, ELEVENST);
   const savedText = await saved.importCart();
   await settle(storage);
   saved.window.chrome.tabs.sendMessage = async () => clone({ ok: true, ...newer, extractedAt: new Date(Date.parse(newer.extractedAt) + 5).toISOString() });
   const sameText = await saved.importCart();
   saved.close();
   await settle(storage);
-  const held = await openPopup(storage, { ok: true, ...older });
+  const held = await openPopup(storage, { ok: true, ...older }, ELEVENST);
   const heldText = await held.importCart();
   held.close();
   await settle(storage);
-  const failing = await openPopup(storage, { ok: true, ...newer });
+  const failing = await openPopup(storage, { ok: true, ...newer }, ELEVENST);
   storage.failures = 1;
   const errorText = await failing.importCart();
   failing.close();
