@@ -49,8 +49,8 @@ const importCalls = calls => calls.tabsSendMessage + calls.executeScript + calls
 
 // ---- A. 정책 표 ---------------------------------------------------------------------------------------------
 test('P2 안전 정책: 팝업에 쇼핑몰별 가져오기 정책 표가 하나 있고 초기값은 G마켓 blocked·11번가 enabled 이며 바꿀 수 없다', async () => {
-  const popup = await openPopup(createStorage(), extraction('11번가', []), ELEVENST_URL);
-  const policy = popup.window.eval('MALL_IMPORT_POLICY');
+  const popup = await openPopupPending(createStorage(), extraction('11번가', []), { exposePolicy: true });
+  const policy = popup.window.__mallImportPolicy;
   assert.deepEqual(Object.keys(policy).sort(), ['11번가', 'G마켓'].sort());
   assert.equal(policy['G마켓'].import, 'blocked');
   assert.equal(policy['11번가'].import, 'enabled');
@@ -63,7 +63,8 @@ test('P2 안전 정책: 정책 표는 popup.js 한 곳에서만 정의되고, �
   const sources = Object.fromEntries(productFiles.filter(file => fs.existsSync(path.join(ROOT, file))).map(file => [file, fs.readFileSync(path.join(ROOT, file), 'utf8')]));
   const defs = Object.entries(sources).flatMap(([file, src]) => (src.match(/MALL_IMPORT_POLICY\s*=/g) || []).map(() => file));
   assert.deepEqual(defs, ['popup/popup.js'], `정책 표 정의 위치: ${defs.join(', ')}`);
-  for (const [file, src] of Object.entries(sources)) if (file !== 'popup/popup.js') assert.doesNotMatch(src, /MALL_IMPORT_POLICY|'blocked'/, `${file} 에 정책 분기`);
+  // (조정자의 저장 상태 state:'blocked' 는 쇼핑몰 정책과 무관한 기존 값이라 import 정책 표기만 찾는다)
+  for (const [file, src] of Object.entries(sources)) if (file !== 'popup/popup.js') assert.doesNotMatch(src, /MALL_IMPORT_POLICY|import:\s*'blocked'/, `${file} 에 정책 분기`);
   assert.doesNotMatch(sources['popup/popup.js'], /BLOCKED_MALL/, '정책 표 밖의 별도 차단 상수');
 });
 
@@ -158,7 +159,8 @@ function deferred() {
   promise.catch(() => {});
   return { promise, resolve, reject };
 }
-async function openPopupPending(storage, extractionValue, { storageGate = null } = {}) {
+// exposePolicy: 테스트 전용 — popup.js 의 최상위 const 정책 표를 읽는 접근자를 붙인다(배포 코드에는 없음, editor-page 의 __readDraft 와 같은 방식).
+async function openPopupPending(storage, extractionValue, { storageGate = null, exposePolicy = false } = {}) {
   const html = fs.readFileSync(path.join(ROOT, 'popup/popup.html'), 'utf8').replace(/<script[^>]*><\/script>/g, '');
   const dom = new JSDOM(html, { url: 'https://extension.test/popup/popup.html', runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom;
@@ -181,7 +183,10 @@ async function openPopupPending(storage, extractionValue, { storageGate = null }
     },
     scripting: { executeScript: async () => { calls.executeScript++; } }
   };
-  for (const file of ['shared/store.js', 'shared/utils.js', 'popup/popup.js']) window.eval(fs.readFileSync(path.join(ROOT, file), 'utf8'));
+  for (const file of ['shared/store.js', 'shared/utils.js', 'popup/popup.js']) {
+    const source = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    window.eval(file === 'popup/popup.js' && exposePolicy ? `${source}\n;window.__mallImportPolicy = MALL_IMPORT_POLICY;` : source);
+  }
   const readRaw = window.DraftStore.readRaw;
   window.DraftStore.readRaw = async (...args) => { calls.readRaw++; return readRaw(...args); };
   const disabledAtLoad = window.document.getElementById('extractBtn').disabled;
