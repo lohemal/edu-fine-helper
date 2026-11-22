@@ -1,5 +1,18 @@
 const $ = id => document.getElementById(id);
 let currentTab;
+let currentMall = '';
+let importReady = false; // 탭·쇼핑몰 확인과 저장 목록 요약 불러오기가 모두 끝나야 true
+// P2 안전 정책(사용자 승인 2026-11-23): 쇼핑몰별 팝업 가져오기 정책의 단일 표. import 가 'enabled' 인 쇼핑몰만 가져온다.
+//  G마켓은 할인 가격·옵션 구분 정상화가 검증·승인될 때까지 'blocked' — 장바구니 읽기·추출기 주입·저장소 읽기·쓰기·요청 제출 전에
+//  고정 안내만 표시한다(빈 성공 없음, 기존 품목 그대로). 차단 해제는 별도 승인 사항.
+const MALL_IMPORT_POLICY = Object.freeze({
+  'G마켓': Object.freeze({
+    import: 'blocked',
+    notice: 'G마켓 장바구니 가져오기는 오류 점검을 위해 일시 중단되었습니다. 할인 가격이나 옵션 구분이 잘못 저장될 수 있어 장바구니를 읽지 않았습니다. 기존에 저장된 품목은 그대로 두었습니다. 필요한 품목은 편집기에서 직접 추가해 주세요(11번가 가져오기는 계속 사용할 수 있습니다).'
+  }),
+  '11번가': Object.freeze({ import: 'enabled' })
+});
+const importEnabled = mall => MALL_IMPORT_POLICY[mall]?.import === 'enabled';
 
 function reviewSummary(items) {
   const report = HelperUtils.inspect(items);
@@ -19,14 +32,32 @@ async function refresh() {
   $('review').textContent = draft.items.length ? reviewSummary(draft.items) : '';
 }
 async function init() {
-  [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const url = currentTab?.url || '';
+  // 가져오기 버튼은 popup.html 에서 비활성으로 시작하고, 탭·쇼핑몰 확인과 저장 목록 요약이 모두 끝난 뒤에만 활성화한다.
+  try {
+    [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  } catch {
+    currentTab = undefined;
+  }
+  const tabKnown = typeof currentTab?.id === 'number';
+  const url = tabKnown ? currentTab.url || '' : '';
   const mall = /^https:\/\/([^.]+\.)?gmarket\.(co\.kr|com)\//i.test(url) ? 'G마켓'
     : /^https:\/\/([^.]+\.)?11st\.co\.kr\//i.test(url) ? '11번가' : '';
-  $('siteStatus').textContent = mall ? `${mall} 페이지가 확인되었습니다.` : 'G마켓 또는 11번가 장바구니에서 실행해 주세요.';
-  $('extractBtn').textContent = mall ? `${mall} 장바구니 가져오기` : '장바구니 가져오기';
-  $('extractBtn').disabled = !mall;
-  await refresh();
+  // 저장 목록 요약을 불러오지 못하면 비활성 그대로 두고 안내한다.
+  try {
+    await refresh();
+  } catch {
+    $('siteStatus').textContent = '저장된 목록을 불러오지 못했습니다. 팝업을 닫았다가 다시 열어 주세요.';
+    return;
+  }
+  const blocked = mall && !importEnabled(mall);
+  const enabledMalls = Object.keys(MALL_IMPORT_POLICY).filter(importEnabled).join(' 또는 ');
+  currentMall = mall;
+  importReady = Boolean(mall); // 차단된 쇼핑몰도 버튼은 활성 — 누르면 일시 중단 안내만 표시
+  $('siteStatus').textContent = !tabKnown ? '현재 탭을 확인하지 못했습니다. 장바구니 페이지에서 팝업을 다시 열어 주세요.'
+    : blocked ? `${mall} 장바구니 가져오기는 일시 중단되었습니다.`
+    : mall ? `${mall} 페이지가 확인되었습니다.` : `${enabledMalls} 장바구니에서 실행해 주세요.`;
+  $('extractBtn').textContent = blocked ? `${mall} 장바구니 가져오기 (일시 중단)` : mall ? `${mall} 장바구니 가져오기` : '장바구니 가져오기';
+  $('extractBtn').disabled = !importReady;
 }
 function message(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : ''; }
 async function requestCart(tabId) {
@@ -99,6 +130,9 @@ async function buildImportOp(result, before) {
   return { type: 'import', source: 'popup', mall: result.mall || '', baseSeq: before?.seq || 0, items: chosen, seen: HelperUtils.seenOf(result.items), complete, ...(complete ? {} : { partial: 'preview' }), ...(result.coverage ? { coverage: result.coverage } : {}), ...(result.extractedAt !== undefined ? { extractedAt: result.extractedAt } : {}), oh, ohv: HelperUtils.OH_VERSION };
 }
 $('extractBtn').addEventListener('click', async () => {
+  // P2 안전 정책: 초기화 전·실패·지원하지 않는 페이지, 정책상 차단된 쇼핑몰은 저장소·장바구니에 접근하기 전에 멈춘다.
+  if (!importReady) return message('현재 페이지를 확인하지 못해 가져오지 않았습니다. 장바구니 페이지에서 팝업을 다시 열어 주세요.', true);
+  if (!importEnabled(currentMall)) return message(MALL_IMPORT_POLICY[currentMall]?.notice || '이 쇼핑몰 장바구니 가져오기는 지원하지 않습니다.', true);
   const gen = ++clickGen;
   message('장바구니 상품을 읽는 중…');
   try {
