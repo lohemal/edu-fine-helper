@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  createStorage, openEditor, openPopup, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, waitFor
+  createStorage, openEditor, openPopup, startPipeline, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, waitFor
 } = require('./helpers/editor-page');
 
 const names = storage => (storage.data.draft?.items || []).map(item => item.name);
@@ -17,6 +17,8 @@ const backups = storage => storage.keys('draftBackup:').map(key => storage.data[
 // P2-2d3 d3-0(E1·E2, 사용자 승인 2026-11-20): 가져오기는 기존 품목을 조용히 교체·삭제하지 않는다(§14-7-26). 완전 판독 근거(coverage.complete)가 있는
 //  가져오기에서 origin 없는 기존 G마켓 품목(legacy)이 보조 대응되지 않으면 목록에 그대로 두고 S1(legacy-unmatched)에 둔다 — 그 쇼핑몰의 미대응 새 품목도 같은 S1 에(§13-6 결정 ① B).
 const COMPLETE = { complete: true };
+// P2 안전 통합(사용자 승인 2026-11-22): 시드의 G마켓 legacy 품목(보드마카)에 기대는 R10 가져오기 2건은 G마켓 가져오기만
+//  파이프라인 드라이버(startPipeline: 팝업을 연 뒤 click() 시점에 요청 생성 — 기존 startImport 순서 재현)로. 단언·시드 그대로.
 const openS1 = storage => Object.keys(storage.data.draft?.openIdentityReviews || {}).map(id => {
   const pointer = storage.data.draft.openIdentityReviews[id];
   return storage.data[`draftIdentityReview:${id}:${pointer?.gen}`];
@@ -49,8 +51,10 @@ test('R10: 편집기 미저장 상태에서 팝업이 가져온 새 품목과 �
   editor.type(field(editor, 'p2', 'name'), '풀 대용량');
   const p1Before = JSON.parse(JSON.stringify(itemOf(storage, 'p1')));
   const p1RevBefore = storage.data.draft?.revs?.p1;
-  const popup = await openPopup(storage, { ...GMARKET_IMPORT(), coverage: COMPLETE }); // d3: 완전 판독 근거가 있는 가져오기
-  assert.match(await popup.importCart(), /저장했습니다/);
+  const popup = startPipeline(storage, { ...GMARKET_IMPORT(), coverage: COMPLETE }); // d3: 완전 판독 근거가 있는 가져오기
+  await popup.ready;
+  popup.click();
+  assert.match(await popup.done, /저장했습니다/);
   await waitFor(() => names(storage).includes('풀 대용량'));
   assert.ok(names(storage).includes('풀 대용량'));
   // d3(E1): origin 없는 기존 G마켓 품목(보드마카)은 조용히 교체·삭제하지 않고 그대로 두고 S1(legacy-unmatched) 로 보류
@@ -116,14 +120,15 @@ test('R10: 한쪽 삭제·다른 쪽 수정은 삭제를 적용하지 않은 채
 test('R10: 팝업이 읽은 뒤 편집기가 고친 품목은 다시 가져오기로 조용히 지우지 않고 충돌로 보존한다', async () => {
   const storage = createStorage(seedDraft(P1_ITEMS()));
   const editor = await openEditor(storage);
-  const popup = await openPopup(storage, { ...GMARKET_IMPORT(), coverage: COMPLETE }); // d3: 완전 판독 근거가 있는 가져오기
+  const popup = startPipeline(storage, { ...GMARKET_IMPORT(), coverage: COMPLETE }); // d3: 완전 판독 근거가 있는 가져오기
+  await popup.ready;
   storage.delays.push(150); // 팝업 요청 기록 쓰기 지연 → 그사이 편집기 수정이 먼저 적용
-  popup.startImport();
+  popup.click();
   await sleep(20);
   const input = field(editor, 'p1', 'name');
   editor.type(input, '보드마카 (편집기 수정)');
   editor.commit(input);
-  await popup.settle();
+  await popup.done;
   await waitFor(() => storage.keys('draftOp:').length === 0);
   // d3(E2): 그사이 수정된 legacy 품목은 지우지 않고 수정값 그대로 두며, 충돌 기록이 아니라 S1(legacy-unmatched) 로 보류한다
   assert.ok(names(storage).includes('보드마카 (편집기 수정)'), '그사이 수정된 품목을 지움');

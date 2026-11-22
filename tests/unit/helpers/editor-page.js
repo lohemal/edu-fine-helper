@@ -266,12 +266,13 @@ async function openPopup(storage, extraction, { url = 'https://cart.gmarket.co.k
 //  제품 코드 그대로의 요청 생성(popup.js buildImportOp) → DraftStore.submit(background 조정자) → 저장 경로를 타게 한다.
 //  - 팝업 페이지 안 함수만 쓴다(테스트 하네스 밖 사용자 경로·메시지 API 를 만들지 않음).
 //  - 반환 문구는 팝업 클릭 처리와 같은 분기(terminalMessage / 저장 실패 / 대기)다. 팝업 열기 기본값(openPopup)은 바꾸지 않는다.
-//  - onOpen: 팝업을 연 뒤 요청 생성 직전(팝업에서 버튼을 누르는 시점)에 동기로 부른다 — 기존 popupOf+startImport 경합 테스트의 시점 재현용.
+//  - onOpen: 팝업을 연 뒤 요청 생성 직전(팝업에서 버튼을 누르는 시점)에 부르고, 돌려준 값(Promise 면 풀릴 때)까지 기다린다
+//    — 기존 popupOf+startImport 경합·동시 테스트의 시점(누르는 순서) 재현용.
 async function importViaPipeline(storage, extraction, { url, onOpen } = {}) {
   const popup = await openPopup(storage, extraction, url ? { url } : undefined);
   const w = popup.window;
   let text;
-  if (onOpen) onOpen();
+  if (onOpen) await onOpen();
   try {
     const before = await w.DraftStore.readRaw();
     const op = await w.buildImportOp(clone(extraction), before);
@@ -291,6 +292,15 @@ async function importViaPipeline(storage, extraction, { url, onOpen } = {}) {
   }
   popup.close();
   return text;
+}
+// P2 안전 통합: 동시·경합 테스트용 드라이버 — 팝업을 연 뒤 click() 을 부를 때까지 요청 생성을 멈춘다(ready: 팝업 열림).
+//  기존 "팝업 열기 → (지연 등록) → startImport()" 순서를 그대로 재현한다. done 은 importViaPipeline 과 같은 문구.
+function startPipeline(storage, extraction, options = {}) {
+  let opened, go;
+  const ready = new Promise(resolve => { opened = resolve; });
+  const gate = new Promise(resolve => { go = resolve; });
+  const done = importViaPipeline(storage, extraction, { ...options, onOpen: () => { opened(); return gate; } });
+  return { ready, click: () => go(), done };
 }
 // P2-2d3 d3-1(E10, 사용자 승인 2026-11-20): 정상 합성 추출 결과에 실제 추출기 coverage 구조의 최소 완전 판독 근거를 붙인다
 //  (content/extractors/gmarket.js·elevenst.js 의 coverage 필드와 같은 이름). origin 은 붙이지 않는다. { coverage: null } 이면 coverage 없음.
@@ -326,4 +336,4 @@ async function waitFor(check, timeout = 3000, step = 10) {
   return false;
 }
 
-module.exports = { createStorage, startWorker, openEditor, openPopup, importViaPipeline, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, clone, waitFor };
+module.exports = { createStorage, startWorker, openEditor, openPopup, importViaPipeline, startPipeline, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, clone, waitFor };
