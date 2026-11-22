@@ -232,7 +232,8 @@ function deferred() {
   const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
-async function openPopupPending(storage, extractionValue) {
+// storageGate: 지정하면 팝업 초기화 중 저장소 읽기가 그 약속(deferred)이 끝날 때까지 멈추거나 거부된다.
+async function openPopupPending(storage, extractionValue, { storageGate = null } = {}) {
   const html = fs.readFileSync(path.join(ROOT, 'popup/popup.html'), 'utf8').replace(/<script[^>]*><\/script>/g, '');
   const dom = new JSDOM(html, { url: 'https://extension.test/popup/popup.html', runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom;
@@ -241,7 +242,7 @@ async function openPopupPending(storage, extractionValue) {
   window.chrome = {
     storage: {
       local: {
-        get: async key => { calls.storageGet++; return storage.get(key); },
+        get: async key => { calls.storageGet++; if (storageGate) await storageGate.promise; return storage.get(key); },
         set: value => storage.set(value),
         remove: key => storage.remove(key)
       },
@@ -349,6 +350,77 @@ for (const [label, outcome] of [
     assert.ok(popup.$('siteStatus').textContent.trim(), '상태 안내 없음');
     const text = await popup.forceClick();
     assert.equal(importCalls(popup.calls), 0, `가져오기 경로 진입: ${JSON.stringify(popup.calls)}`);
+    assert.doesNotMatch(text, SUCCESS);
+    assert.doesNotMatch(text, /읽는 중/);
+    assert.equal(bytes(storage), before);
+    assert.equal(storage.writes.length, 0);
+    popup.close();
+  });
+}
+
+// ---- 팝업: 저장소 초기화(요약 불러오기) 지연·실패 경계 (Codex 재검증 Medium, 2026-11-22 승인 범위 1번) ----
+for (const [label, url] of [['11번가', ELEVENST_URL.url], ['G마켓', GMARKET_URLS[0]]]) {
+  test(`보완: 탭 확인 뒤 저장소 초기화가 끝나기 전(${label})에는 버튼이 비활성이고 직접 호출돼도 readRaw·추출·저장 요청이 없다`, async () => {
+    const storage = createStorage(seedDraft(SAVED_ITEMS()));
+    const before = bytes(storage);
+    const gate = deferred();
+    const popup = await openPopupPending(storage, extraction(label, [product('n1', `${label} 새 상품`, label, { sellerKey: 's1' })]), { storageGate: gate });
+    popup.query.resolve([{ id: 1, url }]);
+    await sleep(40);
+    assert.equal(popup.$('extractBtn').disabled, true, '저장소 초기화 전에 버튼 활성');
+    const text = await popup.forceClick();
+    assert.equal(importCalls(popup.calls), 0, `초기화 완료 전 가져오기 경로 진입: ${JSON.stringify(popup.calls)}`);
+    assert.doesNotMatch(text, SUCCESS);
+    assert.doesNotMatch(text, /읽는 중/);
+    gate.resolve();
+    await sleep(60);
+    assert.equal(importCalls(popup.calls), 0, '앞선 클릭이 초기화 뒤 늦게 실행됨');
+    assert.equal(popup.$('extractBtn').disabled, false, '초기화 완료 후에도 비활성');
+    assert.equal(bytes(storage), before);
+    assert.equal(storage.writes.length, 0);
+    popup.close();
+  });
+}
+
+test('보완: 저장소 초기화가 끝난 뒤에는 11번가 가져오기가 정상 동작하고 G마켓은 차단 안내를 보인다', async () => {
+  const storage = createStorage(seedDraft(SAVED_ITEMS()));
+  const gate = deferred();
+  const st = await openPopupPending(storage, extraction('11번가', [product('en', '새 11번가 상품', '11번가', { sellerKey: 's1' })]), { storageGate: gate });
+  st.query.resolve([{ id: 2, url: ELEVENST_URL.url }]);
+  await sleep(20);
+  gate.resolve();
+  await sleep(40);
+  st.$('extractBtn').dispatchEvent(new st.window.MouseEvent('click', { bubbles: true }));
+  assert.match(await st.settle(), /1개 품목을 저장했습니다/);
+  st.close();
+
+  const gate2 = deferred();
+  const gm = await openPopupPending(storage, extraction('G마켓', []), { storageGate: gate2 });
+  gm.query.resolve([{ id: 1, url: GMARKET_URLS[0] }]);
+  await sleep(20);
+  gate2.resolve();
+  await sleep(40);
+  gm.$('extractBtn').dispatchEvent(new gm.window.MouseEvent('click', { bubbles: true }));
+  await sleep(60);
+  assert.match(gm.$('message').textContent, /일시 중단/);
+  assert.equal(importCalls(gm.calls), 0);
+  gm.close();
+});
+
+for (const [label, url] of [['11번가', ELEVENST_URL.url], ['G마켓', GMARKET_URLS[0]]]) {
+  test(`보완: 저장소 초기화가 실패하면(${label}) 버튼을 비활성으로 두고 안내하며, 직접 호출돼도 readRaw·추출·저장 요청이 없다`, async () => {
+    const storage = createStorage(seedDraft(SAVED_ITEMS()));
+    const before = bytes(storage);
+    const gate = deferred();
+    const popup = await openPopupPending(storage, extraction(label, [product('n1', `${label} 새 상품`, label)]), { storageGate: gate });
+    gate.reject(new Error('injected init storage failure'));
+    gate.promise.catch(() => {});
+    popup.query.resolve([{ id: 1, url }]);
+    await sleep(60);
+    assert.equal(popup.$('extractBtn').disabled, true, '초기화 실패 후 버튼 활성');
+    assert.match(popup.$('siteStatus').textContent, /불러오지 못했습니다/);
+    const text = await popup.forceClick();
+    assert.equal(importCalls(popup.calls), 0, `초기화 실패 후 가져오기 경로 진입: ${JSON.stringify(popup.calls)}`);
     assert.doesNotMatch(text, SUCCESS);
     assert.doesNotMatch(text, /읽는 중/);
     assert.equal(bytes(storage), before);
