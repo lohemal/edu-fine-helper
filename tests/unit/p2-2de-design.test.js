@@ -1315,12 +1315,13 @@ test('P2DE-N3-CANON-NFC-DISTINCT 대조: 유니코드 정규화는 하지 않는
   assert.equal((await DS.submit(collideOp(requestId, 'Cafe\u0301'))).status, 'rejected');
 });
 test('P2DE-N3-OH-EVIDENCE-SENSITIVE: 식별값은 같고 판독 근거 강도만 약해진(productEvidence goodscode→url, confidence high→low) 재판독은 다른 oh — 미완료 재클릭이 이전 op 를 재사용하지 않음 (R3-N1)', async () => {
-  const strong = extract(twoProducts([965]));
+  // P2 안전 통합(사용자 예외 승인 2026-11-22, 결정 ① 가안): 11번가 팝업 운반 — 전제 단언의 강한 근거 값만 11번가 어휘(products-path)로
+  const strong = extract(twoProductsE([965]), ELEVENST);
   const product = strong.items.find(item => !item.shipping);
-  assert.equal(product.origin.productEvidence, 'goodscode', '전제: 강한 근거');
+  assert.equal(product.origin.productEvidence, 'products-path', '전제: 강한 근거');
   const weak = clone(strong);
   for (const item of weak.items) if (!item.shipping && item.origin) { item.origin.productEvidence = 'url'; item.origin.confidence = 'low'; }
-  const op = await reuseCase(strong, weak);
+  const op = await reuseCase(strong, weak, ELEVENST);
   assert.equal(op.items.find(item => !item.shipping)?.origin?.confidence, 'low', '근거가 약해졌는데 이전 op(강한 근거)를 재사용함');
 });
 
