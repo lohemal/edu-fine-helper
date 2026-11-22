@@ -148,7 +148,7 @@ test('NEW-L1/NEW-H1/R-L2 G마켓: 같은 goodscode 를 판매자 A·B 묶음이 
   // 순번(occ)만으로 나눈 구현은 여기서 실패한다.
   assert.deepEqual(extracted.map(item => item.origin?.seller), ['attr:data-seller=A', 'attr:data-seller=B'], 'R-L2: 추출 단계 판매자 근거');
   const storage = createStorage();
-  await importCart(storage, html);
+  await importCartPipeline(storage, html);
   assert.equal(productsIn(storage, 'G마켓').length, 2, '저장 단계');
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.origin?.seller), ['attr:data-seller=A', 'attr:data-seller=B'], 'R-L2: 저장 단계 판매자 근거');
 });
@@ -169,7 +169,7 @@ test('NEW-L1 11번가: 같은 상품 번호·장바구니 줄 번호 없음, 판
 test('MISS-3/NEW-H3 G마켓: 가져오기(가격 3,500원)가 먼저 적용된 뒤 오래된 편집기 규격 저장이 도착해도 규격 BOX·최신 가격·id 가 모두 남는다', async () => {
   const storage = createStorage();
   const cart = price => gCart([gSeller([gCard({ code: 9301, name: '[테스트] 보드마카', price, inner: gOpt('검정') })])]);
-  await importCart(storage, cart('3,000원'), { ids: ['old-id'] });
+  await importCartPipeline(storage, cart('3,000원'), { ids: ['old-id'] });
   const editor = await openEditor(storage);
   // 편집기의 규격 저장 요청 기록 쓰기를 한 번 실패시켜 편집기를 "이전 기준(baseRev)으로 고친 상태"로 남긴다.
   storage.failWhen = value => Object.keys(value).some(key => key.startsWith('draftOp:') && JSON.stringify(value[key]).includes('"BOX"'));
@@ -177,7 +177,7 @@ test('MISS-3/NEW-H3 G마켓: 가져오기(가격 3,500원)가 먼저 적용된 �
   editor.type(input, 'BOX');
   editor.commit(input);
   assert.ok(await waitFor(() => /저장 실패/.test(editor.saveState()), 2000), '전제: 편집기 저장 실패');
-  await importCart(storage, cart('3,500원'), { ids: ['new-id'] }); // 가져오기 선적용
+  await importCartPipeline(storage, cart('3,500원'), { ids: ['new-id'] }); // 가져오기 선적용
   storage.failWhen = null;
   editor.click(editor.$('saveState'));                              // 오래된 편집기 요청 후적용
   await waitFor(() => storage.keys('draftOp:').length === 0 && editor.saveState() === '자동 저장됨', 3000);
@@ -194,7 +194,7 @@ const twinRows = (rows, code = 9401) => gCart([gSeller([gRowsCard({ code, name: 
 
 test('MISS-4/NEW-H2 G마켓: 한 장바구니의 같은 상품·같은 옵션 줄 2개는 둘 다 저장된다 (N9)', async () => {
   const storage = createStorage();
-  await importCart(storage, twinRows([{ option: '색상: 빨강' }, { option: '색상: 빨강' }]));
+  await importCartPipeline(storage, twinRows([{ option: '색상: 빨강' }, { option: '색상: 빨강' }]));
   assert.equal(productsIn(storage, 'G마켓').length, 2);
 });
 
@@ -203,10 +203,10 @@ test('MISS-4/NEW-H2 G마켓: 한 장바구니의 같은 상품·같은 옵션 �
 test('MISS-4/NEW-H2·R-H1 G마켓: 같은 상품·같은 옵션 줄 2개(사용자 규격 EA/BOX 상이)를 다시 가져오면 순번으로 승계하지 않고 S1, 두 행 id·규격 그대로', async () => {
   const storage = createStorage();
   const html = twinRows([{ option: '색상: 빨강', qty: 1 }, { option: '색상: 빨강', qty: 2, price: '6,000원' }]);
-  await importCart(storage, html, { ids: ['row-a', 'row-b'] });
+  await importCartPipeline(storage, html, { ids: ['row-a', 'row-b'] });
   assert.equal(productsIn(storage, 'G마켓').length, 2, '전제: 첫 가져오기에서 두 줄');
   await setField(storage, 'row-b', 'option', 'BOX');
-  await importCart(storage, html, { ids: ['new-a', 'new-b'] });
+  await importCartPipeline(storage, html, { ids: ['new-a', 'new-b'] });
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, option: item.option })), [{ id: 'row-a', option: 'EA' }, { id: 'row-b', option: 'BOX' }]);
   assert.equal(identityReviews(storage).length, 1, 'S1(order-unstable) 없음');
 });
@@ -316,9 +316,9 @@ const one = ({ qty = 1, price = '3,000원' } = {}) => gCart([gSeller([gCard({ co
 
 test('MISS-7/M11 G마켓: 장바구니 값만 바뀐 재가져오기(수량 1→2, 가격 3,000→6,000원)는 확인 없이 반영되고 id·사용자 규격 유지', async () => {
   const storage = createStorage();
-  await importCart(storage, one(), { ids: ['old-id'] });
+  await importCartPipeline(storage, one(), { ids: ['old-id'] });
   await setField(storage, 'old-id', 'option', 'BOX');
-  await importCart(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] });
+  await importCartPipeline(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] });
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, option: item.option, quantity: item.quantity, totalPrice: item.totalPrice })),
     [{ id: 'old-id', option: 'BOX', quantity: 2, totalPrice: 6000 }]);
   assert.deepEqual(conflictRecords(storage), []);
@@ -327,20 +327,20 @@ test('MISS-7/M11 G마켓: 장바구니 값만 바뀐 재가져오기(수량 1→
 
 test('MISS-7 G마켓: 사용자가 품명만 고치고 장바구니는 그대로면 다시 가져와도 고친 품명이 유지된다', async () => {
   const storage = createStorage();
-  await importCart(storage, one(), { ids: ['old-id'] });
+  await importCartPipeline(storage, one(), { ids: ['old-id'] });
   await setField(storage, 'old-id', 'name', '물풀 (교무실용)');
   const doneBefore = await e4Gap(storage);
-  await importCart(storage, one({ price: '3,100원' }), { ids: ['new-id'] }); // E4: 장바구니 값(가격)을 실제로 바꿔 대응 경로 실행
+  await importCartPipeline(storage, one({ price: '3,100원' }), { ids: ['new-id'] }); // E4: 장바구니 값(가격)을 실제로 바꿔 대응 경로 실행
   e4Applied(storage, doneBefore, 'MISS-7 품명');
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, name: item.name, totalPrice: item.totalPrice })), [{ id: 'old-id', name: '물풀 (교무실용)', totalPrice: 3100 }]);
 });
 
 test('MISS-7 G마켓: 사용자와 장바구니가 수량을 같은 값(2)으로 바꾸면 충돌 없이 그 값이다', async () => {
   const storage = createStorage();
-  await importCart(storage, one(), { ids: ['old-id'] });
+  await importCartPipeline(storage, one(), { ids: ['old-id'] });
   await setField(storage, 'old-id', 'quantity', 2);
   const doneBefore = await e4Gap(storage);
-  await importCart(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] });
+  await importCartPipeline(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] });
   e4Applied(storage, doneBefore, 'MISS-7 같은 값');
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, quantity: item.quantity })), [{ id: 'old-id', quantity: 2 }]);
   assert.deepEqual(conflictRecords(storage), []);
@@ -348,10 +348,10 @@ test('MISS-7 G마켓: 사용자와 장바구니가 수량을 같은 값(2)으로
 
 test('MISS-7/M2 G마켓: 사용자 수량 4·장바구니 수량 3 으로 서로 다르게 바뀌어도 한 줄로 남고 두 값 모두 목록 또는 기록에 보존된다 (처리 방식은 쟁점 ②)', async () => {
   const storage = createStorage();
-  await importCart(storage, one(), { ids: ['old-id'] });
+  await importCartPipeline(storage, one(), { ids: ['old-id'] });
   await setField(storage, 'old-id', 'quantity', 4);
   const doneBefore = await e4Gap(storage);
-  await importCart(storage, one({ qty: 3, price: '9,000원' }), { ids: ['new-id'] });
+  await importCartPipeline(storage, one({ qty: 3, price: '9,000원' }), { ids: ['new-id'] });
   e4Applied(storage, doneBefore, 'MISS-7/M2');
   const products = productsIn(storage, 'G마켓');
   assert.deepEqual(products.map(item => item.id), ['old-id'], '같은 원본 상품은 한 줄, 기존 id');
@@ -365,14 +365,14 @@ test('MISS-8 G마켓: 판매자 묶음 순서가 바뀌어(gm-group 번호 변�
   const storage = createStorage();
   const sellerA = gSeller([gCard({ code: 9801, name: '[테스트] 가위' })], 'A');
   const sellerB = gSeller([gCard({ code: 9802, name: '[테스트] 자' })], 'B');
-  await importCart(storage, gCart([sellerA, sellerB]), { ids: ['scissors', 'ruler'] });
+  await importCartPipeline(storage, gCart([sellerA, sellerB]), { ids: ['scissors', 'ruler'] });
   await setField(storage, 'scissors', 'option', 'BOX');
   const reordered = gCart([sellerB, gSeller([gCard({ code: 9801, name: '[테스트] 가위', price: '3,100원' })], 'A')]); // E4: 가격을 바꿔 대응 경로 실행
   const before = itemOf(storage, 'scissors').sellerKey;
   const after = productsOf(cartOf(reordered, 'G마켓')).find(item => item.name === '[테스트] 가위').sellerKey;
   assert.notEqual(before, after, `전제: 배송 그룹 번호가 바뀜 (${before} → ${after})`);
   const doneBefore = await e4Gap(storage);
-  await importCart(storage, reordered, { ids: ['new-ruler', 'new-scissors'] });
+  await importCartPipeline(storage, reordered, { ids: ['new-ruler', 'new-scissors'] });
   e4Applied(storage, doneBefore, 'MISS-8 판매자 순서');
   const scissors = productsIn(storage, 'G마켓').find(item => item.name === '[테스트] 가위');
   assert.deepEqual(pick(scissors), { id: 'scissors', option: 'BOX', optionText: undefined });
@@ -455,12 +455,12 @@ const noFeeCart = () => gCart([gSeller([gCard({ code: 9901, name: '[테스트] �
 
 test('MISS-9/M1 G마켓: 사용자가 미확인 배송비에 입력한 3,000원은 다시 가져오기 후 목록 또는 복원 기록에 남는다', async () => {
   const storage = createStorage();
-  await importCart(storage, noFeeCart());
+  await importCartPipeline(storage, noFeeCart());
   const [ship] = shippingIn(storage, 'G마켓');
   assert.equal(ship?.shipping.status, 'unknown', '전제: 미확인 배송비 행');
   await setField(storage, ship.id, 'totalPrice', 3000);
   const doneBefore = await e4Gap(storage);
-  await importCart(storage, noFeeCart());
+  await importCartPipeline(storage, noFeeCart());
   e4Applied(storage, doneBefore, 'MISS-9 3,000');
   const inList = shippingIn(storage, 'G마켓').some(item => item.totalPrice === 3000);
   assert.ok(inList || /"totalPrice":3000/.test(recordsText(storage)), '사용자가 입력한 배송비 3,000원이 목록·기록 어디에도 없음');
@@ -470,7 +470,7 @@ test('MISS-9/M1 G마켓: 사용자가 미확인 배송비에 입력한 3,000원�
 
 test('MISS-9/M1 G마켓: 사용자의 무료배송 확인(confirmedByUser)은 다시 가져오기 후 목록 또는 복원 기록에 남는다', async () => {
   const storage = createStorage();
-  await importCart(storage, noFeeCart());
+  await importCartPipeline(storage, noFeeCart());
   const [ship] = shippingIn(storage, 'G마켓');
   const editor = await openEditor(storage);
   const index = editor.draft().items.findIndex(item => item.id === ship.id);
@@ -478,7 +478,7 @@ test('MISS-9/M1 G마켓: 사용자의 무료배송 확인(confirmedByUser)은 �
   assert.ok(await waitFor(() => itemOf(storage, ship.id)?.shipping?.confirmedByUser === true && editor.saveState() === '자동 저장됨', 3000), '전제: 무료배송 확인 저장');
   editor.close();
   const doneBefore = await e4Gap(storage);
-  await importCart(storage, noFeeCart());
+  await importCartPipeline(storage, noFeeCart());
   e4Applied(storage, doneBefore, 'MISS-9 무료 확인');
   const inList = shippingIn(storage, 'G마켓').some(item => item.shipping.confirmedByUser === true);
   assert.ok(inList || /"confirmedByUser":true/.test(recordsText(storage)), '무료배송 확인이 목록·기록 어디에도 없음');
@@ -511,9 +511,9 @@ test('MISS-10/M9: 편집기 Excel 파일도 메타데이터 품목에서 5열만
 test('회귀#4-R/M6·M11 G마켓: 같은 장바구니를 두 번 가져오면 id·사용자 규격이 유지되고 바뀐 장바구니 가격은 반영된다', async () => {
   const storage = createStorage();
   const cart = priceB => gCart([gSeller([gCard({ code: 9951, name: '[테스트] 가위' }), gCard({ code: 9952, name: '[테스트] 자', price: priceB })])]);
-  await importCart(storage, cart('3,000원'), { ids: ['scissors', 'ruler'] });
+  await importCartPipeline(storage, cart('3,000원'), { ids: ['scissors', 'ruler'] });
   await setField(storage, 'scissors', 'option', 'BOX');
-  await importCart(storage, cart('4,000원'), { ids: ['new-1', 'new-2'] });
+  await importCartPipeline(storage, cart('4,000원'), { ids: ['new-1', 'new-2'] });
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, option: item.option, totalPrice: item.totalPrice })), [
     { id: 'scissors', option: 'BOX', totalPrice: 3000 },
     { id: 'ruler', option: 'EA', totalPrice: 4000 }

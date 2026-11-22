@@ -107,11 +107,11 @@ async function setSpec(storage, id, spec) {
 test('SPEC-R1 G마켓: 규격 BOX 저장 후 같은 상품을 다시 가져와도 규격 BOX·기존 id(old-id)·옵션 RED 가 유지된다', async () => {
   const storage = createStorage();
   const html = gCart([gSeller([gCard({ code: 9101, name: '[테스트] 학급 티셔츠', inner: gOpt('RED') })])]);
-  await importCart(storage, html, { ids: ['old-id'] });
+  await importCartPipeline(storage, html, { ids: ['old-id'] });
   assert.deepEqual(pick(productsIn(storage, 'G마켓')[0]), { id: 'old-id', option: 'EA', optionText: 'RED' }, '첫 가져오기');
   await setSpec(storage, 'old-id', 'BOX');
   const doneBefore = await e4Gap(storage);
-  await importCart(storage, gCart([gSeller([gCard({ code: 9101, name: '[테스트] 학급 티셔츠', price: '3,100원', inner: gOpt('RED') })])]), { ids: ['new-id'] }); // E4: 가격을 바꿔 대응 경로 실행
+  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9101, name: '[테스트] 학급 티셔츠', price: '3,100원', inner: gOpt('RED') })])]), { ids: ['new-id'] }); // E4: 가격을 바꿔 대응 경로 실행
   e4Applied(storage, doneBefore, 'SPEC-R1 G마켓');
   const products = productsIn(storage, 'G마켓');
   assert.deepEqual(products.map(pick), [{ id: 'old-id', option: 'BOX', optionText: 'RED' }], '같은 원본 상품은 기존 id·사용자 규격 유지');
@@ -122,10 +122,10 @@ test('SPEC-R1 G마켓: 규격 BOX 저장 후 같은 상품을 다시 가져와�
 test('SPEC-R1 G마켓: 사용자가 규격을 비운 경우(빈 규격)도 다시 가져오기 후 빈 규격·기존 id 가 유지된다 (EA 로 되살리지 않음)', async () => {
   const storage = createStorage();
   const html = gCart([gSeller([gCard({ code: 9102, name: '[테스트] 물풀', inner: gOpt('용량 500ml') })])]);
-  await importCart(storage, html, { ids: ['old-id'] });
+  await importCartPipeline(storage, html, { ids: ['old-id'] });
   await setSpec(storage, 'old-id', '');
   const doneBefore = await e4Gap(storage);
-  await importCart(storage, gCart([gSeller([gCard({ code: 9102, name: '[테스트] 물풀', price: '3,100원', inner: gOpt('용량 500ml') })])]), { ids: ['new-id'] });
+  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9102, name: '[테스트] 물풀', price: '3,100원', inner: gOpt('용량 500ml') })])]), { ids: ['new-id'] });
   e4Applied(storage, doneBefore, 'SPEC-R1 G마켓 빈 규격');
   assert.deepEqual(productsIn(storage, 'G마켓').map(pick), [{ id: 'old-id', option: '', optionText: '용량 500ml' }]);
   assert.equal(productsIn(storage, 'G마켓')[0].totalPrice, 3100, 'E4: 장바구니 값(가격)이 반영되지 않음');
@@ -146,17 +146,21 @@ test('SPEC-R1 11번가: 규격 BOX 저장 후 같은 장바구니 줄을 다시 
 test('SPEC-R1/DEDUP G마켓: 팝업이 읽은 뒤 편집기가 규격만 바꾼 같은 원본 상품을 다시 가져와도 두 줄로 늘지 않고 규격 BOX·기존 id 유지 (N4·N5·N6)', async () => {
   const storage = createStorage();
   const html = gCart([gSeller([gCard({ code: 9103, name: '[테스트] 보드마카', inner: gOpt('검정') })])]);
-  await importCart(storage, html, { ids: ['old-id'] });
+  await importCartPipeline(storage, html, { ids: ['old-id'] });
   const editor = await openEditor(storage);
   const doneBefore = await e4Gap(storage);
-  const popup = await popupOf(storage, gCart([gSeller([gCard({ code: 9103, name: '[테스트] 보드마카', price: '3,100원', inner: gOpt('검정') })])]), { ids: ['new-id'] });
-  storage.delays.push(150); // 팝업 요청 기록 쓰기 지연 → 그사이 편집기 규격 수정이 먼저 적용
-  popup.startImport();
+  // P2 안전 통합: 팝업 버튼 대신 파이프라인 드라이버로 같은 시점(요청 생성 직전 지연 등록 → 20ms 뒤 편집기 수정)을 재현한다.
+  let clicked;
+  const started = new Promise(resolve => { clicked = resolve; });
+  const imported = importViaPipeline(storage, cartOf(gCart([gSeller([gCard({ code: 9103, name: '[테스트] 보드마카', price: '3,100원', inner: gOpt('검정') })])]), 'G마켓', ['new-id']), {
+    onOpen: () => { storage.delays.push(150); clicked(); } // 팝업 요청 기록 쓰기 지연 → 그사이 편집기 규격 수정이 먼저 적용
+  });
+  await started;
   await sleep(20);
   const input = field(editor, 'old-id', 'option');
   editor.type(input, 'BOX');
   editor.commit(input);
-  await popup.settle();
+  await imported;
   await waitFor(() => storage.keys('draftOp:').length === 0);
   e4Applied(storage, doneBefore, 'SPEC-R1/DEDUP');
   const products = productsIn(storage, 'G마켓');
@@ -185,7 +189,7 @@ test('DEDUP G마켓: 같은 쇼핑몰의 다른 판매자(A·B)가 파는 같은
     gSeller([gCard({ code: 9302, name: '[테스트] A4 복사용지' })], 'B')
   ]);
   assert.equal(productsOf(cartOf(html, 'G마켓')).length, 2, '추출 단계에서는 2개');
-  await importCart(storage, html);
+  await importCartPipeline(storage, html);
   assert.equal(productsIn(storage, 'G마켓').length, 2, '판매자 B 품목이 중복으로 제외됨');
 });
 
@@ -227,7 +231,7 @@ test('DEDUP G마켓: 판매자 키가 없는 품목끼리는 이름·가격·규
   const html = page(`<ul>${gCard({ code: 9501, name: '[테스트] 지우개' })}${gCard({ code: 9502, name: '[테스트] 지우개' })}</ul>`);
   const extracted = productsOf(cartOf(html, 'G마켓'));
   assert.deepEqual(extracted.map(item => item.sellerKey), ['gm-unverified', 'gm-unverified'], '전제: 판매자 키 없음');
-  await importCart(storage, html);
+  await importCartPipeline(storage, html);
   assert.equal(productsIn(storage, 'G마켓').length, 2, '서로 다른 상품 번호가 이름·가격으로 합쳐짐');
 });
 
@@ -294,9 +298,9 @@ test('P2-2 회귀(결정 ③ B·Q4): 다시 가져오면 체크 해제한 G마�
     gCard({ code: 9801, name: '[테스트] 상품 A' }),
     gCard({ code: 9802, name: '[테스트] 상품 B', checked: checkedB })
   ])]);
-  await importCart(storage, cart(true));
+  await importCartPipeline(storage, cart(true));
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.name), ['[테스트] 상품 A', '[테스트] 상품 B']);
-  await importCart(storage, cart(false));
+  await importCartPipeline(storage, cart(false));
   assert.deepEqual(productsIn(storage, 'G마켓').filter(item => !item.excluded).map(item => item.name), ['[테스트] 상품 A'], '활성 품목은 상품 A 뿐');
   const b = productsIn(storage, 'G마켓').find(item => item.name === '[테스트] 상품 B');
   assert.equal(b?.excluded?.reason, 'unchecked', '체크 해제한 상품 B 가 Excel 제외 상태로 보존되지 않음');

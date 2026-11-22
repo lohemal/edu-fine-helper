@@ -266,10 +266,12 @@ async function openPopup(storage, extraction, { url = 'https://cart.gmarket.co.k
 //  제품 코드 그대로의 요청 생성(popup.js buildImportOp) → DraftStore.submit(background 조정자) → 저장 경로를 타게 한다.
 //  - 팝업 페이지 안 함수만 쓴다(테스트 하네스 밖 사용자 경로·메시지 API 를 만들지 않음).
 //  - 반환 문구는 팝업 클릭 처리와 같은 분기(terminalMessage / 저장 실패 / 대기)다. 팝업 열기 기본값(openPopup)은 바꾸지 않는다.
-async function importViaPipeline(storage, extraction, { url } = {}) {
+//  - onOpen: 팝업을 연 뒤 요청 생성 직전(팝업에서 버튼을 누르는 시점)에 동기로 부른다 — 기존 popupOf+startImport 경합 테스트의 시점 재현용.
+async function importViaPipeline(storage, extraction, { url, onOpen } = {}) {
   const popup = await openPopup(storage, extraction, url ? { url } : undefined);
   const w = popup.window;
   let text;
+  if (onOpen) onOpen();
   try {
     const before = await w.DraftStore.readRaw();
     const op = await w.buildImportOp(clone(extraction), before);
