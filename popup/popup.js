@@ -25,7 +25,7 @@ async function refresh() {
   $('review').textContent = draft.items.length ? reviewSummary(draft.items) : '';
 }
 async function init() {
-  // 가져오기 버튼은 popup.html 에서 비활성으로 시작하고, 탭과 쇼핑몰을 확인한 뒤에만 활성화한다.
+  // 가져오기 버튼은 popup.html 에서 비활성으로 시작하고, 탭·쇼핑몰 확인과 저장소 초기화가 모두 끝난 뒤에만 활성화한다.
   try {
     [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   } catch {
@@ -35,14 +35,20 @@ async function init() {
   const url = tabKnown ? currentTab.url || '' : '';
   const mall = /^https:\/\/([^.]+\.)?gmarket\.(co\.kr|com)\//i.test(url) ? 'G마켓'
     : /^https:\/\/([^.]+\.)?11st\.co\.kr\//i.test(url) ? '11번가' : '';
+  // 저장된 목록 요약까지 불러온 뒤에만 가져오기를 허용한다. 실패하면 비활성 그대로 두고 안내한다.
+  try {
+    await refresh();
+  } catch {
+    $('siteStatus').textContent = '저장된 목록을 불러오지 못했습니다. 팝업을 닫았다가 다시 열어 주세요.';
+    return;
+  }
   currentMall = mall;
   importReady = Boolean(mall);
   $('siteStatus').textContent = !tabKnown ? '현재 탭을 확인하지 못했습니다. 장바구니 페이지에서 팝업을 다시 열어 주세요.'
     : mall === BLOCKED_MALL ? 'G마켓 장바구니 가져오기는 일시 중단되었습니다.'
-    : mall ? `${mall} 페이지가 확인되었습니다.` : 'G마켓 또는 11번가 장바구니에서 실행해 주세요.';
+    : mall ? `${mall} 페이지가 확인되었습니다.` : '11번가 장바구니에서 실행해 주세요.';
   $('extractBtn').textContent = mall === BLOCKED_MALL ? 'G마켓 장바구니 가져오기 (일시 중단)' : mall ? `${mall} 장바구니 가져오기` : '장바구니 가져오기';
   $('extractBtn').disabled = !importReady;
-  await refresh();
 }
 function message(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : ''; }
 async function requestCart(tabId) {
