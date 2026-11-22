@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { extract, ELEVENST } = require('./helpers/dom');
 const {
-  createStorage, openEditor, openPopup, extraction, product, seedDraft, waitFor
+  createStorage, openEditor, openPopup, extraction, product, seedDraft, waitFor, importViaPipeline
 } = require('./helpers/editor-page');
 
 const page = body => `<!doctype html><html lang="ko"><body>${body}</body></html>`;
@@ -107,11 +107,12 @@ test('P2-1R G마켓: 옵션 행 자체가 옵션 영역이면 행 안의 "수량
 
 test('P2-1R: 같은 가격의 다른 옵션 품목은 팝업 가져오기 후에도 둘 다 남고, 새로고침 후 옵션·규격이 유지된다', async () => {
   const storage = createStorage();
-  const popup = await openPopup(storage, extraction('G마켓', [
+  // P2 안전 통합: G마켓 고유 기능 — 정책 검사만 건너뛰는 파이프라인 드라이버(요청 생성·조정자·저장은 제품 코드)
+  const imported = importViaPipeline(storage, extraction('G마켓', [
     product('r', '티셔츠', 'G마켓', { optionText: '색상: 빨강', totalPrice: 3000 }),
     product('b', '티셔츠', 'G마켓', { optionText: '색상: 파랑', totalPrice: 3000 })
   ]));
-  assert.match(await popup.importCart(), /2개 품목을 저장했습니다/);
+  assert.match(await imported, /2개 품목을 저장했습니다/);
   const editor = await openEditor(storage);
   const input = editor.rows()[0].querySelector('[data-field="option"]');
   editor.type(input, '1벌');

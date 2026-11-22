@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { extract, ELEVENST } = require('./helpers/dom');
-const { createStorage, openEditor, openPopup, conflictRecords, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
+const { createStorage, openEditor, openPopup, importViaPipeline, conflictRecords, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
 
 const page = body => `<!doctype html><html lang="ko"><body>${body}</body></html>`;
 
@@ -51,6 +51,13 @@ function cartOf(html, mall, ids) {
 }
 const popupOf = (storage, html, { mall = 'G마켓', ids } = {}) =>
   openPopup(storage, cartOf(html, mall, ids), mall === '11번가' ? { url: ELEVENST.url } : undefined);
+// P2 안전 통합(사용자 승인 2026-11-22): G마켓 고유 기능 종단 테스트용 — 팝업 화면의 쇼핑몰 정책 검사만 건너뛰고
+//  제품 코드 그대로의 요청 생성(buildImportOp)·조정자·저장 경로로 가져온다(importCart 와 같은 인자·반환).
+async function importCartPipeline(storage, html, { mall = 'G마켓', ids } = {}) {
+  const message = await importViaPipeline(storage, cartOf(html, mall, ids), mall === '11번가' ? { url: ELEVENST.url } : {});
+  await waitFor(() => storage.keys('draftOp:').length === 0);
+  return message;
+}
 async function importCart(storage, html, options) {
   const popup = await popupOf(storage, html, options);
   const message = await popup.importCart();
@@ -435,9 +442,9 @@ test('D5: 명시 확인 후에는 읽은 상품만 제한 적용 — A 가격 �
 
 test('D5/SI9: 같은 쇼핑몰의 완전 추출이 오면 S3 상태가 해제되고 Excel 이 허용된다', async () => {
   const storage = await d5Setup();
-  await importCart(storage, partialCart({ unreadableB: true }));
+  await importCartPipeline(storage, partialCart({ unreadableB: true }));
   assert.equal(importState(storage), 'incomplete', '전제: S3');
-  await importCart(storage, partialCart());
+  await importCartPipeline(storage, partialCart());
   assert.equal(importState(storage), undefined);
   assert.equal((await exportFiles(storage)).length, 1);
 });

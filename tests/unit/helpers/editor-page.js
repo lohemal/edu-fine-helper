@@ -261,6 +261,35 @@ async function openPopup(storage, extraction, { url = 'https://cart.gmarket.co.k
     close() { for (const fn of ownListeners) storage.listeners.delete(fn); }
   };
 }
+// P2 안전 통합(사용자 승인 2026-11-22): 가져오기 파이프라인 드라이버.
+//  G마켓 고유 기능 종단 테스트(유형 A)가 팝업 화면의 쇼핑몰 정책 검사(MALL_IMPORT_POLICY)만 건너뛰고
+//  제품 코드 그대로의 요청 생성(popup.js buildImportOp) → DraftStore.submit(background 조정자) → 저장 경로를 타게 한다.
+//  - 팝업 페이지 안 함수만 쓴다(테스트 하네스 밖 사용자 경로·메시지 API 를 만들지 않음).
+//  - 반환 문구는 팝업 클릭 처리와 같은 분기(terminalMessage / 저장 실패 / 대기)다. 팝업 열기 기본값(openPopup)은 바꾸지 않는다.
+async function importViaPipeline(storage, extraction, { url } = {}) {
+  const popup = await openPopup(storage, extraction, url ? { url } : undefined);
+  const w = popup.window;
+  let text;
+  try {
+    const before = await w.DraftStore.readRaw();
+    const op = await w.buildImportOp(clone(extraction), before);
+    const request = { ...op, requestId: w.DraftStore.newRequestId(), createdAt: new Date().toISOString() };
+    let applied;
+    try {
+      applied = await w.DraftStore.submit(request);
+    } catch (error) {
+      throw new Error(`저장 실패: 가져온 품목을 저장하지 못했습니다(${error.message}). 다시 시도해 주세요.`);
+    }
+    const settled = w.terminalMessage(applied);
+    text = settled ? settled.text : applied.status === 'error'
+      ? `저장 실패: 백그라운드에서 적용하지 못했습니다(${applied.error || '저장소 오류'}). 요청은 보관되어 자동으로 다시 시도합니다. 다시 시도 버튼을 눌러도 중복 저장되지 않습니다.`
+      : '아직 처리되지 않았습니다 — 요청은 보관되었고 백그라운드 처리를 기다리는 중입니다. 다시 시도해도 중복 저장되지 않습니다.';
+  } catch (error) {
+    text = error.message;
+  }
+  popup.close();
+  return text;
+}
 // P2-2d3 d3-1(E10, 사용자 승인 2026-11-20): 정상 합성 추출 결과에 실제 추출기 coverage 구조의 최소 완전 판독 근거를 붙인다
 //  (content/extractors/gmarket.js·elevenst.js 의 coverage 필드와 같은 이름). origin 은 붙이지 않는다. { coverage: null } 이면 coverage 없음.
 const syntheticCoverage = items => {
@@ -295,4 +324,4 @@ async function waitFor(check, timeout = 3000, step = 10) {
   return false;
 }
 
-module.exports = { createStorage, startWorker, openEditor, openPopup, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, clone, waitFor };
+module.exports = { createStorage, startWorker, openEditor, openPopup, importViaPipeline, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, clone, waitFor };

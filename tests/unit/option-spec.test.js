@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadUtils, extractFixture, productsOf, ELEVENST } = require('./helpers/dom');
 const {
-  createStorage, openEditor, openPopup, extraction, product, conflictRecords, seedDraft, P1_ITEMS, sleep, waitFor
+  createStorage, openEditor, openPopup, extraction, product, conflictRecords, seedDraft, P1_ITEMS, sleep, waitFor, importViaPipeline
 } = require('./helpers/editor-page');
 
 const itemOf = (storage, id) => storage.data.draft.items.find(item => item.id === id);
@@ -133,11 +133,12 @@ test('P2-1: 11번가 옵션 표시를 읽고, 옵션 없는 상품은 비워 둔
 // ---- 팝업 → background 저장 -----------------------------------------------------------
 test('P2-1: 팝업 가져오기에서 같은 이름·같은 금액의 다른 옵션 상품을 하나로 합치지 않는다', async () => {
   const storage = createStorage();
-  const popup = await openPopup(storage, extraction('G마켓', [
+  // P2 안전 통합: G마켓 고유 기능 — 정책 검사만 건너뛰는 파이프라인 드라이버(요청 생성·조정자·저장은 제품 코드)
+  const imported = importViaPipeline(storage, extraction('G마켓', [
     product('r', '티셔츠', 'G마켓', { optionText: '색상: 빨강', totalPrice: 3000 }),
     product('b', '티셔츠', 'G마켓', { optionText: '색상: 파랑', totalPrice: 3000 })
   ]));
-  assert.match(await popup.importCart(), /2개 품목을 저장했습니다/);
+  assert.match(await imported, /2개 품목을 저장했습니다/);
   assert.deepEqual(storage.data.draft.items.map(item => item.optionText), ['색상: 빨강', '색상: 파랑']);
 });
 

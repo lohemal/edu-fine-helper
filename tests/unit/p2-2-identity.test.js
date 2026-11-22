@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { extract, ELEVENST } = require('./helpers/dom');
-const { createStorage, openEditor, openPopup, conflictRecords, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
+const { createStorage, openEditor, openPopup, importViaPipeline, conflictRecords, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
 
 const page = body => `<!doctype html><html lang="ko"><body>${body}</body></html>`;
 const ELEVENST_URL = ELEVENST.url;
@@ -54,6 +54,13 @@ function cartOf(html, mall, ids) {
 }
 const popupOf = (storage, html, { mall = 'G마켓', ids } = {}) =>
   openPopup(storage, cartOf(html, mall, ids), mall === '11번가' ? { url: ELEVENST_URL } : undefined);
+// P2 안전 통합(사용자 승인 2026-11-22): G마켓 고유 기능 종단 테스트용 — 팝업 화면의 쇼핑몰 정책 검사만 건너뛰고
+//  제품 코드 그대로의 요청 생성(buildImportOp)·조정자·저장 경로로 가져온다(importCart 와 같은 인자·반환).
+async function importCartPipeline(storage, html, { mall = 'G마켓', ids } = {}) {
+  const message = await importViaPipeline(storage, cartOf(html, mall, ids), mall === '11번가' ? { url: ELEVENST_URL } : {});
+  await waitFor(() => storage.keys('draftOp:').length === 0);
+  return message;
+}
 async function importCart(storage, html, options) {
   const popup = await popupOf(storage, html, options);
   const message = await popup.importCart();
@@ -200,7 +207,7 @@ test('DEDUP 회귀 G마켓: 같은 판매자·같은 상품의 다른 옵션(같
     <div class="box__option-item"><span class="text__option">색상: 빨강</span><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">3,000원</span></div></div>
     <div class="box__option-item"><span class="text__option">색상: 파랑</span><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">3,000원</span></div></div>
   </li>`])]);
-  await importCart(storage, html);
+  await importCartPipeline(storage, html);
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.optionText), ['색상: 빨강', '색상: 파랑']);
 });
 
@@ -254,7 +261,7 @@ test('OPT-R1 G마켓: 옵션별 행의 옵션 영역에 수량 입력란이 있�
   const html = gCart([gSeller([`<li class="cart--basket_item"><input type="checkbox" checked>
     <a class="link__item" href="https://item.gmarket.co.kr/Item?goodscode=9603">[테스트] 티셔츠</a>${row('빨강')}${row('파랑')}</li>`])]);
   const storage = createStorage();
-  await importCart(storage, html);
+  await importCartPipeline(storage, html);
   assert.equal(productsIn(storage, 'G마켓').length, 2, '옵션별 품목이 하나로 합쳐짐');
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.optionText), ['색상: 빨강', '색상: 파랑'], '저장된 옵션');
 });
@@ -304,7 +311,7 @@ test('P2-2 회귀: 같은 장바구니를 그대로 다시 가져와도 품목�
   const g = gCart([gSeller([gCard({ code: 9901, name: '[테스트] 가위' }), gCard({ code: 9902, name: '[테스트] 자' })])]);
   const e = eCart([eSeller([eItem({ seq: 1201, product: 8201, name: '[테스트] 칼' })])]);
   for (let round = 0; round < 2; round++) {
-    await importCart(storage, g);
+    await importCartPipeline(storage, g);
     await importCart(storage, e, { mall: '11번가' });
   }
   assert.equal(productsIn(storage, 'G마켓').length, 2);

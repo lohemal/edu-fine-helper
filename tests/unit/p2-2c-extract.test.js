@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { extract, loadUtils, ELEVENST } = require('./helpers/dom');
-const { createStorage, openPopup, openEditor, seedDraft, waitFor } = require('./helpers/editor-page');
+const { createStorage, openPopup, openEditor, importViaPipeline, seedDraft, waitFor } = require('./helpers/editor-page');
 
 const page = body => `<!doctype html><html lang="ko"><body>${body}</body></html>`;
 const isShippingRow = item => item.name === '배송비';
@@ -202,9 +202,8 @@ test('P2-2c/2 11번가: 같은 상품·옵션의 두 장바구니 줄은 basket_
 test('P2-2c/2 팝업은 추출 coverage 를 가져오기 요청에 그대로 담고, 저장된 품목에 origin·extracted 가 남는다', async () => {
   const storage = createStorage();
   const result = g(gCart([gSeller([gCard({ code: 9141, name: '[테스트] 팝업 상품' })])]));
-  const popup = await openPopup(storage, { ok: true, ...result });
-  await popup.importCart();
-  popup.close();
+  // P2 안전 통합: G마켓 고유 기능 — 팝업과 같은 요청 생성 함수(buildImportOp)로 만든 요청을 조정자에 제출(정책 검사만 건너뜀)
+  await importViaPipeline(storage, { ok: true, ...result });
   await waitFor(() => storage.keys('draftOp:').length === 0);
   const opWrite = storage.writes.flatMap(write => Object.entries(write)).find(([key, value]) => key.startsWith('draftOp:') && value.type === 'import');
   // 쓰기 기록은 팝업 창(jsdom)의 객체 참조이므로 순수 데이터로 바꿔 비교한다.

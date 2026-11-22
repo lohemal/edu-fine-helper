@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { extract, loadUtils, ELEVENST } = require('./helpers/dom');
-const { createStorage, openEditor, openPopup, conflictRecords, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
+const { createStorage, openEditor, openPopup, importViaPipeline, conflictRecords, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
 
 const page = body => `<!doctype html><html lang="ko"><body>${body}</body></html>`;
 
@@ -59,6 +59,13 @@ function cartOf(html, mall, ids) {
 }
 const popupOf = (storage, html, { mall = 'G마켓', ids } = {}) =>
   openPopup(storage, cartOf(html, mall, ids), mall === '11번가' ? { url: ELEVENST.url } : undefined);
+// P2 안전 통합(사용자 승인 2026-11-22): G마켓 고유 기능 종단 테스트용 — 팝업 화면의 쇼핑몰 정책 검사만 건너뛰고
+//  제품 코드 그대로의 요청 생성(buildImportOp)·조정자·저장 경로로 가져온다(importCart 와 같은 인자·반환).
+async function importCartPipeline(storage, html, { mall = 'G마켓', ids } = {}) {
+  const message = await importViaPipeline(storage, cartOf(html, mall, ids), mall === '11번가' ? { url: ELEVENST.url } : {});
+  await waitFor(() => storage.keys('draftOp:').length === 0);
+  return message;
+}
 async function importCart(storage, html, options) {
   const popup = await popupOf(storage, html, options);
   const message = await popup.importCart();
@@ -116,7 +123,7 @@ test('MISS-1/NEW-H4 G마켓 legacy: URL 상품 번호·옵션이 1:1 로 맞는 
   const storage = createStorage(seedDraft([
     { id: 'legacy-1', selected: true, name: '[테스트] 학급 티셔츠', option: 'BOX', optionText: 'RED', quantity: 1, totalPrice: 3000, source: 'G마켓', sellerKey: 'gm-group-1', url: 'https://item.gmarket.co.kr/Item?goodscode=9101' }
   ]));
-  await importCart(storage, gCart([gSeller([gCard({ code: 9101, name: '[테스트] 학급 티셔츠', inner: gOpt('RED') })])]), { ids: ['new-id'] });
+  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9101, name: '[테스트] 학급 티셔츠', inner: gOpt('RED') })])]), { ids: ['new-id'] });
   assert.deepEqual(productsIn(storage, 'G마켓').map(pick), [{ id: 'legacy-1', option: 'BOX', optionText: 'RED' }]);
 });
 
@@ -124,7 +131,7 @@ test('MISS-1/M1 G마켓 legacy: 보조 대응이 안 되는(URL 없음) 규격 B
   const storage = createStorage(seedDraft([
     { id: 'legacy-2', selected: true, name: '[테스트] 학급 티셔츠', option: 'BOX', quantity: 1, totalPrice: 3000, source: 'G마켓', url: '' }
   ]));
-  await importCart(storage, gCart([gSeller([gCard({ code: 9102, name: '[테스트] 학급 티셔츠' })])]));
+  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9102, name: '[테스트] 학급 티셔츠' })])]));
   const inList = (storage.data.draft.items || []).some(item => item.option === 'BOX');
   assert.ok(inList || /"option":"BOX"/.test(recordsText(storage)), '사용자 규격 BOX 가 목록·백업·검토 기록 어디에도 없음(조용한 삭제)');
 });
@@ -217,8 +224,8 @@ test('MISS-4/S1 G마켓: 같은 묶음 줄 수가 2→1 로 바뀌면(어느 줄
 
 test('MISS-4/S1 G마켓: 식별 확인(S1)이 남아 있으면 Excel 을 만들지 않는다', async () => {
   const storage = createStorage();
-  await importCart(storage, twinRows([{ option: '색상: 빨강' }, { option: '색상: 빨강' }]), { ids: ['row-a', 'row-b'] });
-  await importCart(storage, twinRows([{ option: '색상: 빨강' }]));
+  await importCartPipeline(storage, twinRows([{ option: '색상: 빨강' }, { option: '색상: 빨강' }]), { ids: ['row-a', 'row-b'] });
+  await importCartPipeline(storage, twinRows([{ option: '색상: 빨강' }]));
   const editor = await openEditor(storage);
   editor.click(editor.$('exportBtn'));
   await sleep(300);
@@ -232,10 +239,10 @@ test('MISS-4/M3/S3 G마켓: 한 상품의 가격을 읽지 못한 불완전 추�
     gCard({ code: 9501, name: '[테스트] 상품 A' }),
     gCard({ code: 9502, name: '[테스트] 상품 B', priceHtml: unreadable ? '<div class="box__info">가격 정보를 불러오는 중</div>' : undefined })
   ])]);
-  await importCart(storage, cards(false), { ids: ['item-a', 'item-b'] });
+  await importCartPipeline(storage, cards(false), { ids: ['item-a', 'item-b'] });
   const second = cartOf(cards(true), 'G마켓');
   assert.equal(productsOf(second).length, 1, '전제: 두 번째 추출에서 상품 B 를 읽지 못함');
-  await importCart(storage, cards(true));
+  await importCartPipeline(storage, cards(true));
   assert.ok(productsIn(storage, 'G마켓').some(item => item.id === 'item-b'), '불완전 추출에서 읽지 못한 기존 품목 B 를 삭제(M3)');
   assert.equal(storage.data.draft.importStatus?.['G마켓']?.state, 'incomplete', 'S3 상태(importStatus) 없음');
   assert.deepEqual(identityReviews(storage), [], 'S3 를 식별 확인(S1)으로 섞음');
