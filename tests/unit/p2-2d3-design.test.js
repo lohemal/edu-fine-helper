@@ -3,7 +3,7 @@
 // 관측 간격은 B③ apply 경로(≥ 1,200ms)를 보장하도록 요청의 extractedAt 을 직접 정한다(실시간 대기 없음). 모든 DOM 은 합성(G0 미검증).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { extract } = require('./helpers/dom');
+const { extract, ELEVENST } = require('./helpers/dom');
 const { createStorage, openPopup, seedDraft, waitFor } = require('./helpers/editor-page');
 
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -16,6 +16,12 @@ const gRows = ({ code, name, rows }) => `<li class="cart--basket_item"><input ty
     ${rows.map(price => `<div class="box__option-item"><span class="text__option">색상: 빨강</span><input class="text__count" value="1"><div class="box__price-seller"><span class="text__value">${price}</span></div></div>`).join('')}</li>`;
 const gSeller = (cards, seller = 'A') => `<div class="box__seller-group" data-seller="${seller}"><div class="box__seller-info"><span class="text__seller">판매자${seller}</span> <span class="text__delivery">배송비 2,500원</span></div><ul>${cards.join('')}</ul></div>`;
 const gCart = sellers => page(`<div class="box__cart">${sellers.join('')}</div>`);
+// P2 안전 통합(사용자 승인 2026-11-22): 팝업 생산자(요청 생성) 테스트의 11번가 운반용 — gCard·gSeller·gCart 와 같은 상품·선택 상태·가격·배송비
+const eCard = ({ seq, product, name, price = '3,000', checked = true }) => `<li class="prd_item"><input type="checkbox"${checked ? ' checked' : ''}>
+    <div class="prd_name"><a href="https://www.11st.co.kr/products/${product}" name="${name}" data-log-body='{"basket_sequence":"${seq}","content_name":"${name}"}'>${name}</a></div>
+    <input class="input_count_modify" name="qty_${seq}" value="1" data-log-body='{"basket_sequence":"${seq}","order_quantity":"1"}'>
+    <div id="price_box_s1_sale_price"><i class="number">${price}</i>원</div></li>`;
+const eCart = cards => page(`<div class="seller_box"><ul>${cards.join('')}</ul><div class="delivery"><span>배송비</span> <span id="delivery_fee_sum_s1">2,500원</span></div></div>`);
 
 const settle = storage => waitFor(() => storage.keys('draftOp:').length === 0);
 async function storeClient(storage) { const popup = await openPopup(storage, { ok: true, mall: 'G마켓', items: [] }); return popup.window.DraftStore; }
@@ -52,18 +58,18 @@ async function firstImport(html, tag = 'first') {
 }
 
 // ---- 대상 2·Q3·Q4: popup 요청 계약(seen·complete·같은 관측 스냅샷) — d3-1 popup 구현 대상 ----
-async function popupOp(html, mall = 'G마켓') {
+async function popupOp(html, mall = 'G마켓', options) { // P2 안전 통합: options(ELEVENST)로 추출·팝업 주소 지정, 기본값 그대로
   const storage = createStorage();
-  const popup = await openPopup(storage, { ok: true, ...extract(html) });
+  const popup = await openPopup(storage, { ok: true, ...extract(html, options) }, options);
   await popup.importCart();
   popup.close();
   const write = storage.writes.find(w => Object.keys(w).some(key => key.startsWith('draftOp:') && w[key]?.type === 'import'));
   return write && Object.entries(write).find(([key]) => key.startsWith('draftOp:'))[1];
 }
 test('P2DE-D3-POPUP-SEEN-SNAPSHOT (Q3·Q4·R10-I14): 팝업 가져오기 요청은 같은 관측에서 만든 seen(선택·미선택 전체의 식별 필드+선택 여부만)·items(선택 품목)·complete 를 담는다', async () => {
-  const html = gCart([gSeller([gCard({ code: 9301, name: '[테스트] 가위' }), gCard({ code: 9302, name: '[테스트] 자', checked: false })])]);
-  const ex = extract(html);
-  const op = await popupOp(html);
+  const html = eCart([eCard({ seq: 9301, product: 79301, name: '[테스트] 가위' }), eCard({ seq: 9302, product: 79302, name: '[테스트] 자', checked: false })]); // P2 안전 통합: 11번가 운반
+  const ex = extract(html, ELEVENST);
+  const op = await popupOp(html, '11번가', ELEVENST);
   assert.ok(op, '전제: 가져오기 요청 기록');
   assert.ok(Array.isArray(op.seen), '요청에 seen 이 없음(체크 해제와 부재를 구분할 수 없음)');
   assert.deepEqual(clone(op.seen), seenOf(ex), 'seen 이 같은 관측(추출 결과)의 식별 필드·선택 여부와 다름'); // 팝업 realm 배열을 값 기준 복사(순서·중복·필드 유지) 후 비교
@@ -76,11 +82,11 @@ test('P2DE-D3-POPUP-SEEN-SNAPSHOT (Q3·Q4·R10-I14): 팝업 가져오기 요청�
   assert.equal(op.complete, ex.coverage?.complete === true, 'complete 가 coverage 완전 판독 근거와 다름');
 });
 test('P2DE-D3-POPUP-COMPLETE-NEEDS-EVIDENCE (Q4·G-R1): 완전 판독 근거(coverage.complete === true)가 없으면 complete 는 true 가 아니고 partial:preview 로 보낸다(G0 전 완전 판독 추정 금지)', async () => {
-  const html = gCart([gSeller([gCard({ code: 9311, name: '[테스트] 풀' })])]);
+  const html = eCart([eCard({ seq: 9311, product: 79311, name: '[테스트] 풀' })]); // P2 안전 통합: 11번가 운반
   const storage = createStorage();
-  const ex = extract(html);
+  const ex = extract(html, ELEVENST);
   delete ex.coverage; // 판독 근거 없음
-  const popup = await openPopup(storage, { ok: true, ...ex });
+  const popup = await openPopup(storage, { ok: true, ...ex }, ELEVENST);
   await popup.importCart();
   popup.close();
   const write = storage.writes.find(w => Object.keys(w).some(key => key.startsWith('draftOp:') && w[key]?.type === 'import'));
@@ -343,17 +349,18 @@ test('P2DE-D3-1-HASH-MISMATCH 대조 (B①): 적용된 신규 형식 요청과 �
   assert.deepEqual(clone(storage.data.draft.items), items, '품목이 바뀜');
 });
 test('P2DE-D3-1-POPUP-COMPLETE-PRODUCER (Q3·Q4): 완전 판독 근거가 있으면 팝업 요청은 seen(배열)·complete:true 를 담고 partial 은 없다(생산자는 항상 신규 형식)', async () => {
-  const op = await popupOp(D31_CART());
+  const op = await popupOp(eCart([eCard({ seq: 9401, product: 79401, name: '[테스트] 볼펜' })]), '11번가', ELEVENST); // P2 안전 통합: D31_CART 와 같은 상품 1개를 11번가로 운반
   assert.ok(op, '전제: 요청 기록');
   assert.ok(Array.isArray(op.seen), 'seen 없음');
   assert.equal(op.complete, true);
   assert.equal(op.partial, undefined);
 });
 test('P2DE-D3-1-POPUP-SNAPSHOT-TWO-CLICKS (R10-I14·B③ Q8): 가져오기를 연달아 눌러 추출 결과가 달라져도 저장되는 요청의 seen·items·oh 는 한 추출 결과에서 나온 것이다', async () => {
-  const exA = { ok: true, ...extract(gCart([gSeller([gCard({ code: 9411, name: '[테스트] A 상품' })])])) };
-  const exB = { ok: true, ...extract(gCart([gSeller([gCard({ code: 9412, name: '[테스트] B 상품' }), gCard({ code: 9413, name: '[테스트] B 둘째', checked: false })])])) };
+  // P2 안전 통합: 11번가 운반(같은 상품 수·선택 상태)
+  const exA = { ok: true, ...extract(eCart([eCard({ seq: 9411, product: 79411, name: '[테스트] A 상품' })]), ELEVENST) };
+  const exB = { ok: true, ...extract(eCart([eCard({ seq: 9412, product: 79412, name: '[테스트] B 상품' }), eCard({ seq: 9413, product: 79413, name: '[테스트] B 둘째', checked: false })]), ELEVENST) };
   const storage = createStorage();
-  const popup = await openPopup(storage, exA);
+  const popup = await openPopup(storage, exA, ELEVENST);
   let n = 0;
   popup.window.chrome.tabs.sendMessage = async () => clone(n++ % 2 ? exB : exA);
   popup.startImport(); popup.startImport();
