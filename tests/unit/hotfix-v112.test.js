@@ -197,9 +197,9 @@ test('경고: G마켓 행을 편집해도 표시가 유지되고 출처는 바�
 });
 
 // ===== B. 차등 검증: 배포본(base) = 핫픽스(work) =========================================
-async function popupImportRun(read, { seed, tab, ext, sendMessageError }) {
+async function popupImportRun(read, { seed, tab, ext, sendMessageError, sendMessageFailOnce }) {
   const storage = createStorage(seed);
-  const popup = await openPopup(read, storage, { tab, extraction: ext, sendMessageError });
+  const popup = await openPopup(read, storage, { tab, extraction: ext, sendMessageError, sendMessageFailOnce });
   const view = popup.view();
   const message = await popup.click();
   return { view: { itemCount: view.itemCount, total: view.total, btnText: view.btnText, siteStatus: view.siteStatus, disabled: view.disabled }, message, messageClass: popup.messageClass(), bytes: storage.bytes(), writes: storage.writes.length, calls: popup.calls };
@@ -228,6 +228,18 @@ test('차등: 11번가 content script 미연결 시 추출기 주입 경로 (배
   assert.deepEqual(b, a);
   assert.equal(a.calls.executeScript, 1);
 });
+test('차등: 11번가 content script 미연결 → 추출기 주입 → 재시도 성공·저장 (배포본과 동일)', async () => {
+  const opts = { seed: SEED(), tab: TABS.elevenst, ext: ELEVENST_CASES['새 품목·중복 제외·기존 11번가 교체'](), sendMessageFailOnce: 'Could not establish connection. Receiving end does not exist.' };
+  const a = await popupImportRun(base, opts);
+  const b = await popupImportRun(work, { ...opts, seed: SEED(), ext: ELEVENST_CASES['새 품목·중복 제외·기존 11번가 교체']() });
+  assert.deepEqual(b, a);
+  assert.equal(a.calls.executeScript, 1, '추출기 주입 1회');
+  assert.equal(a.calls.tabsSendMessage, 2, '주입 후 재요청');
+  assert.match(a.message, /품목을 저장했습니다/);
+  assert.equal(a.writes, 1, '저장 1회');
+  assert.ok(JSON.parse(a.bytes).draft.items.some(i => i.name === '새 11번가 상품'), '재시도 결과 저장');
+});
+
 test('차등: 빈 저장소에서 11번가 가져오기 (배포본과 동일)', async () => {
   const ext = ELEVENST_CASES['새 품목·중복 제외·기존 11번가 교체'];
   const a = await popupImportRun(base, { seed: {}, tab: TABS.elevenst, ext: ext() });

@@ -79,7 +79,8 @@ function makePage(read, htmlFile, url) {
 
 // ---- 팝업 ----------------------------------------------------------------------------
 // opts.tab: 활성 탭({id,url}) 또는 함수(→ 약속). opts.extraction: content script 응답.
-async function openPopup(read, storage, { tab, extraction, sendMessageError } = {}) {
+// opts.sendMessageError: 모든 tabs.sendMessage 가 이 오류로 실패. opts.sendMessageFailOnce: 첫 호출만 실패(추출기 주입 후 재시도 성공 경로).
+async function openPopup(read, storage, { tab, extraction, sendMessageError, sendMessageFailOnce } = {}) {
   const window = makePage(read, 'popup/popup.html', 'https://extension.test/popup/popup.html');
   const calls = { tabsQuery: 0, tabsSendMessage: 0, executeScript: 0, runtimeSendMessage: 0 };
   const query = deferred();
@@ -88,7 +89,12 @@ async function openPopup(read, storage, { tab, extraction, sendMessageError } = 
     storage: { local: { get: k => storage.get(k), set: v => storage.set(v), remove: k => storage.remove(k) } },
     tabs: {
       query: () => { calls.tabsQuery++; return typeof tab === 'function' ? tab() : query.promise; },
-      sendMessage: async () => { calls.tabsSendMessage++; if (sendMessageError) throw new Error(sendMessageError); return clone(extraction); }
+      sendMessage: async () => {
+        calls.tabsSendMessage++;
+        if (sendMessageError) throw new Error(sendMessageError);
+        if (sendMessageFailOnce && calls.tabsSendMessage === 1) throw new Error(sendMessageFailOnce);
+        return clone(extraction);
+      }
     },
     scripting: { executeScript: async () => { calls.executeScript++; } },
     runtime: { sendMessage: async () => { calls.runtimeSendMessage++; return { ok: true }; } }
