@@ -455,19 +455,35 @@
   };
   const gcNorm = value => String(value ?? '').replace(/\s+/g, ' ').trim();
   const gcKids = (element, selector) => [...element.children].filter(child => child.matches(selector));
+  // 숨김 판정(C12: CSS 숨김·복제 구별 불가 → fail-closed). 계약 §12 의 표시 정책:
+  //  ① 속성 숨김(hidden·aria-hidden="true"): element 부터 stop 직전까지
+  //  ② 자손이 되돌릴 수 없는 CSS 숨김: element 와 문서 끝까지 모든 조상의 계산값 display:none · content-visibility:hidden · opacity:0
+  //     (content-visibility:hidden 은 자기 내용을, opacity 는 곱해져 자손 전체를 숨긴다 — Codex impl4 Medium)
+  //  ③ visibility 는 상속·재정의되므로 element 자신의 계산값(cascade 결과)만 본다(Codex impl4 Low: 자식 visible 재정의 과잉 차단 방지)
+  //  ④ 박스 크기 0(B.visible)
+  //  그 밖(화면 밖 배치·clip-path·transform 축소·글자색 등)은 일반적으로 열거할 수 없어 잔여 위험으로 계약에 명시한다.
+  const gcContentVisibility = style => String((typeof style.getPropertyValue === 'function' ? style.getPropertyValue('content-visibility') : '') || style.contentVisibility || '');
+  const gcCssHiddenOne = node => {
+    const style = getComputedStyle(node);
+    const contentVisibility = gcContentVisibility(style);
+    return style.display === 'none' || contentVisibility.trim() === 'hidden' || (style.opacity !== '' && Number.parseFloat(style.opacity) === 0);
+  };
   const gcHidden = (element, stop) => {
     for (let node = element; node && node !== stop; node = node.parentElement) {
-      if (node.hidden || node.getAttribute?.('aria-hidden') === 'true' || node.style?.display === 'none' || node.style?.visibility === 'hidden') return true;
-      // CSS(외부 stylesheet 포함)로 숨겨진 경우도 숨김으로 본다(C12: CSS 숨김·복제 구별 불가 → fail-closed, Codex impl3)
-      const style = getComputedStyle(node);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true;
+      if (node.hidden || node.getAttribute?.('aria-hidden') === 'true') return true;
     }
+    for (let node = element; node && node.nodeType === 1; node = node.parentElement) {
+      if (gcCssHiddenOne(node)) return true;
+    }
+    const visibility = getComputedStyle(element).visibility;
+    if (visibility === 'hidden' || visibility === 'collapse') return true;
     return !B.visible(element);
   };
-  // 표시 상태 지문(C12 재표본): 범위와 각 행의 보임 여부·계산된 display/visibility. DOM 변화 없이 CSS 로 바뀌는 경우(미디어 쿼리 등) 대비.
+  // 표시 상태 지문(C12 재표본): 범위와 각 행의 보임 여부·계산된 display/visibility/content-visibility/opacity.
+  // DOM 변화 없이 CSS 로 바뀌는 경우(미디어 쿼리·CSSOM 등) 대비 — 표본 사이에 끝나는 변화는 원리상 놓칠 수 있다(잔여 위험).
   const gcVisual = root => [root, ...root.querySelectorAll('dl.unit--item')].map(node => {
     const style = getComputedStyle(node);
-    return `${B.visible(node) ? 1 : 0}${style.display}|${style.visibility}`;
+    return `${B.visible(node) ? 1 : 0}${style.display}|${style.visibility}|${gcContentVisibility(style)}|${style.opacity}`;
   }).join(',');
   function gcGoodscode(href) {
     try {
@@ -780,7 +796,8 @@
         events.forEach(type => root.addEventListener(type, mark, true));
         // 반응형 배치 변경(창 크기)도 변화로 본다(C12 반응형 복제 미확인)
         window.addEventListener('resize', mark, true);
-        const sampler = setInterval(() => { if (gcProps(root) !== props) changed = true; }, sampleMs);
+        // 재표본 중 오류는 삼키지 않고 변화로 본다(타이머 콜백 예외가 조용히 사라지는 fail-open 방지)
+        const sampler = setInterval(() => { try { if (gcProps(root) !== props) changed = true; } catch { changed = true; } }, sampleMs);
         try {
           await new Promise(resolve => setTimeout(resolve, quietMs));
           if (gcProps(root) !== props) changed = true;

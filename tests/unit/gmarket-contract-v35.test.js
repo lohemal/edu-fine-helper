@@ -484,6 +484,48 @@ test('GC-C12-18 조상 아닌 형제의 속성 A→B→A(형제 선택자로 표
 test('GC-C12-19 CSS(외부 stylesheet)로 숨겨진 행 → S3 hidden-row', async () => {
   assertS3(await contract(one().replace('<body>', '<body><style>#cart_list dl.unit--item{display:none}</style>')), 'hidden-row');
 });
+// Codex 재검증(impl4): 자손이 되돌릴 수 없는 CSS 숨김(content-visibility:hidden·opacity:0)은 조상 어디에 있어도 hidden-row,
+// visibility 는 행 자신의 계산값(cascade 결과)만 본다.
+for (const [name, html] of [
+  ['행 content-visibility:hidden', one().replace('<dl class="unit--item', '<dl style="content-visibility:hidden" class="unit--item')],
+  ['행 opacity:0', one().replace('<dl class="unit--item', '<dl style="opacity:0" class="unit--item')],
+  ['조상(item_info) content-visibility:hidden', one().replace('<div class="item_info">', '<div class="item_info" style="content-visibility:hidden">')],
+  ['범위 밖 조상(body) opacity:0 (외부 stylesheet)', one().replace('<body>', '<body><style>body{opacity:0}</style>')],
+  ['조상 visibility:hidden, 행 재정의 없음', one().replace('<div class="item_info">', '<div class="item_info" style="visibility:hidden">')]
+]) {
+  test(`GC-C12-22 ${name} → S3 hidden-row`, async () => { assertS3(await contract(html), 'hidden-row'); });
+}
+test('GC-C12-23 조상 visibility:hidden 이어도 행이 visibility:visible 로 재정의되면 보이는 행 → 정상', async () => {
+  const html = one().replace('<div class="item_info">', '<div class="item_info" style="visibility:hidden">').replace('<dl class="unit--item', '<dl style="visibility:visible" class="unit--item');
+  assertOk(await contract(html));
+});
+test('GC-C12-24 content-visibility:auto 행은 숨김 아님 → 정상', async () => {
+  assertOk(await contract(one().replace('<dl class="unit--item', '<dl style="content-visibility:auto" class="unit--item')));
+});
+test('GC-C12-25 DOM 변화 없이 계산 opacity 가 A→B→A(표본과 겹침) → 표시 재표본으로 재시도', async () => {
+  const window = load(one());
+  const original = window.getComputedStyle.bind(window);
+  let fade = false;
+  window.getComputedStyle = node => {
+    const style = original(node);
+    if (!fade || !node.matches?.('dl.unit--item')) return style;
+    return { display: style.display, visibility: style.visibility, opacity: '0', contentVisibility: '', getPropertyValue: () => '' };
+  };
+  setTimeout(() => { fade = true; setTimeout(() => { fade = false; }, 150); }, 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
+});
+test('GC-C12-26 재표본 중 계산 스타일 읽기 오류 → 삼키지 않고 변화로 보아 재시도', async () => {
+  const window = load(one());
+  const original = window.getComputedStyle.bind(window);
+  let broken = false;
+  window.getComputedStyle = node => { if (broken) throw new Error('합성 오류'); return original(node); };
+  setTimeout(() => { broken = true; setTimeout(() => { broken = false; }, 150); }, 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
+});
 test('GC-C12-20 창 크기 변경(resize, 반응형) → 재시도', async () => {
   const window = load(one());
   setTimeout(() => window.dispatchEvent(new window.Event('resize')), 5);
