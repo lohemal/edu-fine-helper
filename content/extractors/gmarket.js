@@ -410,6 +410,8 @@
     qty: 'input.item_qty_count',
     // 장바구니 전용 제어(§9 ②): 보조 영역 안에 생기면 S3
     cartControls: 'input.item_qty_count,div.item_check input[type="checkbox"],dl.unit--item',
+    // 상품 행 구조(§8 C1 "허용 경로 밖 상품 구조 = 0"): 미분류 영역이 이것 자체이거나 포함하면 S3(Codex H1)
+    structure: 'dl.unit--item,div.item,li.order--idx,ul.order--list,input.item_qty_count,div.item_check input[type="checkbox"],dd.unit--item_desc',
     // "제어"(§10 미분류 자식 규칙): 상품 링크와 함께 이것이 있으면 S3
     anyControl: 'input,select,textarea,button,[role="checkbox"],[role="switch"],[role="radio"],[aria-pressed],[aria-checked],[aria-selected]',
     // 묶음 안 선택 요소(C6): 묶음 체크박스와 정확한 쿠폰 예외를 뺀 나머지가 있으면 그 묶음 unread
@@ -477,7 +479,10 @@
   // 그리고 다른 선택 의미(role·aria-checked·aria-selected)가 없을 때만.
   const gcExactCoupon = element => element.matches('button.button__coupon[aria-pressed]')
     && Boolean(element.parentElement?.matches('div.section.item_coupon'))
-    && !element.hasAttribute('role') && !element.hasAttribute('aria-checked') && !element.hasAttribute('aria-selected');
+    && (!element.hasAttribute('role') || element.getAttribute('role').trim().toLowerCase() === 'button')
+    && !element.hasAttribute('aria-checked') && !element.hasAttribute('aria-selected');
+  // 미분류 영역 판정: 자기 자신 또는 자손이 상품 링크·제어·상품 구조이면 true
+  const gcHasAny = (element, selector) => element.matches(selector) || Boolean(element.querySelector(selector));
 
   // C5(§8·§9): 옵션. 반환 { text } 또는 { reason }.
   function gcOptions(dl) {
@@ -520,7 +525,9 @@
     const sections = [...dl.querySelectorAll('div.section.item_price')];
     if (sections.length !== 1) return { reason: 'price' };
     const section = sections[0];
-    const strongs = [...dl.querySelectorAll('strong.text__value')];
+    // §8 C2: 이 줄의 쿠폰 영역(div.section.item_coupon) 안 금액은 가격 후보·제3 가격 판정에서 구조로 제외(Codex M1)
+    const inCoupon = strong => { const area = strong.closest('div.section.item_coupon'); return Boolean(area) && dl.contains(area) && !area.contains(section); };
+    const strongs = [...dl.querySelectorAll('strong.text__value')].filter(strong => !inCoupon(strong));
     if (strongs.some(strong => !section.contains(strong))) return { reason: 'price' };
     const deleted = strong => { const del = strong.closest('[role="deletion"]'); return Boolean(del) && section.contains(del); };
     const insertion = strongs.filter(strong => !deleted(strong) && strong.matches('.box__sale-amount[role="insertion"] strong.text__value'));
@@ -584,10 +591,10 @@
       if (child.matches('li.cart--basket')) baskets.push(child);
       else if (child.matches('li.text__signal-guide')) {
         auxiliary.push(child);
-        if (child.querySelector(GC.cartControls)) fatal.push('guide-control');
+        if (gcHasAny(child, GC.cartControls) || gcHasAny(child, GC.structure)) fatal.push('guide-control');
       } else {
         auxiliary.push(child);
-        if (child.matches(GC.link) || child.querySelector(GC.link) || child.matches(GC.anyControl) || child.querySelector(GC.anyControl) || child.querySelector(GC.cartControls)) fatal.push('unknown-scope-child');
+        if (gcHasAny(child, GC.link) || gcHasAny(child, GC.anyControl) || gcHasAny(child, GC.cartControls) || gcHasAny(child, GC.structure)) fatal.push('unknown-scope-child');
       }
     }
     const allowed = { lists: new Set(), orders: new Set(), items: new Set(), rows: new Set(), checkboxes: new Set(), buyboxes: new Set() };
@@ -603,7 +610,7 @@
             const buyboxes = gcKids(order, 'div.section.box__buybox');
             buyboxes.forEach(box => allowed.buyboxes.add(box));
             const others = [...order.children].filter(child => !items.includes(child) && !buyboxes.includes(child));
-            if (others.some(child => child.matches(GC.link) || child.querySelector(GC.link) || child.matches(GC.anyControl) || child.querySelector(GC.anyControl) || child.querySelector(GC.cartControls))) fatal.push('unknown-order-child');
+            if (others.some(child => gcHasAny(child, GC.link) || gcHasAny(child, GC.anyControl) || gcHasAny(child, GC.cartControls) || gcHasAny(child, GC.structure))) fatal.push('unknown-order-child');
             // §11 v3.5: 기능 확인 전 buybox 가 있으면 그 주문 항목의 모든 줄 unread(존재 자체로 닫음). div.item 0·2+ 도 unread.
             const orderReason = buyboxes.length ? 'buybox' : items.length !== 1 ? 'order-item' : null;
             for (const item of items) {
@@ -615,11 +622,14 @@
               const checks = gcKids(item, 'div.item_check');
               const boxes = checks.length === 1 ? [...checks[0].querySelectorAll('input[type="checkbox"]')] : [];
               boxes.forEach(box => allowed.checkboxes.add(box));
-              let groupReason = infos.length !== 1 ? 'order-item' : null;
-              if (!groupReason && (boxes.length !== 1 || boxes[0].disabled)) groupReason = 'checkbox';
-              if (!groupReason && [...item.querySelectorAll(GC.selectLike)].some(node => node !== boxes[0] && !gcExactCoupon(node))) groupReason = 'selection-control';
+              // 구조 사유(buybox·div.item 수·div.item_info 수)는 줄 상태보다 우선 — 그 항목 모든 줄 unread(§11).
+              const structReason = orderReason || (infos.length !== 1 ? 'order-item' : null);
+              // 선택 사유(체크박스·선택 요소)는 구매 가능 줄에만 적용 — 알려진 판매 종료·주문 불가 줄은 상태 우선(§10 C7, Codex M2).
+              let selectReason = null;
+              if (boxes.length !== 1 || boxes[0].disabled) selectReason = 'checkbox';
+              else if ([...item.querySelectorAll(GC.selectLike)].some(node => node !== boxes[0] && !gcExactCoupon(node))) selectReason = 'selection-control';
               const checked = boxes.length === 1 ? boxes[0].checked === true : null;
-              for (const dl of dls) rows.push({ node: dl, token: Symbol('gm-row'), item, preReason: orderReason || groupReason, checked });
+              for (const dl of dls) rows.push({ node: dl, token: Symbol('gm-row'), item, structReason, selectReason, checked });
             }
           }
         }
@@ -649,7 +659,7 @@
     }
     for (const row of rows) {
       const id = idOf.get(row.token);
-      let reason = row.preReason;
+      let reason = row.structReason;
       let status = null;
       let fields = null;
       if (!reason && (!id || idCount.get(id) !== 1)) reason = 'row-id';
@@ -658,6 +668,7 @@
         const state = gcRowState(row.node);
         if (state?.reason) reason = state.reason;
         else if (state?.status) status = state.status;
+        else if (row.selectReason) reason = row.selectReason;
         else {
           const read = gcPurchasable(row.node);
           if (read.reason) reason = read.reason;
@@ -737,8 +748,9 @@
   // C12: 시도마다 처음부터 다시 수집 → 정숙 구간(기본 300ms) 동안 MutationObserver + input/change/click + 속성 재표본
   //      → 앞뒤 스냅샷 지문이 같고 변화가 없으면 성공. 최초 1회 + 재시도 2회(총 3회) 후에도 불안정하면 S3.
   async function extractContract(options = {}) {
-    const quietMs = Number.isFinite(options.quietMs) && options.quietMs >= 0 ? options.quietMs : 300;
-    const sampleMs = Number.isFinite(options.sampleMs) && options.sampleMs > 0 ? options.sampleMs : 50;
+    // 정숙 구간은 300ms 미만으로 줄일 수 없다(계약 불변, Codex L2). 재표본 간격은 50ms 보다 길게 할 수 없다.
+    const quietMs = Number.isFinite(options.quietMs) && options.quietMs > 300 ? options.quietMs : 300;
+    const sampleMs = Number.isFinite(options.sampleMs) && options.sampleMs > 0 && options.sampleMs < 50 ? options.sampleMs : 50;
     const maxAttempts = 3;
     let last = null;
     try {
@@ -749,7 +761,9 @@
         let changed = false;
         const mark = () => { changed = true; };
         const observer = new MutationObserver(mark);
-        observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+        // 감시 범위 = 장바구니 목록(#cart_list, 범위 교체 포함). 범위를 못 찾으면 문서 전체(Codex L3: 범위 밖 무관 변화로 과잉 S3 방지)
+        const watched = first.scope?.closest('#cart_list') || document.documentElement;
+        observer.observe(watched, { subtree: true, childList: true, attributes: true, characterData: true });
         const events = ['input', 'change', 'click'];
         events.forEach(type => root.addEventListener(type, mark, true));
         const sampler = setInterval(() => { if (gcProps(root) !== props) changed = true; }, sampleMs);

@@ -9,7 +9,8 @@ const path = require('path');
 const { loadPage, plain, ROOT } = require('./helpers/dom');
 const { page } = require('./helpers/gmarket-contract-builder');
 
-const FAST = { quietMs: 40, sampleMs: 10 };
+// 정숙 구간은 구현에서 300ms 미만으로 줄일 수 없다(GC-C12-09). 재표본 간격만 짧게 준다.
+const FAST = { sampleMs: 10 };
 function load(html) {
   const window = loadPage(html);
   // 실측: 체크 상태는 HTML [checked] 속성이 아니라 .checked 프로퍼티로만 드러난다(2차 D3). 프로퍼티로 설정한다.
@@ -160,6 +161,20 @@ test('GC-C1-05 범위 직접 자식 중 처음 보는 요소에 상품 링크가
 test('GC-C1-06 범위 직접 자식 중 처음 보는 요소에 링크·제어가 없으면 무시', async () => {
   assertOk(await contract(one({}, {}, { scopeExtra: '<li class="new-block"><p>안내</p></li>' })));
 });
+// Codex 검증(impl1) H1: 미분류 직접 자식 "자체"가 상품 구조인 경우(자손이 아니라)
+for (const [name, extra] of [
+  ['빈 dl.unit--item', '<dl class="unit--item"></dl>'],
+  ['빈 li.order--idx', '<li class="order--idx"></li>'],
+  ['빈 ul.order--list', '<ul class="order--list"></ul>'],
+  ['div.item', '<div class="item"></div>']
+]) {
+  test(`GC-C1-H1 범위 직접 자식 자체가 ${name} → S3 (정상 줄이 함께 있어도)`, async () => {
+    assertS3(await contract(one({}, {}, { scopeExtra: extra })), 'unknown-scope-child');
+  });
+}
+test('GC-C1-H1b 주문 항목 직속 미분류 자식 자체가 dl.unit--item → S3', async () => {
+  assertS3(await contract(one({}, { orderExtra: '<dl class="unit--item"></dl>' })), 'unknown-order-child');
+});
 test('GC-C1-07 안내 항목(text__signal-guide) 안에 수량칸이 생기면 S3', async () => {
   assertS3(await contract(one({}, {}, { guide: '<li class="text__signal-guide"><input class="item_qty_count" value="1"></li>' })), 'guide-control');
 });
@@ -216,8 +231,17 @@ for (const [name, html] of [
 test('GC-C2-08 가격 영역 2개 → S3', async () => {
   assertS3(await contract(one({ priceHtml: PRICE(REG('1,000')) + PRICE(REG('1,000')) })), 'price');
 });
-test('GC-C2-09 가격 영역 밖 strong.text__value(쿠폰 영역 안 금액 포함) → S3', async () => {
-  assertS3(await contract(one({ extra: '<div class="section item_coupon"><strong class="text__value">100</strong></div>' })), 'price');
+// Codex 검증(impl1) M1: §8 C2 는 쿠폰 영역 금액을 구조로 제외한다 — 이전 기대값(S3)은 계약과 반대였으므로 바로잡는다.
+test('GC-C2-09 쿠폰 영역(div.section.item_coupon) 안 금액은 가격 후보·제3 가격에서 제외 → 정상, 가격 불변', async () => {
+  const result = await contract(one({ regular: 1500, coupon: false, extra: '<div class="section item_coupon"><button type="button" class="button__coupon" aria-pressed="false">쿠폰</button><strong class="text__value">100</strong></div>' }));
+  assertOk(result);
+  assert.equal(products(result)[0].totalPrice, 1500);
+});
+test('GC-C2-10 가격·쿠폰 영역 밖 strong.text__value(다른 혜택 영역) → S3', async () => {
+  assertS3(await contract(one({ extra: '<div class="section item_benefit"><strong class="text__value">100</strong></div>' })), 'price');
+});
+test('GC-C2-11 가격 영역 안 후보가 없고 영역 밖에 정가 형식 금액 → S3 (영역 밖 값을 정가로 받지 않음)', async () => {
+  assertS3(await contract(one({ priceHtml: PRICE(DEL('1,000')), extra: '<div class="section item_extra"><span class="box__format-amount"><strong class="text__value">900</strong></span></div>' })), 'price');
 });
 
 // ---- C3 수량(P-2 가) --------------------------------------------------------------------------------------------
@@ -297,6 +321,13 @@ for (const [name, extra] of [
 ]) {
   test(`GC-C6-${name} → 그 묶음 unread, S3`, async () => { assertS3(await contract(one({ coupon: false, extra })), 'selection-control'); });
 }
+// Codex 검증(impl1) L1: 비선택 role=button 은 쿠폰 예외 유지, 그 밖 role 은 unread
+test('GC-C6-14 정확한 쿠폰 버튼에 role=button → 쿠폰 예외 유지(정상)', async () => {
+  assertOk(await contract(one({ coupon: false, extra: '<div class="section item_coupon"><button type="button" role="button" class="button__coupon" aria-pressed="false">쿠폰</button></div>' })));
+});
+test('GC-C6-15 정확한 쿠폰 버튼에 role=tab(선택 의미 가능) → S3', async () => {
+  assertS3(await contract(one({ coupon: false, extra: '<div class="section item_coupon"><button type="button" role="tab" class="button__coupon" aria-pressed="false">쿠폰</button></div>' })), 'selection-control');
+});
 test('GC-C6-13 선택은 .checked 프로퍼티(속성 checked 이지만 프로퍼티 false → 체크 해제)', async () => {
   const result = await contract(one({}, { checkHtml: '<div class="item_check"><input type="checkbox" checked></div>' }), FAST, window => {
     window.document.querySelector('div.item_check input').checked = false;
@@ -324,6 +355,24 @@ test('GC-C7-07 case_soldout 아닌 줄에 일시품절 문구(상태 영역 없�
 });
 test('GC-C7-05 처음 보는 case_* token → S3', async () => {
   assertS3(await contract(one({ cls: 'case_pause' })), 'unknown-row-state');
+});
+// Codex 검증(impl1) M2: 알려진 상태 줄은 묶음 체크박스 오류보다 상태가 우선(§10 C7). 구매 가능 줄에는 체크박스 규칙 그대로.
+test('GC-C7-08 체크박스 없는 묶음의 판매 종료 줄 + 다른 정상 묶음 → 판매 종료 제외, 정상', async () => {
+  const html = page({ baskets: [B([G([R(1, 'A', { soldout: '판매 종료' })], { checkHtml: '<div class="item_check"></div>' }), G([R(2, 'B')])])] });
+  const result = await contract(html);
+  assertOk(result);
+  assert.deepEqual([result.contract.ledger.soldout, result.contract.ledger.saved], [1, 1]);
+});
+test('GC-C7-09 disabled 체크박스 묶음: 판매 종료 줄은 제외, 같은 묶음의 구매 가능 줄은 unread → S3', async () => {
+  const html = page({ baskets: [B([G([R(1, 'A', { soldout: '판매 종료' }), R(2, 'B')], { checkHtml: '<div class="item_check"><input type="checkbox" disabled data-t-checked="1"></div>' })])] });
+  const result = await contract(html);
+  assertS3(result, 'checkbox');
+  assert.deepEqual([result.contract.ledger.soldout, result.contract.ledger.unread], [1, 1]);
+});
+test('GC-C7-10 buybox 는 상태보다 우선: buybox 항목의 판매 종료 줄도 unread', async () => {
+  const result = await contract(page({ baskets: [B([G([R(1, 'A', { soldout: '판매 종료' })], { buybox: true }), G([R(2, 'B')])])] }));
+  assertS3(result, 'buybox');
+  assert.equal(result.contract.ledger.soldout, 0);
 });
 test('GC-C7-06 문구 공백 정규화 후 알려진 두 문구만 분류', async () => {
   const result = await contract(page({ baskets: [B([G([R(1, 'A'), R(2, 'B', { soldout: '  판매\n 종료 ' })])])] }));
@@ -387,6 +436,42 @@ test('GC-C12-01 정숙 구간 기본값 300ms·총 3회', async () => {
   assert.ok(Date.now() - started >= 280, '기본 정숙 구간 300ms');
   assert.equal(result.contract.attempts, 1);
   assert.equal(result.contract.maxAttempts, 3);
+});
+// Codex 검증(impl1) L2: 호출 옵션으로 정숙 구간을 300ms 미만으로 줄일 수 없다
+test('GC-C12-09 quietMs:0 을 주어도 정숙 구간은 300ms', async () => {
+  const window = load(one());
+  const started = Date.now();
+  const result = plain(await window.ShopExtractors.gmarket.extractContract({ quietMs: 0 }));
+  assertOk(result);
+  assert.ok(Date.now() - started >= 280, `정숙 구간 단축됨: ${Date.now() - started}ms`);
+});
+// Codex 검증(impl1) L3: 장바구니 목록(#cart_list) 밖의 무관한 변화는 재시도 사유가 아니다
+test('GC-C12-10 #cart_list 밖(추천 영역)이 계속 바뀌어도 1회에 정상', async () => {
+  const window = load(one());
+  let n = 0;
+  const timer = setInterval(() => window.document.querySelector('ul.module-list__grid').setAttribute('data-x', String(n++)), 8);
+  try {
+    const result = plain(await window.ShopExtractors.gmarket.extractContract());
+    assertOk(result);
+    assert.equal(result.contract.attempts, 1);
+  } finally { clearInterval(timer); }
+});
+test('GC-C12-11 #cart_list 안 범위 옆에 임시 노드가 생겼다 사라짐(A→B→A 구조) → 재시도', async () => {
+  const window = load(one());
+  const list = window.document.querySelector('#cart_list');
+  setTimeout(() => { const temp = window.document.createElement('div'); temp.className = 'loading'; list.appendChild(temp); setTimeout(() => temp.remove(), 20); }, 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
+});
+test('GC-C12-12 재표본 간격은 50ms 보다 길게 할 수 없다(sampleMs:1000 이어도 구간 안 속성 A→B→A 감지)', async () => {
+  const window = load(one());
+  const input = window.document.querySelector('input.item_qty_count');
+  setTimeout(() => { input.value = '2'; }, 5);
+  setTimeout(() => { input.value = '1'; }, 180);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract({ sampleMs: 1000 }));
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
 });
 test('GC-C12-02 정숙 구간 중 DOM 변경 1회 → 재시도 후 안정되면 정상', async () => {
   const window = load(one());
