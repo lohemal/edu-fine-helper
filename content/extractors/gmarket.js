@@ -526,7 +526,9 @@
     if (sections.length !== 1) return { reason: 'price' };
     const section = sections[0];
     // §8 C2: 이 줄의 쿠폰 영역(div.section.item_coupon) 안 금액은 가격 후보·제3 가격 판정에서 구조로 제외(Codex M1)
-    const inCoupon = strong => { const area = strong.closest('div.section.item_coupon'); return Boolean(area) && dl.contains(area) && !area.contains(section); };
+    // 쿠폰 영역과 가격 영역이 서로 포함하거나 같은 노드면 구조 모순 → unread (Codex impl2 High: 쿠폰 금액을 가격으로 승격 금지)
+    if (section.closest('div.section.item_coupon') || section.querySelector('div.section.item_coupon')) return { reason: 'price' };
+    const inCoupon = strong => { const area = strong.closest('div.section.item_coupon'); return Boolean(area) && dl.contains(area); };
     const strongs = [...dl.querySelectorAll('strong.text__value')].filter(strong => !inCoupon(strong));
     if (strongs.some(strong => !section.contains(strong))) return { reason: 'price' };
     const deleted = strong => { const del = strong.closest('[role="deletion"]'); return Boolean(del) && section.contains(del); };
@@ -760,17 +762,29 @@
         const props = gcProps(root);
         let changed = false;
         const mark = () => { changed = true; };
-        const observer = new MutationObserver(mark);
-        // 감시 범위 = 장바구니 목록(#cart_list, 범위 교체 포함). 범위를 못 찾으면 문서 전체(Codex L3: 범위 밖 무관 변화로 과잉 S3 방지)
-        const watched = first.scope?.closest('#cart_list') || document.documentElement;
-        observer.observe(watched, { subtree: true, childList: true, attributes: true, characterData: true });
+        // 문서 전체를 감시하되 장바구니 목록(#cart_list)과 관계있는 변화만 센다(Codex L3: 범위 밖 무관 변화로 과잉 S3 방지).
+        //  - 목록 안의 모든 변화
+        //  - 목록·범위 자체(또는 그것을 담은 노드)의 제거·삽입 — #cart_list 자체 A→B→A 교체 포함(Codex impl2 Medium)
+        //  - 목록 조상의 속성 변화(숨김 등)
+        // 범위를 못 찾았으면 모든 변화를 센다.
+        const cartList = first.scope?.closest('#cart_list') || null;
+        const involvesCart = node => node.nodeType === 1
+          && (node === cartList || node.contains(cartList) || node.matches('#cart_list,ol.basket_list_group') || Boolean(node.querySelector('#cart_list,ol.basket_list_group')));
+        const relevant = record => {
+          if (!cartList) return true;
+          if (cartList.contains(record.target)) return true;
+          if (record.type === 'childList') return [...record.addedNodes, ...record.removedNodes].some(involvesCart);
+          return record.type === 'attributes' && record.target.nodeType === 1 && record.target.contains(cartList);
+        };
+        const observer = new MutationObserver(records => { if (records.some(relevant)) mark(); });
+        observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
         const events = ['input', 'change', 'click'];
         events.forEach(type => root.addEventListener(type, mark, true));
         const sampler = setInterval(() => { if (gcProps(root) !== props) changed = true; }, sampleMs);
         try {
           await new Promise(resolve => setTimeout(resolve, quietMs));
           if (gcProps(root) !== props) changed = true;
-          if (observer.takeRecords().length) changed = true;
+          if (observer.takeRecords().some(relevant)) changed = true;
         } finally {
           clearInterval(sampler);
           observer.disconnect();

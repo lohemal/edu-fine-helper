@@ -237,6 +237,14 @@ test('GC-C2-09 쿠폰 영역(div.section.item_coupon) 안 금액은 가격 후�
   assertOk(result);
   assert.equal(products(result)[0].totalPrice, 1500);
 });
+// Codex 재검증(impl2) High: 쿠폰 영역과 가격 영역이 서로 포함하거나 같은 노드면 구조 모순 → S3 (쿠폰 금액을 가격으로 승격 금지)
+for (const [name, priceHtml] of [
+  ['쿠폰 영역이 가격 영역을 감쌈', `<div class="section item_coupon">${PRICE(REG('1,000'))}</div>`],
+  ['한 노드가 item_coupon·item_price 동시', `<div class="section item_coupon item_price">${REG('100')}</div>`],
+  ['가격 영역 안에 쿠폰 영역', PRICE(REG('1,000') + '<div class="section item_coupon"><strong class="text__value">100</strong></div>')]
+]) {
+  test(`GC-C2-12 ${name} → S3`, async () => { assertS3(await contract(one({ coupon: false, priceHtml })), 'price'); });
+}
 test('GC-C2-10 가격·쿠폰 영역 밖 strong.text__value(다른 혜택 영역) → S3', async () => {
   assertS3(await contract(one({ extra: '<div class="section item_benefit"><strong class="text__value">100</strong></div>' })), 'price');
 });
@@ -473,6 +481,36 @@ test('GC-C12-12 재표본 간격은 50ms 보다 길게 할 수 없다(sampleMs:1
   assertOk(result);
   assert.equal(result.contract.attempts, 2);
 });
+// Codex 재검증(impl2) Medium: #cart_list 자체 A→B→A 교체(같은 A 노드 복원)도 재시도
+test('GC-C12-13 #cart_list 자체를 B(수량 2)로 교체했다가 같은 A 노드로 복원 → 재시도', async () => {
+  const window = load(one());
+  const a = window.document.querySelector('#cart_list');
+  setTimeout(() => {
+    const b = a.cloneNode(true);
+    b.querySelector('input.item_qty_count').value = '2';
+    a.replaceWith(b);
+    setTimeout(() => b.replaceWith(a), 20);
+  }, 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
+});
+test('GC-C12-14 #cart_list 조상의 속성 A→B→A(body hidden 토글) → 재시도', async () => {
+  const window = load(one());
+  const body = window.document.body;
+  setTimeout(() => { body.setAttribute('data-state', 'loading'); setTimeout(() => body.removeAttribute('data-state'), 20); }, 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assert.equal(result.contract.attempts, 2);
+});
+test('GC-C12-15 #cart_list 밖에 무관한 노드가 계속 추가돼도 1회에 정상(과잉 재시도 없음)', async () => {
+  const window = load(one());
+  const timer = setInterval(() => { const ad = window.document.createElement('div'); ad.className = 'ad'; window.document.body.appendChild(ad); }, 8);
+  try {
+    const result = plain(await window.ShopExtractors.gmarket.extractContract());
+    assertOk(result);
+    assert.equal(result.contract.attempts, 1);
+  } finally { clearInterval(timer); }
+});
 test('GC-C12-02 정숙 구간 중 DOM 변경 1회 → 재시도 후 안정되면 정상', async () => {
   const window = load(one());
   setTimeout(() => window.document.querySelector('.cart--basket_header').setAttribute('data-x', '1'), 5);
@@ -517,6 +555,31 @@ test('GC-C12-08 A→B→A 속성만(이벤트·mutation 없음, 구간 안에서
   intervals.forEach(fn => fn());
   input.value = '1';
   timeouts.shift()();
+  for (let i = 0; i < 10 && !settled; i++) { await flush(); while (timeouts.length) timeouts.shift()(); }
+  await flush();
+  const result = plain(settled);
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
+});
+test('GC-C12-16 정숙 구간 종료 직전(같은 작업 안) 변화 → 아직 전달 안 된 MutationObserver 기록도 확인해 재시도', async () => {
+  // 가짜 타이머: 목록 안 속성을 바꾼 직후 같은 동기 흐름에서 정숙 구간 종료 콜백을 부른다(관찰자 콜백은 아직 미전달 → takeRecords 로만 보임).
+  const window = load(one());
+  const intervals = [];
+  const timeouts = [];
+  window.setInterval = fn => { intervals.push(fn); return intervals.length; };
+  window.clearInterval = () => {};
+  window.setTimeout = fn => { timeouts.push(fn); return timeouts.length; };
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  let settled = null;
+  window.ShopExtractors.gmarket.extractContract().then(value => { settled = value; });
+  await flush();
+  assert.equal(timeouts.length, 1, '시도 1 정숙 구간 시작');
+  // 정숙 구간 종료(Promise resolve) 직후 같은 동기 흐름에서 A→B→A 변화: 관찰자 콜백보다 await 이어서 실행이 먼저 오므로
+  // 이 변화는 takeRecords() 로만 보인다(최종 스냅샷 지문은 원복되어 같음).
+  const header = window.document.querySelector('.cart--basket_header');
+  timeouts.shift()();
+  header.setAttribute('data-x', '1');
+  header.removeAttribute('data-x');
   for (let i = 0; i < 10 && !settled; i++) { await flush(); while (timeouts.length) timeouts.shift()(); }
   await flush();
   const result = plain(settled);
