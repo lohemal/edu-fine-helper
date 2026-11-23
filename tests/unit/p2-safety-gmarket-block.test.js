@@ -17,6 +17,7 @@ const ELEVENST_URL = { url: ELEVENST.url };
 const GMARKET_URLS = ['https://cart.gmarket.co.kr/ko/cart', 'https://cart.gmarket.com/ko/cart', 'https://gmarket.co.kr/'];
 const SUCCESS = /저장했습니다|저장하는 중|가져온 품목|변경 사항이 없습니다/;
 const BLOCK_TEXT = /G마켓 장바구니 가져오기는 오류 점검을 위해 일시 중단되었습니다/;
+const NOT_READY = /현재 페이지를 확인하지 못해 가져오지 않았습니다/; // 초기화 전·실패·비지원 페이지 거부 안내
 const bytes = storage => JSON.stringify(storage.data);
 const settle = storage => waitFor(() => storage.keys('draftOp:').length === 0);
 
@@ -231,6 +232,7 @@ for (const [label, url] of [['G마켓', GMARKET_URLS[0]], ['11번가', ELEVENST_
     const before = bytes(storage);
     const popup = await openPopupPending(storage, extraction(label, [product('n1', `${label} 새 상품`, label, { sellerKey: 's1' })]));
     const text = await popup.forceClick();
+    assert.match(text, NOT_READY, `초기화 미완료·실패 안내가 아님: ${text}`);
     assert.equal(importCalls(popup.calls), 0, `초기화 전 가져오기 경로 진입: ${JSON.stringify(popup.calls)}`);
     assert.equal(popup.calls.storageGet, 0, '초기화 전 저장소 읽기');
     assert.doesNotMatch(text, SUCCESS);
@@ -255,6 +257,7 @@ for (const [label, url] of [['11번가', ELEVENST_URL.url], ['G마켓', GMARKET_
     await sleep(40);
     assert.equal(popup.$('extractBtn').disabled, true);
     const text = await popup.forceClick();
+    assert.match(text, NOT_READY, `초기화 미완료·실패 안내가 아님: ${text}`);
     assert.equal(importCalls(popup.calls), 0, `초기화 완료 전 가져오기 경로 진입: ${JSON.stringify(popup.calls)}`);
     assert.doesNotMatch(text, SUCCESS);
     gate.resolve();
@@ -278,6 +281,7 @@ for (const [label, url] of [['11번가', ELEVENST_URL.url], ['G마켓', GMARKET_
     assert.equal(popup.$('extractBtn').disabled, true, '초기화 실패 뒤 버튼 활성');
     assert.match(popup.$('siteStatus').textContent, /불러오지 못했습니다/);
     const text = await popup.forceClick();
+    assert.match(text, NOT_READY, `초기화 미완료·실패 안내가 아님: ${text}`);
     assert.equal(importCalls(popup.calls), 0, `초기화 실패 뒤 가져오기 경로 진입: ${JSON.stringify(popup.calls)}`);
     assert.doesNotMatch(text, SUCCESS);
     assert.equal(bytes(storage), before);
@@ -302,6 +306,7 @@ for (const [label, outcome] of [
     assert.ok(popup.$('siteStatus').textContent.trim() && !/확인하는 중/.test(popup.$('siteStatus').textContent), '상태 안내 없음');
     const readsAfterInit = popup.calls.storageGet;
     const text = await popup.forceClick();
+    assert.match(text, NOT_READY, `초기화 미완료·실패 안내가 아님: ${text}`);
     assert.equal(importCalls(popup.calls), 0, `가져오기 경로 진입: ${JSON.stringify(popup.calls)}`);
     assert.equal(popup.calls.storageGet, readsAfterInit, '거부 클릭에서 저장소 읽기');
     assert.doesNotMatch(text, SUCCESS);
