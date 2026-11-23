@@ -458,9 +458,17 @@
   const gcHidden = (element, stop) => {
     for (let node = element; node && node !== stop; node = node.parentElement) {
       if (node.hidden || node.getAttribute?.('aria-hidden') === 'true' || node.style?.display === 'none' || node.style?.visibility === 'hidden') return true;
+      // CSS(외부 stylesheet 포함)로 숨겨진 경우도 숨김으로 본다(C12: CSS 숨김·복제 구별 불가 → fail-closed, Codex impl3)
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true;
     }
     return !B.visible(element);
   };
+  // 표시 상태 지문(C12 재표본): 범위와 각 행의 보임 여부·계산된 display/visibility. DOM 변화 없이 CSS 로 바뀌는 경우(미디어 쿼리 등) 대비.
+  const gcVisual = root => [root, ...root.querySelectorAll('dl.unit--item')].map(node => {
+    const style = getComputedStyle(node);
+    return `${B.visible(node) ? 1 : 0}${style.display}|${style.visibility}`;
+  }).join(',');
   function gcGoodscode(href) {
     try {
       const url = new URL(href, location.href);
@@ -688,7 +696,8 @@
     return { scope, fatal, rows, fp };
   }
   // 속성 재표본(C12 ②): 수량 value·체크 checked 프로퍼티는 mutation 으로 보이지 않으므로 직접 읽어 비교한다.
-  const gcProps = root => [...root.querySelectorAll('input')].map(input => `${input.type}|${input.value}|${input.checked}`).join('\n');
+  const gcProps = root => [...root.querySelectorAll('input')].map(input => `${input.type}|${input.value}|${input.checked}`).join('\n')
+    + (root.nodeType === 1 && root !== document.documentElement ? `\n${gcVisual(root)}` : '');
 
   function gcResult(snap, extra) {
     const reasons = [...snap.fatal, ...snap.rows.filter(row => row.status === 'unread').map(row => row.reason)];
@@ -762,33 +771,25 @@
         const props = gcProps(root);
         let changed = false;
         const mark = () => { changed = true; };
-        // 문서 전체를 감시하되 장바구니 목록(#cart_list)과 관계있는 변화만 센다(Codex L3: 범위 밖 무관 변화로 과잉 S3 방지).
-        //  - 목록 안의 모든 변화
-        //  - 목록·범위 자체(또는 그것을 담은 노드)의 제거·삽입 — #cart_list 자체 A→B→A 교체 포함(Codex impl2 Medium)
-        //  - 목록 조상의 속성 변화(숨김 등)
-        // 범위를 못 찾았으면 모든 변화를 센다.
-        const cartList = first.scope?.closest('#cart_list') || null;
-        const involvesCart = node => node.nodeType === 1
-          && (node === cartList || node.contains(cartList) || node.matches('#cart_list,ol.basket_list_group') || Boolean(node.querySelector('#cart_list,ol.basket_list_group')));
-        const relevant = record => {
-          if (!cartList) return true;
-          if (cartList.contains(record.target)) return true;
-          if (record.type === 'childList') return [...record.addedNodes, ...record.removedNodes].some(involvesCart);
-          return record.type === 'attributes' && record.target.nodeType === 1 && record.target.contains(cartList);
-        };
-        const observer = new MutationObserver(records => { if (records.some(relevant)) mark(); });
+        // 문서 전체의 모든 변화를 센다. 장바구니 밖 변화도 CSS(외부 style·형제·:has 등)로 장바구니 표시를 바꿀 수 있고
+        // 그 영향 여부를 일반적으로 판정할 수 없으므로 거르지 않는다(Codex impl3 — 이전 L3 필터는 fail-open).
+        // 대가: 장바구니 밖이 계속 바뀌는 페이지에서는 재시도 후 S3(사용성 잔여).
+        const observer = new MutationObserver(mark);
         observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
         const events = ['input', 'change', 'click'];
         events.forEach(type => root.addEventListener(type, mark, true));
+        // 반응형 배치 변경(창 크기)도 변화로 본다(C12 반응형 복제 미확인)
+        window.addEventListener('resize', mark, true);
         const sampler = setInterval(() => { if (gcProps(root) !== props) changed = true; }, sampleMs);
         try {
           await new Promise(resolve => setTimeout(resolve, quietMs));
           if (gcProps(root) !== props) changed = true;
-          if (observer.takeRecords().some(relevant)) changed = true;
+          if (observer.takeRecords().length) changed = true;
         } finally {
           clearInterval(sampler);
           observer.disconnect();
           events.forEach(type => root.removeEventListener(type, mark, true));
+          window.removeEventListener('resize', mark, true);
         }
         const second = gcSnapshot();
         last = second;

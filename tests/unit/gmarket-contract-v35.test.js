@@ -453,16 +453,56 @@ test('GC-C12-09 quietMs:0 을 주어도 정숙 구간은 300ms', async () => {
   assertOk(result);
   assert.ok(Date.now() - started >= 280, `정숙 구간 단축됨: ${Date.now() - started}ms`);
 });
-// Codex 검증(impl1) L3: 장바구니 목록(#cart_list) 밖의 무관한 변화는 재시도 사유가 아니다
-test('GC-C12-10 #cart_list 밖(추천 영역)이 계속 바뀌어도 1회에 정상', async () => {
+// Codex 재검증(impl3): 장바구니 밖 변화도 CSS 로 장바구니 표시를 바꿀 수 있어 거르지 않는다(impl1 L3 필터 철회 — fail-closed 우선).
+// 대가(사용성 잔여): 장바구니 밖이 계속 바뀌면 3회 후 S3.
+test('GC-C12-10 #cart_list 밖(추천 영역)이 계속 바뀌면 3회 후 S3(외부 영향 구별 불가)', async () => {
   const window = load(one());
   let n = 0;
   const timer = setInterval(() => window.document.querySelector('ul.module-list__grid').setAttribute('data-x', String(n++)), 8);
   try {
     const result = plain(await window.ShopExtractors.gmarket.extractContract());
-    assertOk(result);
-    assert.equal(result.contract.attempts, 1);
+    assertS3(result, 'unstable');
+    assert.equal(result.contract.attempts, 3);
   } finally { clearInterval(timer); }
+});
+test('GC-C12-17 외부 <style> 글자 A→B→A(장바구니 행 숨김 규칙) → 재시도', async () => {
+  const window = load(one().replace('<body>', '<body><style id="ext">/* visible */</style>'));
+  const style = window.document.getElementById('ext');
+  setTimeout(() => { style.textContent = '#cart_list dl.unit--item{display:none}'; setTimeout(() => { style.textContent = '/* visible */'; }, 20); }, 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
+});
+test('GC-C12-18 조상 아닌 형제의 속성 A→B→A(형제 선택자로 표시 제어 가능) → 재시도', async () => {
+  const window = load(one().replace('<div id="cart_list">', '<div id="layout-state"></div><div id="cart_list">'));
+  const state = window.document.getElementById('layout-state');
+  setTimeout(() => { state.setAttribute('data-hide-cart', '1'); setTimeout(() => state.removeAttribute('data-hide-cart'), 20); }, 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
+});
+test('GC-C12-19 CSS(외부 stylesheet)로 숨겨진 행 → S3 hidden-row', async () => {
+  assertS3(await contract(one().replace('<body>', '<body><style>#cart_list dl.unit--item{display:none}</style>')), 'hidden-row');
+});
+test('GC-C12-20 창 크기 변경(resize, 반응형) → 재시도', async () => {
+  const window = load(one());
+  setTimeout(() => window.dispatchEvent(new window.Event('resize')), 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
+});
+test('GC-C12-21 DOM 변화 없이 계산된 표시가 A→B→A(미디어 쿼리 등) → 표시 재표본으로 재시도', async () => {
+  const window = load(one());
+  const original = window.getComputedStyle.bind(window);
+  let hide = false;
+  window.getComputedStyle = node => {
+    const style = original(node);
+    return hide && node.matches?.('dl.unit--item') ? { display: 'none', visibility: style.visibility } : style;
+  };
+  setTimeout(() => { hide = true; setTimeout(() => { hide = false; }, 150); }, 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
 });
 test('GC-C12-11 #cart_list 안 범위 옆에 임시 노드가 생겼다 사라짐(A→B→A 구조) → 재시도', async () => {
   const window = load(one());
@@ -502,14 +542,12 @@ test('GC-C12-14 #cart_list 조상의 속성 A→B→A(body hidden 토글) → �
   const result = plain(await window.ShopExtractors.gmarket.extractContract());
   assert.equal(result.contract.attempts, 2);
 });
-test('GC-C12-15 #cart_list 밖에 무관한 노드가 계속 추가돼도 1회에 정상(과잉 재시도 없음)', async () => {
+test('GC-C12-15 #cart_list 밖에 노드가 한 번 추가됨 → 재시도 후 정상(외부 변화도 셈)', async () => {
   const window = load(one());
-  const timer = setInterval(() => { const ad = window.document.createElement('div'); ad.className = 'ad'; window.document.body.appendChild(ad); }, 8);
-  try {
-    const result = plain(await window.ShopExtractors.gmarket.extractContract());
-    assertOk(result);
-    assert.equal(result.contract.attempts, 1);
-  } finally { clearInterval(timer); }
+  setTimeout(() => { const ad = window.document.createElement('div'); ad.className = 'ad'; window.document.body.appendChild(ad); }, 5);
+  const result = plain(await window.ShopExtractors.gmarket.extractContract());
+  assertOk(result);
+  assert.equal(result.contract.attempts, 2);
 });
 test('GC-C12-02 정숙 구간 중 DOM 변경 1회 → 재시도 후 안정되면 정상', async () => {
   const window = load(one());
