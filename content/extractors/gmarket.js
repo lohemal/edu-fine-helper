@@ -399,9 +399,386 @@
       products: productItems.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
     };
   }
+  // ==== G마켓 계약 v3.5 추출(첫 구현) ==========================================================================
+  // 근거: gmarket-contract-design-v3.md (우선순위 §11 v3.5 > §10 > §9 > §8 > §7 > 본문), 사용자 수동 실측 3~5차.
+  // 범위: 이 파일 안에서만 동작하는 별도 함수 extractContract(). 기존 extract()·content.js·팝업(G마켓 차단)·
+  //       조정자·저장 형식·Excel 에 연결하지 않는다(저장 경로 미적용). 가상 장바구니 DOM 으로만 검증한다.
+  // 원칙: 관측으로 확인된 구조만 성공 경로로 쓰고, 그 밖은 모두 판독 불가(unread) → 전체 S3(fail-closed).
+  const GC = {
+    scope: 'ol.basket_list_group',
+    link: 'a[href*="goodscode" i]',
+    qty: 'input.item_qty_count',
+    // 장바구니 전용 제어(§9 ②): 보조 영역 안에 생기면 S3
+    cartControls: 'input.item_qty_count,div.item_check input[type="checkbox"],dl.unit--item',
+    // "제어"(§10 미분류 자식 규칙): 상품 링크와 함께 이것이 있으면 S3
+    anyControl: 'input,select,textarea,button,[role="checkbox"],[role="switch"],[role="radio"],[aria-pressed],[aria-checked],[aria-selected]',
+    // 묶음 안 선택 요소(C6): 묶음 체크박스와 정확한 쿠폰 예외를 뺀 나머지가 있으면 그 묶음 unread
+    selectLike: '[role="checkbox"],[role="switch"],[role="radio"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="option"],[aria-checked],[aria-selected],[aria-pressed],input[type="checkbox"],input[type="radio"]'
+  };
+  // C7(§7·§8·§10): 확인된 두 문구만 제외. 공백 정규화 후 정확히 일치해야 한다.
+  const GC_STATUS = new Map([
+    ['판매 종료', 'soldout'],
+    ['옵션 정보/재고가 변경되어 주문할 수 없습니다. 다시 장바구니에 담아주세요.', 'unorderable-option-changed']
+  ]);
+  // 구매 가능 줄에 나타나면 안 되는 상태 표현(품절·일시품절 등은 구조 미확인 → unread)
+  const GC_STATE_WORDS = /품절|판매\s*종료|판매\s*중지|주문할\s*수\s*없|주문\s*불가|구매\s*불가/;
+  const GC_KNOWN_CASE = new Set(['case_soldout', 'case_nooption']);
+  const GC_REASONS = {
+    scope: '장바구니 범위(ol.basket_list_group)를 하나로 확인하지 못함',
+    'no-rows': '상품 줄을 찾지 못함',
+    'unknown-scope-child': '장바구니 목록 안에 처음 보는 상품 영역',
+    'guide-control': '안내 항목 안에 장바구니 제어',
+    'outside-path': '정해진 경로 밖의 상품 구조',
+    'order-item': '주문 항목 구조를 확인하지 못함',
+    'unknown-order-child': '주문 항목 안에 처음 보는 제어 영역',
+    buybox: '기능이 확인되지 않은 buybox 영역이 있는 주문 항목',
+    'buybox-position': '알려진 위치가 아닌 buybox 영역',
+    'hidden-row': '숨겨진 상품 줄',
+    checkbox: '선택 체크박스를 확인하지 못함',
+    'selection-control': '체크박스 외 선택 요소',
+    'row-id': '줄 보조 지문(id)을 확인하지 못함',
+    'unknown-row-state': '확인되지 않은 상품 상태',
+    'soldout-contradiction': '판매 종료 줄에 수량·가격 영역',
+    name: '상품명을 읽지 못함',
+    product: '상품 코드를 읽지 못함',
+    option: '옵션을 읽지 못함',
+    'option-delimiter': '옵션 글자에 구분자가 있어 식별이 모호함',
+    'option-mixed': '이름 있는 옵션과 이름 없는 옵션이 섞임',
+    quantity: '수량을 읽지 못함',
+    'quantity-2plus': '수량 2 이상(가격 의미 미확정)',
+    price: '가격을 읽지 못함',
+    'no-items': '가져올 수 있는 상품이 없음',
+    unstable: '장바구니가 바뀌는 중이라 읽지 않음',
+    exception: '장바구니 분석 중 오류'
+  };
+  const gcNorm = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const gcKids = (element, selector) => [...element.children].filter(child => child.matches(selector));
+  const gcHidden = (element, stop) => {
+    for (let node = element; node && node !== stop; node = node.parentElement) {
+      if (node.hidden || node.getAttribute?.('aria-hidden') === 'true' || node.style?.display === 'none' || node.style?.visibility === 'hidden') return true;
+    }
+    return !B.visible(element);
+  };
+  function gcGoodscode(href) {
+    try {
+      const url = new URL(href, location.href);
+      for (const [key, value] of url.searchParams) if (key.toLowerCase() === 'goodscode') return /^[A-Za-z0-9_-]+$/.test(value) ? value : null;
+    } catch { /* 형식 오류는 null */ }
+    return null;
+  }
+  // 가격 숫자: "1,234" 형식만(단위 "원"은 strong 밖). 0 이하·그 밖 형식은 null.
+  const gcPrice = text => {
+    const value = gcNorm(text);
+    if (!/^\d{1,3}(?:,\d{3})*$|^\d+$/.test(value)) return null;
+    const number = Number(value.replace(/,/g, ''));
+    return number > 0 && Number.isSafeInteger(number) ? number : null;
+  };
+  // C6(§9): 정확한 쿠폰 예외 — 직속 관계·button 태그·부모 div.section.item_coupon·button.button__coupon·aria-pressed 모두,
+  // 그리고 다른 선택 의미(role·aria-checked·aria-selected)가 없을 때만.
+  const gcExactCoupon = element => element.matches('button.button__coupon[aria-pressed]')
+    && Boolean(element.parentElement?.matches('div.section.item_coupon'))
+    && !element.hasAttribute('role') && !element.hasAttribute('aria-checked') && !element.hasAttribute('aria-selected');
+
+  // C5(§8·§9): 옵션. 반환 { text } 또는 { reason }.
+  function gcOptions(dl) {
+    const areas = [...dl.querySelectorAll('.item_option')];
+    const nooption = dl.classList.contains('case_nooption');
+    if (!areas.length) return { text: '' };
+    if (areas.length > 1 || nooption) return { reason: 'option' };
+    const area = areas[0];
+    if (!area.matches('div.section.item_option')) return { reason: 'option' };
+    const items = [...area.querySelectorAll(':scope > ul > li')];
+    if (!items.length) return { reason: 'option' };
+    // 값·이름 요소는 모두 이 li 들의 직속이어야 한다(다른 위치의 값 = 구조 미확인).
+    const allValues = area.querySelectorAll('span.option_value').length;
+    const allNames = area.querySelectorAll('span.option_name').length;
+    let directValues = 0;
+    let directNames = 0;
+    const pairs = [];
+    for (const li of items) {
+      const values = gcKids(li, 'span.option_value');
+      const names = gcKids(li, 'span.option_name');
+      directValues += values.length;
+      directNames += names.length;
+      if (values.length !== 1 || names.length > 1) return { reason: 'option' };
+      // 숨김 복제 금지(for_a11y 안내 외). li 안의 숨김 요소가 하나라도 있으면 판독하지 않는다.
+      if ([li, ...li.querySelectorAll('*')].some(node => gcHidden(node, area))) return { reason: 'option' };
+      const value = gcNorm(values[0].textContent);
+      const name = names.length ? gcNorm(names[0].textContent) : null;
+      if (!value || name === '') return { reason: 'option' };
+      // C5(§9): 첫 구현은 표시 문자열을 식별(variant)에도 쓰므로 구분자(":"·" / ")가 있으면 fail-closed.
+      if ([value, name].some(part => part !== null && (part.includes(':') || part.includes(' / ')))) return { reason: 'option-delimiter' };
+      pairs.push([name, value]);
+    }
+    if (directValues !== allValues || directNames !== allNames) return { reason: 'option' };
+    const named = pairs.filter(([name]) => name !== null).length;
+    if (named && named !== pairs.length) return { reason: 'option-mixed' };
+    return { text: pairs.map(([name, value]) => (name === null ? value : `${name}: ${value}`)).join(' / ') };
+  }
+  // C2(§1·§8): 가격. 할인 후(insertion) 정확히 1 → 그 값, 없고 deletion 밖 정가 정확히 1 → 그 값, 그 밖 unread.
+  function gcPriceOf(dl) {
+    const sections = [...dl.querySelectorAll('div.section.item_price')];
+    if (sections.length !== 1) return { reason: 'price' };
+    const section = sections[0];
+    const strongs = [...dl.querySelectorAll('strong.text__value')];
+    if (strongs.some(strong => !section.contains(strong))) return { reason: 'price' };
+    const deleted = strong => { const del = strong.closest('[role="deletion"]'); return Boolean(del) && section.contains(del); };
+    const insertion = strongs.filter(strong => !deleted(strong) && strong.matches('.box__sale-amount[role="insertion"] strong.text__value'));
+    const regular = strongs.filter(strong => !deleted(strong) && !insertion.includes(strong) && strong.matches('.box__format-amount strong.text__value'));
+    const third = strongs.filter(strong => !deleted(strong) && !insertion.includes(strong) && !regular.includes(strong));
+    if (third.length) return { reason: 'price' };
+    let chosen = null;
+    if (insertion.length === 1 && regular.length === 0) chosen = insertion[0];
+    else if (insertion.length === 0 && regular.length === 1) chosen = regular[0];
+    if (!chosen) return { reason: 'price' };
+    const value = gcPrice(chosen.textContent);
+    return value === null ? { reason: 'price' } : { value };
+  }
+  // 구매 가능 줄(C2·C3·C5·C7·C8): 모든 필드를 같은 dl 에서 읽는다. 반환 { fields } 또는 { reason }.
+  function gcPurchasable(dl) {
+    if (dl.querySelector('div.section.item_soldout')) return { reason: 'unknown-row-state' };
+    const stateText = [...dl.querySelectorAll('*')]
+      .filter(node => node.children.length === 0 && !node.closest('span.item_name') && !node.closest('.item_option'))
+      .map(node => node.textContent).join(' ');
+    if (GC_STATE_WORDS.test(stateText)) return { reason: 'unknown-row-state' };
+    const names = [...dl.querySelectorAll('span.item_name')];
+    if (names.length !== 1 || !gcNorm(names[0].textContent)) return { reason: 'name' };
+    const links = [...dl.querySelectorAll(GC.link)];
+    const codes = [...new Set(links.map(link => gcGoodscode(link.getAttribute('href'))))];
+    if (!links.length || codes.length !== 1 || !codes[0]) return { reason: 'product' };
+    const option = gcOptions(dl);
+    if (option.reason) return option;
+    const qtys = [...dl.querySelectorAll(GC.qty)];
+    if (qtys.length !== 1) return { reason: 'quantity' };
+    const raw = String(qtys[0].value ?? '');
+    if (!/^\d{1,5}$/.test(raw) || Number(raw) < 1) return { reason: 'quantity' };
+    const quantity = Number(raw);
+    if (quantity >= 2) return { reason: 'quantity-2plus' }; // P-2 (가)
+    const price = gcPriceOf(dl);
+    if (price.reason) return price;
+    return { fields: { name: gcNorm(names[0].textContent), code: codes[0], href: links[0].href, optionText: option.text, quantity, totalPrice: price.value } };
+  }
+  // 줄 상태 선판정(C7 §10 처리 순서 ①②). 반환 { status } | { reason } | null(구매 가능 줄).
+  function gcRowState(dl) {
+    if ([...dl.classList].some(token => /^case_/.test(token) && !GC_KNOWN_CASE.has(token))) return { reason: 'unknown-row-state' };
+    if (!dl.classList.contains('case_soldout')) return null;
+    if (dl.querySelector(GC.qty) || dl.querySelector('div.section.item_price')) return { reason: 'soldout-contradiction' };
+    const areas = gcKids(dl, 'div.section.item_soldout');
+    const strongs = areas.length === 1 ? gcKids(areas[0], 'strong') : [];
+    if (strongs.length !== 1) return { reason: 'unknown-row-state' };
+    const status = GC_STATUS.get(gcNorm(strongs[0].textContent));
+    return status ? { status } : { reason: 'unknown-row-state' };
+  }
+
+  // 한 번의 동기 수집(C12 ① — 중간 await 없음). 장부(C8)는 DOM 노드 참조 + 내부 Symbol 토큰(스냅샷 밖으로 나가지 않음).
+  function gcSnapshot() {
+    const fatal = [];
+    const rows = [];
+    const scopes = [...document.querySelectorAll(GC.scope)];
+    const scope = scopes.length === 1 && scopes[0].closest('#cart_list') ? scopes[0] : null;
+    if (!scope) return { scope: null, fatal: ['scope'], rows, fp: `scope:${scopes.length}` };
+    // C1(§10): 범위 직접 자식 = 판매자 묶음 + 안내 항목(text__signal-guide) + 그 밖(링크·제어 있으면 S3, 없으면 무시)
+    const auxiliary = [];
+    const baskets = [];
+    for (const child of scope.children) {
+      if (child.matches('li.cart--basket')) baskets.push(child);
+      else if (child.matches('li.text__signal-guide')) {
+        auxiliary.push(child);
+        if (child.querySelector(GC.cartControls)) fatal.push('guide-control');
+      } else {
+        auxiliary.push(child);
+        if (child.matches(GC.link) || child.querySelector(GC.link) || child.matches(GC.anyControl) || child.querySelector(GC.anyControl) || child.querySelector(GC.cartControls)) fatal.push('unknown-scope-child');
+      }
+    }
+    const allowed = { lists: new Set(), orders: new Set(), items: new Set(), rows: new Set(), checkboxes: new Set(), buyboxes: new Set() };
+    for (const basket of baskets) {
+      for (const body of gcKids(basket, 'div.cart--basket_body')) {
+        // 배송 wrapper class 는 고정하지 않는다(§8 C1). 여러 ul.order--list 전수 순회(N1).
+        for (const list of body.querySelectorAll('ul.order--list')) {
+          if (list.parentElement?.closest('ul.order--list')) continue;
+          allowed.lists.add(list);
+          for (const order of gcKids(list, 'li.order--idx')) {
+            allowed.orders.add(order);
+            const items = gcKids(order, 'div.item');
+            const buyboxes = gcKids(order, 'div.section.box__buybox');
+            buyboxes.forEach(box => allowed.buyboxes.add(box));
+            const others = [...order.children].filter(child => !items.includes(child) && !buyboxes.includes(child));
+            if (others.some(child => child.matches(GC.link) || child.querySelector(GC.link) || child.matches(GC.anyControl) || child.querySelector(GC.anyControl) || child.querySelector(GC.cartControls))) fatal.push('unknown-order-child');
+            // §11 v3.5: 기능 확인 전 buybox 가 있으면 그 주문 항목의 모든 줄 unread(존재 자체로 닫음). div.item 0·2+ 도 unread.
+            const orderReason = buyboxes.length ? 'buybox' : items.length !== 1 ? 'order-item' : null;
+            for (const item of items) {
+              allowed.items.add(item);
+              const infos = gcKids(item, 'div.item_info');
+              const dls = infos.flatMap(info => gcKids(info, 'dl.unit--item'));
+              dls.forEach(dl => allowed.rows.add(dl));
+              // C6: 묶음(div.item) 체크박스 = div.item > div.item_check 안 정확히 1, disabled 아님, 다른 선택 요소 없음
+              const checks = gcKids(item, 'div.item_check');
+              const boxes = checks.length === 1 ? [...checks[0].querySelectorAll('input[type="checkbox"]')] : [];
+              boxes.forEach(box => allowed.checkboxes.add(box));
+              let groupReason = infos.length !== 1 ? 'order-item' : null;
+              if (!groupReason && (boxes.length !== 1 || boxes[0].disabled)) groupReason = 'checkbox';
+              if (!groupReason && [...item.querySelectorAll(GC.selectLike)].some(node => node !== boxes[0] && !gcExactCoupon(node))) groupReason = 'selection-control';
+              const checked = boxes.length === 1 ? boxes[0].checked === true : null;
+              for (const dl of dls) rows.push({ node: dl, token: Symbol('gm-row'), item, preReason: orderReason || groupReason, checked });
+            }
+          }
+        }
+      }
+    }
+    // 허용 경로 밖 상품 구조(§8 C1·§9 ③) → S3. 안내 항목·미분류 자식·buybox 는 위에서 각자의 규칙으로 판정했다.
+    const inAux = node => auxiliary.some(aux => aux.contains(node)) || [...allowed.buyboxes].some(box => box.contains(node));
+    const outside = (selector, ok) => [...scope.querySelectorAll(selector)].some(node => !inAux(node) && !ok(node));
+    const inRow = node => [...allowed.rows].some(dl => dl.contains(node));
+    if (outside('dl.unit--item', node => allowed.rows.has(node))
+      || outside('div.item', node => allowed.items.has(node))
+      || outside('li.order--idx', node => allowed.orders.has(node))
+      || outside('ul.order--list', node => allowed.lists.has(node))
+      || outside(GC.qty, inRow)
+      || outside(GC.link, inRow)
+      || outside('div.item_check input[type="checkbox"]', node => allowed.checkboxes.has(node))) fatal.push('outside-path');
+    if ([...scope.querySelectorAll('.box__buybox')].some(node => !inAux(node))) fatal.push('buybox-position');
+    if (!rows.length) fatal.push('no-rows');
+    // 줄 보조 지문(C8 §8·§9): dd.unit--item_desc[id] 정확히 1, 스냅샷 안 빈 값·중복 금지. 저장·스냅샷 간 동일성 근거로 쓰지 않는다.
+    const idOf = new Map();
+    const idCount = new Map();
+    for (const row of rows) {
+      const descs = gcKids(row.node, 'dd.unit--item_desc');
+      const id = descs.length === 1 ? descs[0].id : '';
+      idOf.set(row.token, id);
+      if (id) idCount.set(id, (idCount.get(id) || 0) + 1);
+    }
+    for (const row of rows) {
+      const id = idOf.get(row.token);
+      let reason = row.preReason;
+      let status = null;
+      let fields = null;
+      if (!reason && (!id || idCount.get(id) !== 1)) reason = 'row-id';
+      if (!reason && gcHidden(row.node, scope)) reason = 'hidden-row';
+      if (!reason) {
+        const state = gcRowState(row.node);
+        if (state?.reason) reason = state.reason;
+        else if (state?.status) status = state.status;
+        else {
+          const read = gcPurchasable(row.node);
+          if (read.reason) reason = read.reason;
+          else { fields = read.fields; status = row.checked ? 'saved' : 'unchecked'; }
+        }
+      }
+      Object.assign(row, { id, status: reason ? 'unread' : status, reason, fields });
+    }
+    // 지문(C12): 구조 요약 + 줄별 핵심 필드(코드·옵션·수량·가격·체크·상태). 줄 id 는 보조 지문으로만 포함한다.
+    const fp = JSON.stringify({
+      children: [...scope.children].map(child => child.className), fatal,
+      lists: allowed.lists.size, orders: allowed.orders.size, items: allowed.items.size, buyboxes: allowed.buyboxes.size,
+      rows: rows.map(row => [row.id, row.node.className, row.status, row.reason, row.fields, row.checked])
+    });
+    return { scope, fatal, rows, fp };
+  }
+  // 속성 재표본(C12 ②): 수량 value·체크 checked 프로퍼티는 mutation 으로 보이지 않으므로 직접 읽어 비교한다.
+  const gcProps = root => [...root.querySelectorAll('input')].map(input => `${input.type}|${input.value}|${input.checked}`).join('\n');
+
+  function gcResult(snap, extra) {
+    const reasons = [...snap.fatal, ...snap.rows.filter(row => row.status === 'unread').map(row => row.reason)];
+    const ledger = { total: snap.rows.length, saved: 0, unchecked: 0, soldout: 0, 'unorderable-option-changed': 0, unread: 0 };
+    snap.rows.forEach(row => { ledger[row.status] += 1; });
+    const readable = snap.rows.filter(row => row.status === 'saved' || row.status === 'unchecked');
+    if (extra.reason) reasons.push(extra.reason);
+    if (!reasons.length && !readable.length) reasons.push('no-items');
+    const count = new Map();
+    reasons.forEach(reason => count.set(reason, (count.get(reason) || 0) + 1));
+    const summary = [...count].map(([reason, n]) => ({ reason, count: n, message: GC_REASONS[reason] || reason }));
+    const base = { mall: 'G마켓', pageUrl: location.href, extractedAt: new Date().toISOString() };
+    const contract = { v: '3.5', state: reasons.length ? 's3' : 'ok', reasons: summary, ledger, attempts: extra.attempts, maxAttempts: extra.maxAttempts };
+    const excluded = snap.rows.filter(row => ['unchecked', 'soldout', 'unorderable-option-changed'].includes(row.status)).map(row => ({ reason: row.status }));
+    if (reasons.length) {
+      // C11: S3 — 품목을 내보내지 않는다(부분 적용 금지). 사유·장부만.
+      return {
+        ...base, items: [], contract,
+        coverage: { links: 0, cards: 0, roots: snap.rows.length, items: 0, excluded, unread: reasons.map(reason => ({ reason: GC_REASONS[reason] || reason })), mergedCards: 0, rowEvidence: 'contract-v3.5', rowControls: 0, nestedCards: 0, complete: false, products: [] }
+      };
+    }
+    const now = Date.now();
+    const productItems = readable.map((row, index) => {
+      const f = row.fields;
+      const item = {
+        id: `gm-${now}-${index}-0`, selected: row.status === 'saved', name: f.name, option: 'EA',
+        quantity: f.quantity, totalPrice: f.totalPrice, unitPrice: f.totalPrice, source: 'G마켓', url: f.href,
+        sellerKey: UNVERIFIED_KEY
+      };
+      if (f.optionText) item.optionText = f.optionText;
+      item.origin = {
+        v: 1, mall: 'G마켓', seller: null, sellerEvidence: 'none', product: `goodscode:${f.code}`, productEvidence: 'goodscode',
+        variant: f.optionText, line: null, lineEvidence: 'none', occ: 0, confidence: 'high'
+      };
+      item.extracted = B.extractedOf(item);
+      return item;
+    });
+    B.assignOcc(productItems);
+    // C9: 배송비는 확정하지 않는다(기존 unknown 동작). 담당 상품 전체를 미확인 1건으로.
+    const shipping = {
+      id: `gm-shipping-${now}-0`, selected: productItems.some(item => item.selected), name: '배송비', option: '', quantity: 1,
+      totalPrice: 0, unitPrice: 0, source: 'G마켓', url: location.href, sellerKey: UNVERIFIED_KEY,
+      shipping: {
+        status: 'unknown', sellerKey: UNVERIFIED_KEY, evidence: 'G마켓 배송비 구조 미확인(계약 C9)',
+        group: { v: 1, mall: 'G마켓', seller: null, sellerEvidence: 'none', members: productItems.map(item => B.memberKey(item.origin)).sort(), memberEvidence: 'unverified' }
+      }
+    };
+    return {
+      ...base, items: [...productItems, shipping], contract,
+      detectedRoots: snap.rows.length, shippingItems: 1,
+      shippingGroups: [{ sellerKey: UNVERIFIED_KEY, status: 'unknown', amount: 0, selected: shipping.selected, products: productItems.length }],
+      coverage: {
+        links: readable.length, cards: new Set(readable.map(row => row.item)).size, roots: snap.rows.length, items: productItems.length,
+        excluded, unread: [], mergedCards: 0, rowEvidence: 'contract-v3.5', rowControls: readable.length, nestedCards: 0, complete: true,
+        products: productItems.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
+      }
+    };
+  }
+  // C12: 시도마다 처음부터 다시 수집 → 정숙 구간(기본 300ms) 동안 MutationObserver + input/change/click + 속성 재표본
+  //      → 앞뒤 스냅샷 지문이 같고 변화가 없으면 성공. 최초 1회 + 재시도 2회(총 3회) 후에도 불안정하면 S3.
+  async function extractContract(options = {}) {
+    const quietMs = Number.isFinite(options.quietMs) && options.quietMs >= 0 ? options.quietMs : 300;
+    const sampleMs = Number.isFinite(options.sampleMs) && options.sampleMs > 0 ? options.sampleMs : 50;
+    const maxAttempts = 3;
+    let last = null;
+    try {
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const first = gcSnapshot();
+        const root = first.scope || document.documentElement;
+        const props = gcProps(root);
+        let changed = false;
+        const mark = () => { changed = true; };
+        const observer = new MutationObserver(mark);
+        observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+        const events = ['input', 'change', 'click'];
+        events.forEach(type => root.addEventListener(type, mark, true));
+        const sampler = setInterval(() => { if (gcProps(root) !== props) changed = true; }, sampleMs);
+        try {
+          await new Promise(resolve => setTimeout(resolve, quietMs));
+          if (gcProps(root) !== props) changed = true;
+          if (observer.takeRecords().length) changed = true;
+        } finally {
+          clearInterval(sampler);
+          observer.disconnect();
+          events.forEach(type => root.removeEventListener(type, mark, true));
+        }
+        const second = gcSnapshot();
+        last = second;
+        if (!changed && second.fp === first.fp && second.scope === first.scope && gcProps(root) === props) {
+          return gcResult(second, { attempts: attempt, maxAttempts });
+        }
+      }
+      return gcResult(last, { attempts: maxAttempts, maxAttempts, reason: 'unstable' });
+    } catch {
+      return gcResult({ scope: null, fatal: ['exception'], rows: [], fp: '' }, { attempts: 0, maxAttempts });
+    }
+  }
+
   window.ShopExtractors = window.ShopExtractors || {};
   window.ShopExtractors.gmarket = {
     matches: host => /(^|\.)gmarket\.(co\.kr|com)$/i.test(host),
+    // 계약 v3.5 첫 구현(가상 DOM 검증 전용). content.js·저장 경로에 연결하지 않는다.
+    extractContract,
     extract() {
       const roots = uniqueRoots();
       const candidates = roots.flatMap(extractRoot);
