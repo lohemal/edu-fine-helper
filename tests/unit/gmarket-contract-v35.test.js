@@ -495,6 +495,16 @@ for (const [name, html] of [
 ]) {
   test(`GC-C12-22 ${name} → S3 hidden-row`, async () => { assertS3(await contract(html), 'hidden-row'); });
 }
+// §12 사용자 승인(2026-11-24): 속성 숨김 검사는 범위 요소 자신까지 포함
+test('GC-C12-27 범위 요소 ol.basket_list_group[aria-hidden="true"] → S3 hidden-row', async () => {
+  assertS3(await contract(one().replace('<ol class="basket_list_group">', '<ol class="basket_list_group" aria-hidden="true">')), 'hidden-row');
+});
+test('GC-C12-28 범위 요소 aria-hidden="false" 는 숨김 아님 → 정상(대조)', async () => {
+  assertOk(await contract(one().replace('<ol class="basket_list_group">', '<ol class="basket_list_group" aria-hidden="false">')));
+});
+test('GC-C12-29 범위 부모(#cart_list)의 aria-hidden 은 속성 검사 범위 밖(현행 유지) → 정상', async () => {
+  assertOk(await contract(one().replace('<div id="cart_list">', '<div id="cart_list" aria-hidden="true">')));
+});
 test('GC-C12-23 조상 visibility:hidden 이어도 행이 visibility:visible 로 재정의되면 보이는 행 → 정상', async () => {
   const html = one().replace('<div class="item_info">', '<div class="item_info" style="visibility:hidden">').replace('<dl class="unit--item', '<dl style="visibility:visible" class="unit--item');
   assertOk(await contract(html));

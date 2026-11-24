@@ -689,7 +689,8 @@
       let status = null;
       let fields = null;
       if (!reason && (!id || idCount.get(id) !== 1)) reason = 'row-id';
-      if (!reason && gcHidden(row.node, scope)) reason = 'hidden-row';
+      // 속성 숨김 검사 범위 = 행 ~ 범위 요소(ol.basket_list_group) 자신까지 포함(§12 사용자 승인 2026-11-24)
+      if (!reason && gcHidden(row.node, scope.parentElement)) reason = 'hidden-row';
       if (!reason) {
         const state = gcRowState(row.node);
         if (state?.reason) reason = state.reason;
