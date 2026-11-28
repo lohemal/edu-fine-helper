@@ -1243,7 +1243,9 @@
       const draft = await readDraft();
       const done = draft.done[requestId];
       if (done && done.s && done.s !== 'applied') return { ...(draft.opResults[requestId] || {}), status: draft.opResults[requestId]?.status || done.s, ...(done.e ? { code: done.e } : {}), requestId, draft };
-      if (done) return { ...(draft.opResults[requestId] || {}), status: 'duplicate', original: done.s, requestId, draft };
+      // HEAD N-1: 이 회차에 처리되지 않았고 recent 도 없으면(예: worker 재시작) 메시지에는 requestId 만 있어
+      //  완료 기록이 "이 요청 내용"의 결과인지 확인할 수 없다. requestId 만으로 duplicate(성공)를 돌려주지 않고
+      //  missing 으로 내려 요청자(store)가 보낸 내용 hash 로 저장된 결과를 회수하게 한다(store.recoverResult).
       return { status: 'missing', requestId };
     }
     return { processPending, process, requeue };
