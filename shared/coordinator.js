@@ -533,6 +533,19 @@
   };
   // 항상 새 Error 를 만든다(원래 사유 객체를 수정·보관하지 않음). quota 는 안전하게 꺼낸 메시지로만 판정 —
   //  메시지를 알 수 없으면 quota 로 분류하지 않는다.
+  // HS-1·M1-B: 로그용 안전 변환(순수 함수, create 밖). 시험·진단에서 직접 검사할 수 있도록 DraftCoordinator.logSafety 로도 내보낸다.
+  //  logSafeErrorInfo: getter 를 실행하지 않는 오류 정보 — 원시값만 String, 객체는 own data 'message' 문자열만.
+  const logSafeErrorInfo = error => {
+    try {
+      if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return String(error);
+      const descriptor = Object.getOwnPropertyDescriptor(error, 'message');
+      if (descriptor && 'value' in descriptor && typeof descriptor.value === 'string') return descriptor.value;
+      return '(오류 정보 없음)';
+    } catch (ignored) { return '(오류 정보 없음)'; }
+  };
+  //  logSafeContext(L-M1B-1): 외부 값은 typeof 로만 판정한다 — primitive 문자열이면 그대로, 그 밖(배열·객체·Proxy·숫자 등)은
+  //  고정 문구. 값을 읽지 않으므로(typeof 는 Proxy trap·getter·변환을 실행하지 않음) 배열의 every/slice/spread/iterator 판독이 없다.
+  const logSafeContext = value => typeof value === 'string' ? value : '(문자열 아님)';
   const storageError = error => {
     const message = safeOwnMessage(error);
     const wrapped = new Error(message);
@@ -1134,30 +1147,23 @@
         safeLog('warn', '대기 상태 기록 실패', error); // M1-B LG-5
       }
     }
-    // HS-1: getter 를 실행하지 않는 오류 정보 추출(own data property 'message' 만, 원시값만 String).
-    function safeErrorInfo(error) {
-      try {
-        if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return String(error);
-        const descriptor = Object.getOwnPropertyDescriptor(error, 'message');
-        if (descriptor && 'value' in descriptor && typeof descriptor.value === 'string') return descriptor.value;
-        return '(오류 정보 없음)';
-      } catch (ignored) { return '(오류 정보 없음)'; }
-    }
+    const safeErrorInfo = logSafeErrorInfo;
     // HS-1·M1-B: 로그 실패(logger 메서드 getter·Proxy trap·함수 아닌 메서드·호출 예외)는 처리 흐름·요청 결과에 영향을 주지 않는다.
     //  인자 순서: 문구, ...context, 오류 message(error 가 undefined 가 아니면). stack 은 읽지도 기록하지도 않는다.
-    //  context 는 코드가 만든 문자열 또는 문자열 배열만 그대로 넘기고, 그 밖(외부 값)은 고정 문구로 바꾼다.
-    function safeContext(value) {
-      if (typeof value === 'string') return value;
-      try {
-        if (Array.isArray(value) && value.every(item => typeof item === 'string')) return value.slice();
-      } catch (ignored) { /* 판독 예외 → 고정 문구 */ }
-      return '(문자열 아님)';
-    }
-    function safeLog(level, text, error, ...context) {
+    //  context(외부에서 온 값일 수 있음: requestId 등)는 primitive 문자열만 그대로, 그 밖은 고정 문구(logSafeContext).
+    function writeLog(level, args) {
       try {
         const write = logger?.[level];
-        if (typeof write === 'function') write.call(logger, `[에듀파인 품의 도우미] ${text}`, ...context.map(safeContext), ...(error === undefined ? [] : [safeErrorInfo(error)]));
+        if (typeof write === 'function') write.call(logger, ...args);
       } catch (ignored) { /* 로그 실패 무시 */ }
+    }
+    function safeLog(level, text, error, ...context) {
+      writeLog(level, [`[에듀파인 품의 도우미] ${text}`, ...context.map(logSafeContext), ...(error === undefined ? [] : [safeErrorInfo(error)])]);
+    }
+    // M1-B(L-M1B-1): 코드가 직접 만든 문자열 배열 전용 경로. 외부 배열은 이 함수로 넘기지 않는다 —
+    //  호출부는 trustedList 가 이 함수 안에서 새로 만든 배열(Object.keys(...).filter(...) 처럼 문자열만 담는 생성 결과)임을 보장해야 한다.
+    function safeLogTrustedList(level, text, trustedList) {
+      writeLog(level, [`[에듀파인 품의 도우미] ${text}`, trustedList]);
     }
     // HS-1: 재시도 예약(worker 생존 중 best-effort, 영속 아님). worker 당 타이머는 최대 1개.
     //  write: 기존과 같이 항상 교체. read: 예약이 이미 있으면(read·write 무관) 덮지·늘리지 않는다.
@@ -1252,7 +1258,7 @@
         // P1-R6(R12): 열린 표식은 있는데 상세 기록이 없는 충돌 — 표식을 지우거나 해결하지 않고 알리기만 한다
         // (편집기는 이를 미해결·복구 필요로 표시하고 Excel 을 막는다). 생성 요청이 대기 중이면 곧 기록된다.
         const missingRecords = Object.keys(draftNow.openConflicts).filter(conflictId => !U().hasKey(all, CONFLICT_PREFIX + conflictId) && !context.pendingIds.has(conflictId));
-        if (missingRecords.length) safeLog('warn', '상세 기록이 없는 열린 충돌(복구 필요)', undefined, missingRecords); // M1-B LG-6
+        if (missingRecords.length) safeLogTrustedList('warn', '상세 기록이 없는 열린 충돌(복구 필요)', missingRecords); // M1-B LG-6: missingRecords 는 바로 위 Object.keys(...).filter(...) 가 만든 새 문자열 배열(외부 배열 아님)
         for (const conflictId of [...context.conflictIds]) {
           if (draftNow.openLegacyReviews?.[conflictId]) continue; // B①-R4(R4-3 ①): 보존된 구형 원본 키 — 삭제·재격리하지 않는다
           if (context.irregularIds.has(conflictId)) continue; // B①-R6(I5·I12): 구형·판별 불능 원본은 해결 증거·대기 요청과 무관하게 아래에서 구형 격리
@@ -1350,5 +1356,5 @@
     return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, planIdentityGeneration, CLOCK_CONFIG,VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE };
+  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, planIdentityGeneration, CLOCK_CONFIG,VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE, logSafety: Object.freeze({ logSafeContext, logSafeErrorInfo }) };
 })(typeof self !== 'undefined' ? self : globalThis);

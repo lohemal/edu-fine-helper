@@ -254,3 +254,74 @@ test('M1-B context: requestId 가 문자열이 아니면 logger 에 객체·숫�
   assert.ok(storage.logs.length > 0);
   assertSafeArgs(storage);
 });
+
+// ==== L-M1B-1 보완 — 외부 context 는 문자열 전용(typeof 판정만), 내부 생성 배열은 전용 경로 ======================
+// logSafeContext 는 typeof 만 쓴다. typeof 는 Proxy 의 어떤 trap 도, getter·toString·Symbol.toPrimitive 도 실행하지 않으므로
+// 아래 시험은 "모든 trap 0회"를 단언한다(검사 과정 자체에 trap 이 필요 없다는 사실에 근거한 단언 — 과장 아님).
+async function logSafety() {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  storage.quietLogs = true;
+  return storage.ensureWorker().context.DraftCoordinator.logSafety;
+}
+const FIXED = '(문자열 아님)';
+const PROXY_TRAPS = ['get', 'set', 'has', 'ownKeys', 'getOwnPropertyDescriptor', 'defineProperty', 'deleteProperty', 'getPrototypeOf', 'setPrototypeOf', 'isExtensible', 'preventExtensions', 'apply', 'construct'];
+function countingProxy(target) {
+  const calls = {};
+  const handler = {};
+  for (const trap of PROXY_TRAPS) handler[trap] = (...args) => { calls[trap] = (calls[trap] || 0) + 1; return Reflect[trap](...args); };
+  return { proxy: new Proxy(target, handler), calls };
+}
+test('M1-B L1: accessor 원소 배열 — getter 0회, 고정 문구', async () => {
+  const { logSafeContext } = await logSafety();
+  let getterCalls = 0;
+  const array = [];
+  Object.defineProperty(array, 0, { enumerable: true, configurable: true, get() { getterCalls++; return 'x'; } });
+  assert.equal(logSafeContext(array), FIXED);
+  assert.equal(getterCalls, 0);
+});
+test('M1-B L1: Proxy 배열 — 어떤 trap 도 호출하지 않고 고정 문구', async () => {
+  const { logSafeContext } = await logSafety();
+  const { proxy, calls } = countingProxy(['x', 'y']);
+  assert.equal(logSafeContext(proxy), FIXED);
+  assert.deepEqual(calls, {}, `호출된 trap: ${JSON.stringify(calls)}`);
+});
+test('M1-B L1: sparse 배열·비문자 원소 배열·문자열 배열 모두 외부 배열이면 고정 문구(신뢰하지 않음)', async () => {
+  const { logSafeContext } = await logSafety();
+  // eslint-disable-next-line no-sparse-arrays
+  assert.equal(logSafeContext([, 'a']), FIXED);
+  assert.equal(logSafeContext(['a', 1]), FIXED);
+  assert.equal(logSafeContext(['a', 'b']), FIXED, 'Array.isArray·원소 타입만으로 외부 배열을 신뢰하지 않음');
+});
+test('M1-B L1: 객체·숫자 등 — toString·Symbol.toPrimitive 0회, 고정 문구 / 문자열은 그대로', async () => {
+  const { logSafeContext } = await logSafety();
+  const calls = { toString: 0, toPrimitive: 0 };
+  const value = { toString() { calls.toString++; return 'x'; }, [Symbol.toPrimitive]() { calls.toPrimitive++; return 'x'; } };
+  assert.equal(logSafeContext(value), FIXED);
+  assert.deepEqual(calls, { toString: 0, toPrimitive: 0 });
+  assert.equal(logSafeContext(12345), FIXED);
+  assert.equal(logSafeContext(null), FIXED);
+  assert.equal(logSafeContext(undefined), FIXED);
+  assert.equal(logSafeContext('r1-abc'), 'r1-abc');
+});
+for (const [label, requestId] of [['객체', { a: 1 }], ['배열', ['x']]]) {
+  test(`M1-B L1 종단: 저장된 요청의 requestId 가 ${label}이면 logger 에 고정 문구만 간다(LG-2)`, async () => {
+    const storage = await setup({ withOp: false });
+    storage.data['draftOp:r1-m1b-ext'] = { ...patchOp('x', 'M1B-E'), requestId };
+    injectApplyError(storage);
+    await processOnce(storage);
+    const entries = logsWith(storage, '요청 격리');
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].args[1], FIXED);
+    assertSafeArgs(storage);
+  });
+}
+test('M1-B L1: 내부 생성 문자열 배열(LG-6 missingRecords)은 전용 경로로 배열 그대로 전달된다', async () => {
+  const storage = await setup();
+  storage.data.draft = { ...storage.data.draft, openConflicts: { 'r1-missing-a': { t: 0 }, 'r1-missing-b': { t: 0 } } };
+  await processOnce(storage);
+  const entries = logsWith(storage, '상세 기록이 없는 열린 충돌(복구 필요)');
+  assert.equal(entries.length, 1);
+  assert.ok(Array.isArray(entries[0].args[1]));
+  assert.equal(JSON.stringify(entries[0].args[1]), JSON.stringify(['r1-missing-a', 'r1-missing-b']));
+  assertSafeArgs(storage);
+});
