@@ -519,10 +519,25 @@
   // 재전송 판별용 내용 해시(createdAt 등 재전송 때 바뀌는 값 제외) — P1·업그레이드 전 완료 기록(hv 없음) 비교 전용
   //  B①-R2: store(응답 유실 회수)와 같은 공용 구현(HelperUtils.legacyOpHash)을 쓴다.
   const hashOp = op => U().legacyOpHash(op);
+  // HS-1 필수 정정 C: 저장소 rejection 사유에서 메시지를 부작용 없이 꺼낸다.
+  //  원시값만 String, 객체는 own data property 'message'(문자열)만 읽는다 — getter·toString·Symbol.toPrimitive·
+  //  instanceof(Proxy getPrototypeOf trap) 를 실행하지 않는다. 판독 예외(Proxy trap 등)는 빈 문자열로 둔다.
+  const safeOwnMessage = error => {
+    if (error === null || (typeof error !== 'object' && typeof error !== 'function')) {
+      try { return String(error); } catch (ignored) { return ''; }
+    }
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(error, 'message');
+      return descriptor && 'value' in descriptor && typeof descriptor.value === 'string' ? descriptor.value : '';
+    } catch (ignored) { return ''; }
+  };
+  // 항상 새 Error 를 만든다(원래 사유 객체를 수정·보관하지 않음). quota 는 안전하게 꺼낸 메시지로만 판정 —
+  //  메시지를 알 수 없으면 quota 로 분류하지 않는다.
   const storageError = error => {
-    const wrapped = error instanceof Error ? error : new Error(String(error));
+    const message = safeOwnMessage(error);
+    const wrapped = new Error(message);
     wrapped.storageError = true;
-    wrapped.quota = /QUOTA/i.test(wrapped.message);
+    wrapped.quota = /QUOTA/i.test(message);
     return wrapped;
   };
 

@@ -353,3 +353,112 @@ test('HS-1 T13(한계): 읽기 장애 중에는 store.queueStatus 도 읽지 못
   await assert.rejects(page.window.DraftStore.queueStatus());
   assert.ok(await waitFor(() => storage.worker.virtual.pending() === 1, 1000));
 });
+
+// ==== HS-1 필수 정정 C 보완 — 공통 storageError 의 부작용 없는 변환(get/set/remove rejection) =====================
+// 사유 객체의 getter·toString·Symbol.toPrimitive·Proxy get trap 이 한 번도 실행되지 않는지 호출 횟수로 단언한다.
+// getter·변환 결과는 일부러 'QUOTA' 를 돌려줘, 실행되면 quota 로 오분류되는 것도 함께 드러나게 한다.
+function hostileReason(kind) {
+  const calls = { getter: 0, toString: 0, toPrimitive: 0, proxyGet: 0 };
+  let reason;
+  if (kind === 'error-getter') {
+    reason = new Error('placeholder');
+    Object.defineProperty(reason, 'message', { configurable: true, get() { calls.getter++; return 'QUOTA_BYTES hidden'; } });
+    reason.toString = () => { calls.toString++; return 'QUOTA'; };
+    reason[Symbol.toPrimitive] = () => { calls.toPrimitive++; return 'QUOTA'; };
+  } else if (kind === 'plain-object') {
+    reason = { toString() { calls.toString++; return 'QUOTA'; }, [Symbol.toPrimitive]() { calls.toPrimitive++; return 'QUOTA'; } };
+  } else if (kind === 'proxy') {
+    reason = new Proxy({}, {
+      get() { calls.proxyGet++; return undefined; },
+      getOwnPropertyDescriptor() { throw new Error('trap: descriptor'); },
+      getPrototypeOf() { calls.proxyGet++; return Object.prototype; }
+    });
+  }
+  return { reason, calls };
+}
+const noSideEffects = (calls, label) => assert.deepEqual(calls, { getter: 0, toString: 0, toPrimitive: 0, proxyGet: 0 }, `${label}: 사유 객체 부작용 호출`);
+
+for (const kind of ['error-getter', 'plain-object', 'proxy']) {
+  test(`HS-1 C get(${kind}): 전체 읽기 rejection 사유의 getter·문자열화·trap 을 실행하지 않고 storage-read 재시도를 유지한다`, async () => {
+    const storage = setup();
+    const hostile = hostileReason(kind);
+    storage.readError = () => hostile.reason;
+    storage.readFail = true;
+    const before = ops(storage);
+    const response = await processOnce(storage);
+    assert.equal(response.ok, true);
+    noSideEffects(hostile.calls, 'get');
+    assert.equal(storage.data[STATUS]?.kind, 'storage-read');
+    assert.equal(storage.worker.virtual.pending(), 1, 'read 재시도 유지');
+    assert.deepEqual(ops(storage), before, 'pending 원문 보존');
+  });
+}
+
+// set rejection: draft 쓰기가 사유를 reject → 기존 write-error 경로(재시도 지연 100·300·1000·3000ms 실제 대기 뒤 blocked)
+async function blockedBySetReason(makeReason) {
+  const storage = setup();
+  const originalSet = storage.set.bind(storage);
+  storage.set = value => Object.prototype.hasOwnProperty.call(value, 'draft') ? Promise.reject(makeReason()) : originalSet(value);
+  const before = ops(storage);
+  await processOnce(storage);
+  return { storage, before };
+}
+for (const kind of ['error-getter', 'plain-object', 'proxy']) {
+  test(`HS-1 C set(${kind}): 쓰기 rejection 사유의 부작용 없이 기존 write-error 재시도를 유지하고 quota 로 오분류하지 않는다`, async () => {
+    const hostile = hostileReason(kind);
+    const { storage, before } = await blockedBySetReason(() => hostile.reason);
+    noSideEffects(hostile.calls, 'set');
+    assert.equal(storage.data[STATUS]?.state, 'blocked');
+    assert.equal(storage.data[STATUS]?.kind, 'storage', '알 수 없는 메시지를 quota 로 분류하지 않음');
+    assert.equal(storage.worker.virtual.pending(), 1, 'write 재시도 유지');
+    assert.deepEqual(ops(storage), before, 'pending 원문 보존');
+  });
+}
+test('HS-1 C quota 회귀: 정상 Error 의 QUOTA 메시지는 그대로 quota 로 분류되고 메시지가 사유에 남는다', async () => {
+  const { storage } = await blockedBySetReason(() => new Error('QUOTA_BYTES quota exceeded'));
+  assert.equal(storage.data[STATUS]?.kind, 'quota');
+  assert.ok(storage.data[STATUS]?.reason.includes('QUOTA_BYTES quota exceeded'), storage.data[STATUS]?.reason);
+});
+test('HS-1 C quota 오분류 방지: QUOTA 와 무관한 정상 Error 는 storage 로 분류되고 메시지가 남는다', async () => {
+  const { storage } = await blockedBySetReason(() => new Error('IO error: disk busy'));
+  assert.equal(storage.data[STATUS]?.kind, 'storage');
+  assert.ok(storage.data[STATUS]?.reason.includes('IO error: disk busy'), storage.data[STATUS]?.reason);
+});
+test('HS-1 C 원시값 사유: 문자열 reject 는 String 으로 메시지가 되고 QUOTA 판정도 유지된다', async () => {
+  const { storage } = await blockedBySetReason(() => 'QUOTA_BYTES (string reason)');
+  assert.equal(storage.data[STATUS]?.kind, 'quota');
+});
+
+// remove rejection: 정상 적용 뒤 draftOp 정리 실패(safeRemove) — 결과는 적용, 키는 정리 실패로 남아 다음 처리 때 다시 시도
+for (const kind of ['error-getter', 'plain-object', 'proxy']) {
+  test(`HS-1 C remove(${kind}): 정리 rejection 사유의 부작용 없이 적용 결과를 유지한다`, async () => {
+    const storage = setup();
+    const hostile = hostileReason(kind);
+    const originalRemove = storage.remove.bind(storage);
+    let failOnce = true;
+    storage.remove = keys => {
+      const list = [].concat(keys);
+      if (failOnce && list.some(key => key.startsWith('draftOp:'))) { failOnce = false; return Promise.reject(hostile.reason); }
+      return originalRemove(keys);
+    };
+    await processOnce(storage);
+    noSideEffects(hostile.calls, 'remove');
+    assert.equal(storage.data.draft.items.find(item => item.id === 'p1').name, 'HS1-A', '적용 유지');
+    assert.ok(storage.data.draft.done['r1-hs1-0001'], '완료 기록');
+  });
+}
+
+// logger 예외 격리(저장 오류 경로): logger 가 throw 해도 write 재시도·상태 기록이 계속된다
+// 잔여(범위 밖, 사용자 결정 대기): write-error 경로의 기존 logger.error 호출(applyWithRetry)은 safeLog 로 감싸지 않았다.
+//  logger 가 throw 하면 그 회차가 reject 되어 write 재시도 예약·상태 기록이 일어나지 않는다. 이번 승인(storageError 최소 수정) 밖이라
+//  숨기지 않고 todo 로 남긴다. 읽기 실패 경로의 logger 격리는 A6 에서 통과한다.
+test('HS-1 C logger 격리: write-error 경로에서 logger 가 throw 해도 재시도 예약과 상태 기록이 유지된다', { todo: '범위 밖 잔여 — applyWithRetry 의 기존 logger 호출 미격리(사용자 결정 대기)' }, async () => {
+  const storage = setup();
+  storage.onLog = () => { throw new Error('logger down'); };
+  const originalSet = storage.set.bind(storage);
+  storage.set = value => Object.prototype.hasOwnProperty.call(value, 'draft') ? Promise.reject(new Error('IO error: x')) : originalSet(value);
+  const response = await processOnce(storage);
+  assert.equal(response.ok, true);
+  assert.equal(storage.data[STATUS]?.state, 'blocked');
+  assert.equal(storage.worker.virtual.pending(), 1);
+});
