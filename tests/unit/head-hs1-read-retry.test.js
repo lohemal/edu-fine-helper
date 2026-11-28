@@ -449,10 +449,8 @@ for (const kind of ['error-getter', 'plain-object', 'proxy']) {
 }
 
 // logger 예외 격리(저장 오류 경로): logger 가 throw 해도 write 재시도·상태 기록이 계속된다
-// 잔여(범위 밖, 사용자 결정 대기): write-error 경로의 기존 logger.error 호출(applyWithRetry)은 safeLog 로 감싸지 않았다.
-//  logger 가 throw 하면 그 회차가 reject 되어 write 재시도 예약·상태 기록이 일어나지 않는다. 이번 승인(storageError 최소 수정) 밖이라
-//  숨기지 않고 todo 로 남긴다. 읽기 실패 경로의 logger 격리는 A6 에서 통과한다.
-test('HS-1 C logger 격리: write-error 경로에서 logger 가 throw 해도 재시도 예약과 상태 기록이 유지된다', { todo: '범위 밖 잔여 — applyWithRetry 의 기존 logger 호출 미격리(사용자 결정 대기)' }, async () => {
+// M1-B(R-HS1C-M1 해소): applyWithRetry 의 logger 호출을 safeLog 로 격리해 이 단언이 실제로 통과하므로 todo 에서 정상 시험으로 전환했다.
+test('HS-1 C logger 격리: write-error 경로에서 logger 가 throw 해도 재시도 예약과 상태 기록이 유지된다', async () => {
   const storage = setup();
   storage.onLog = () => { throw new Error('logger down'); };
   const originalSet = storage.set.bind(storage);

@@ -150,8 +150,10 @@ function startWorker(storage) {
   for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
     workerConsole[level] = (...args) => { storage.onLog?.(level, args); if (!storage.quietLogs) console[level](...args); };
   }
+  // M1-B: 시험이 worker 기동 시 logger(console) 자체를 바꿀 수 있게 한다(메서드 getter·Proxy trap·함수 아닌 메서드 주입용).
+  const contextConsole = typeof storage.makeConsole === 'function' ? storage.makeConsole(workerConsole) : workerConsole;
   const context = vm.createContext({
-    chrome, console: workerConsole, setTimeout: workerSetTimeout, clearTimeout: workerClearTimeout, crypto: webcrypto, structuredClone,
+    chrome, console: contextConsole, setTimeout: workerSetTimeout, clearTimeout: workerClearTimeout, crypto: webcrypto, structuredClone,
     importScripts: (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), context, { filename: file }))
   });
   context.self = context;

@@ -577,7 +577,7 @@
         if (activeContext && key.startsWith(CONFLICT_PREFIX)) activeContext.conflictIds.delete(key.slice(CONFLICT_PREFIX.length));
       } catch (error) {
         lingering.add(key);
-        logger.warn?.('[에듀파인 품의 도우미] 정리 실패(다음 처리 때 다시 시도)', key, error?.message);
+        safeLog('warn', '정리 실패(다음 처리 때 다시 시도)', error, key); // M1-B LG-3
       }
     }
     // P1-R4 이전 데이터(열린 목록 없음): 해결 증거가 없는 현재 충돌 키를 열린 충돌로 본다(미해결을 해결로 바꾸지 않음).
@@ -660,7 +660,7 @@
         if (keepOriginal) {
           const all = (await S.get(null)) || {};
           keepOriginal = Object.keys(all).filter(key => key.startsWith(REJECTED_PREFIX)).length < U().QUARANTINE_BUDGET;
-          if (!keepOriginal) logger.warn?.('[에듀파인 품의 도우미] 격리 원문 보관 상한 도달 — 변형 요약만 기록', id);
+          if (!keepOriginal) safeLog('warn', '격리 원문 보관 상한 도달 — 변형 요약만 기록', undefined, id); // M1-B LG-4
         }
         if (keepOriginal) {
           const key = `${REJECTED_PREFIX}${id}:${h}`;
@@ -1108,7 +1108,7 @@
           if (!error?.storageError) {
             // 요청 자체의 영구 오류(형식 오류 등) → 그 요청만 격리하고 다음 요청을 계속 처리한다.
             const reason = `요청을 적용하는 중 오류가 발생해 적용하지 않고 보관했습니다: ${String(error?.message || error)}`;
-            logger.error?.('[에듀파인 품의 도우미] 요청 격리', op.requestId, error);
+            safeLog('error', '요청 격리', error, op.requestId); // M1-B LG-2
             try {
               await quarantine(op, 'error', reason);
               await safeRemove(OP_PREFIX + op.requestId);
@@ -1118,7 +1118,7 @@
             }
           }
           if (attempt >= RETRY_DELAYS.length) {
-            logger.error?.('[에듀파인 품의 도우미] 저장 요청 적용 실패(저장소 오류)', op.requestId, error);
+            safeLog('error', '저장 요청 적용 실패(저장소 오류)', error, op.requestId); // M1-B LG-1
             return { status: 'error', storage: true, quota: Boolean(error?.quota), error: String(error?.message || error), requestId: op.requestId };
           }
           await sleep(RETRY_DELAYS[attempt]);
@@ -1131,7 +1131,7 @@
         await storage.set({ [QUEUE_STATUS_KEY]: status });
         lastStatus = status;
       } catch (error) {
-        logger.warn?.('[에듀파인 품의 도우미] 대기 상태 기록 실패', error?.message);
+        safeLog('warn', '대기 상태 기록 실패', error); // M1-B LG-5
       }
     }
     // HS-1: getter 를 실행하지 않는 오류 정보 추출(own data property 'message' 만, 원시값만 String).
@@ -1143,11 +1143,20 @@
         return '(오류 정보 없음)';
       } catch (ignored) { return '(오류 정보 없음)'; }
     }
-    // HS-1: 로그 실패(logger 자체의 예외)는 처리 흐름·요청 결과에 영향을 주지 않는다.
-    function safeLog(level, text, error) {
+    // HS-1·M1-B: 로그 실패(logger 메서드 getter·Proxy trap·함수 아닌 메서드·호출 예외)는 처리 흐름·요청 결과에 영향을 주지 않는다.
+    //  인자 순서: 문구, ...context, 오류 message(error 가 undefined 가 아니면). stack 은 읽지도 기록하지도 않는다.
+    //  context 는 코드가 만든 문자열 또는 문자열 배열만 그대로 넘기고, 그 밖(외부 값)은 고정 문구로 바꾼다.
+    function safeContext(value) {
+      if (typeof value === 'string') return value;
+      try {
+        if (Array.isArray(value) && value.every(item => typeof item === 'string')) return value.slice();
+      } catch (ignored) { /* 판독 예외 → 고정 문구 */ }
+      return '(문자열 아님)';
+    }
+    function safeLog(level, text, error, ...context) {
       try {
         const write = logger?.[level];
-        if (typeof write === 'function') write.call(logger, `[에듀파인 품의 도우미] ${text}`, ...(error === undefined ? [] : [safeErrorInfo(error)]));
+        if (typeof write === 'function') write.call(logger, `[에듀파인 품의 도우미] ${text}`, ...context.map(safeContext), ...(error === undefined ? [] : [safeErrorInfo(error)]));
       } catch (ignored) { /* 로그 실패 무시 */ }
     }
     // HS-1: 재시도 예약(worker 생존 중 best-effort, 영속 아님). worker 당 타이머는 최대 1개.
@@ -1243,7 +1252,7 @@
         // P1-R6(R12): 열린 표식은 있는데 상세 기록이 없는 충돌 — 표식을 지우거나 해결하지 않고 알리기만 한다
         // (편집기는 이를 미해결·복구 필요로 표시하고 Excel 을 막는다). 생성 요청이 대기 중이면 곧 기록된다.
         const missingRecords = Object.keys(draftNow.openConflicts).filter(conflictId => !U().hasKey(all, CONFLICT_PREFIX + conflictId) && !context.pendingIds.has(conflictId));
-        if (missingRecords.length) logger.warn?.('[에듀파인 품의 도우미] 상세 기록이 없는 열린 충돌(복구 필요)', missingRecords);
+        if (missingRecords.length) safeLog('warn', '상세 기록이 없는 열린 충돌(복구 필요)', undefined, missingRecords); // M1-B LG-6
         for (const conflictId of [...context.conflictIds]) {
           if (draftNow.openLegacyReviews?.[conflictId]) continue; // B①-R4(R4-3 ①): 보존된 구형 원본 키 — 삭제·재격리하지 않는다
           if (context.irregularIds.has(conflictId)) continue; // B①-R6(I5·I12): 구형·판별 불능 원본은 해결 증거·대기 요청과 무관하게 아래에서 구형 격리
