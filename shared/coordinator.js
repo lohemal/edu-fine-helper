@@ -508,6 +508,44 @@
   //  hv 없음·hv:1 인 기존 완료 기록은 아래 옛 hashOp(7필드 32비트)로만 비교하고 다시 쓰지 않는다(같은 requestId 의미 유지).
   const HV = 2;
   const hashOpV2 = op => U().canonDigest('op:v1', U().opContent(op));
+  // HEAD N-2a(N-N2A-2): S-1 종결 재전송 status 투영 전용 strict predicate — 확정 cond3:42 정확 중복 조건.
+  //  평범한 객체 = prototype 이 이 realm 의 Object.prototype 또는 null, 판독 필드는 own data descriptor(accessor 거부 — getter 를 실행하지 않음).
+  //  t 정수(유한), hv === 2, h 는 's256:' + base64url 43자 이며 새 요청 digest(h)와 정확히 일치, s ∈ {invalid, stale, rejected}(applied 는 S-3).
+  //  e 는 계약상 선택: 없어도 유효, 있으면 own data 여야 하며 비어 있지 않은 문자열일 때만 code·missing-conflict(invalid + e) 판정에 쓴다.
+  //  판독 순서 고정(prototype → t → hv → h → s → e), 키마다 한 번만 판독, 반환은 스냅샷(재판독 없음). 판독 예외는 null(fail-closed).
+  //  한계: Proxy 의 getPrototypeOf·getOwnPropertyDescriptor trap 은 실행된다(≤1·≤5회). 일관되게 응답하는 Proxy 는 식별하지 못한다.
+  //  실제 applyOne 경로에서는 readDraft→migrate 의 JSON 복제가 먼저 일어나 getter·trap 을 이미 실행한다 — getter 0 은 이 함수 단독 성질이다.
+  //  공통 primitive·P0 predicate 아님(다른 경로에서 쓰지 않음). n2aSafety 노출은 시험·진단용(장기 공개 API 아님).
+  const TERMINAL_DONE_S = ['invalid', 'stale', 'rejected'];
+  const OP_DIGEST_FORMAT = /^s256:[A-Za-z0-9_-]{43}$/;
+  function terminalDoneOf(done, h) {
+    try {
+      if (done === null || typeof done !== 'object') return null;
+      const proto = Object.getPrototypeOf(done);
+      if (proto !== Object.prototype && proto !== null) return null;
+      const own = key => {
+        const descriptor = Object.getOwnPropertyDescriptor(done, key);
+        if (descriptor === undefined) return { present: false };
+        if (!('value' in descriptor)) return null; // accessor — getter 를 실행하지 않고 무효
+        return { present: true, value: descriptor.value };
+      };
+      const t = own('t');
+      if (!t || !t.present || !Number.isInteger(t.value)) return null;
+      const hv = own('hv');
+      if (!hv || !hv.present || hv.value !== HV) return null;
+      const digest = own('h');
+      if (!digest || !digest.present || typeof digest.value !== 'string' || !OP_DIGEST_FORMAT.test(digest.value)) return null;
+      if (typeof h !== 'string' || digest.value !== h) return null;
+      const status = own('s');
+      if (!status || !status.present || !TERMINAL_DONE_S.includes(status.value)) return null;
+      const e = own('e');
+      if (!e) return null;
+      const code = e.present && typeof e.value === 'string' && e.value ? e.value : undefined;
+      return { status: status.value === 'invalid' && code === 'missing-conflict' ? 'missing-conflict' : status.value, code };
+    } catch (error) {
+      return null;
+    }
+  }
   // 충돌 세대: 기록 내용(항목별 itemId·kind·current·currentRev·incoming·baseRev)의 결정적 hash — 같은 내용이면 어느 처리 회차에서도 같다.
   const genOf = record => U().canonDigest('gen:v1', (record.items || []).map(entry => ({
     itemId: entry.itemId, kind: entry.kind, current: entry.current ?? null, currentRev: entry.currentRev ?? null,
@@ -656,17 +694,6 @@
       if (!done.h) return true; // 해시 없는 이전 기록(P1-R3 이관 t=0 등): 기존처럼 같은 요청으로 본다
       if (!done.hv || done.hv === 1) return done.h === hashOp(op);
       return done.h === h;
-    };
-    // HEAD N-2a: 종결 재전송(S-1)의 응답 status 는 유효한 종결 완료 기록에서만 투영한다(opResults 는 권위 아님).
-    //  유효 = 확정 cond3:42 정확 중복 조건 — 평범한 객체, t 유한 정수, s ∈ {invalid, stale, rejected}(applied 는 S-3), hv === 2,
-    //  h 가 문자열이며 새 요청의 op:v1 digest(h)와 정확히 일치. 그 밖(hash 없음·hv1·형식 손상)은 null — V-HEAD-1/P0 범위로 남긴다.
-    //  missing-conflict 종결은 done.s='invalid'·done.e='missing-conflict' 로 저장되므로(recordTerminal doneStatus) 응답 status 로 되돌린다.
-    const TERMINAL_DONE_S = ['invalid', 'stale', 'rejected'];
-    const terminalStatusOf = (done, h) => {
-      if (!U().isPlainObject(done) || !Number.isInteger(done.t) || done.hv !== HV) return null;
-      if (typeof done.h !== 'string' || typeof h !== 'string' || done.h !== h) return null;
-      if (!TERMINAL_DONE_S.includes(done.s)) return null;
-      return done.s === 'invalid' && done.e === 'missing-conflict' ? 'missing-conflict' : done.s;
     };
     // 같은 requestId 의 다른 내용(변형) — 원본 결과는 바꾸지 않고 3단 증거로 한 번만 기록한다(§14-3-3, R3-N2).
     async function recordVariant(draft, op, h) {
@@ -878,12 +905,14 @@
         if (done.s && done.s !== 'applied') {
           // 종결 결과(invalid·stale·rejected·missing-conflict) 재전송 → 저장 결과(재평가 없음).
           await safeRemove(opKey);
-          const status = terminalStatusOf(done, h);
-          if (status) {
-            // HEAD N-2a: status 는 유효 종결 done 의 투영. opResults 는 같은 status 일 때만 상세로 쓴다(상충 상세는 이 요청 결과로 귀속하지 않음).
+          const terminalDone = terminalDoneOf(done, h);
+          if (terminalDone) {
+            // HEAD N-2a: status·code 는 유효 종결 done 의 판독 스냅샷에서만. opResults 는 같은 status 일 때만 상세로 쓴다
+            //  (상충 상세는 이 요청 결과로 귀속하지 않음, opResults 의 code 는 권위 아님).
+            const { status, code } = terminalDone;
             const cached = draft.opResults[id];
-            const details = U().isPlainObject(cached) && cached.status === status ? cached : {};
-            return { ...details, status, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
+            const { code: cachedCode, ...details } = U().isPlainObject(cached) && cached.status === status ? cached : {};
+            return { ...details, status, ...(code !== undefined ? { code } : {}), requestId: id, draft };
           }
           // 유효 종결 done 이 아님(hash 없음·hv1·형식 손상) — V-HEAD-1/P0 범위. N-2a 에서 바꾸지 않는다(기존 동작 유지, 시험 todo 로 기록).
           return { ...(draft.opResults[id] || {}), status: draft.opResults[id]?.status || done.s, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
@@ -1374,5 +1403,5 @@
     return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, planIdentityGeneration, CLOCK_CONFIG,VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE, logSafety: Object.freeze({ logSafeContext, logSafeErrorInfo }) };
+  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, planIdentityGeneration, CLOCK_CONFIG,VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE, logSafety: Object.freeze({ logSafeContext, logSafeErrorInfo }), n2aSafety: Object.freeze({ terminalDoneOf }) };
 })(typeof self !== 'undefined' ? self : globalThis);
