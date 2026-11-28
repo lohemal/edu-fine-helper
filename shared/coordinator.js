@@ -657,6 +657,17 @@
       if (!done.hv || done.hv === 1) return done.h === hashOp(op);
       return done.h === h;
     };
+    // HEAD N-2a: 종결 재전송(S-1)의 응답 status 는 유효한 종결 완료 기록에서만 투영한다(opResults 는 권위 아님).
+    //  유효 = 확정 cond3:42 정확 중복 조건 — 평범한 객체, t 유한 정수, s ∈ {invalid, stale, rejected}(applied 는 S-3), hv === 2,
+    //  h 가 문자열이며 새 요청의 op:v1 digest(h)와 정확히 일치. 그 밖(hash 없음·hv1·형식 손상)은 null — V-HEAD-1/P0 범위로 남긴다.
+    //  missing-conflict 종결은 done.s='invalid'·done.e='missing-conflict' 로 저장되므로(recordTerminal doneStatus) 응답 status 로 되돌린다.
+    const TERMINAL_DONE_S = ['invalid', 'stale', 'rejected'];
+    const terminalStatusOf = (done, h) => {
+      if (!U().isPlainObject(done) || !Number.isInteger(done.t) || done.hv !== HV) return null;
+      if (typeof done.h !== 'string' || typeof h !== 'string' || done.h !== h) return null;
+      if (!TERMINAL_DONE_S.includes(done.s)) return null;
+      return done.s === 'invalid' && done.e === 'missing-conflict' ? 'missing-conflict' : done.s;
+    };
     // 같은 requestId 의 다른 내용(변형) — 원본 결과는 바꾸지 않고 3단 증거로 한 번만 기록한다(§14-3-3, R3-N2).
     async function recordVariant(draft, op, h) {
       const id = op.requestId;
@@ -865,8 +876,16 @@
       if (done) {
         if (!sameAsOriginal(done, op, h)) return recordVariant(draft, op, h);
         if (done.s && done.s !== 'applied') {
-          // 종결 결과(invalid·stale·rejected·missing-conflict) 재전송 → 저장 결과(재평가 없음). 응답 상태는 opResults 우선.
+          // 종결 결과(invalid·stale·rejected·missing-conflict) 재전송 → 저장 결과(재평가 없음).
           await safeRemove(opKey);
+          const status = terminalStatusOf(done, h);
+          if (status) {
+            // HEAD N-2a: status 는 유효 종결 done 의 투영. opResults 는 같은 status 일 때만 상세로 쓴다(상충 상세는 이 요청 결과로 귀속하지 않음).
+            const cached = draft.opResults[id];
+            const details = U().isPlainObject(cached) && cached.status === status ? cached : {};
+            return { ...details, status, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
+          }
+          // 유효 종결 done 이 아님(hash 없음·hv1·형식 손상) — V-HEAD-1/P0 범위. N-2a 에서 바꾸지 않는다(기존 동작 유지, 시험 todo 로 기록).
           return { ...(draft.opResults[id] || {}), status: draft.opResults[id]?.status || done.s, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
         }
         // 이미 적용됨(정리 전 중단, 재전송) → 다시 적용하지 않고 남은 키만 정리한다.
@@ -1345,9 +1364,8 @@
       const results = await processPending();
       if (results[requestId]) return results[requestId];
       if (recent.has(requestId)) return recent.get(requestId);
-      const draft = await readDraft();
-      const done = draft.done[requestId];
-      if (done && done.s && done.s !== 'applied') return { ...(draft.opResults[requestId] || {}), status: draft.opResults[requestId]?.status || done.s, ...(done.e ? { code: done.e } : {}), requestId, draft };
+      // HEAD N-2a: 종결(비-applied) 완료 기록도 requestId 만으로는 이 요청 내용의 결과인지 확인할 수 없으므로 귀속하지 않는다
+      //  (opResults·done 어느 쪽 status 도 돌려주지 않음). 종결 결과 회수는 store 의 내용 결속 회수에 맡긴다.
       // HEAD N-1: 이 회차에 처리되지 않았고 recent 도 없으면(예: worker 재시작) 메시지에는 requestId 만 있어
       //  완료 기록이 "이 요청 내용"의 결과인지 확인할 수 없다. requestId 만으로 duplicate(성공)를 돌려주지 않고
       //  missing 으로 내려 요청자(store)가 보낸 내용 hash 로 저장된 결과를 회수하게 한다(store.recoverResult).

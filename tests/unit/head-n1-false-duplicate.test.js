@@ -118,11 +118,13 @@ test('N-1 #7a: done 은 applied·opResults 는 stale 로 상충해도 fallback �
   const response = await apply(storage, R);
   assert.equal(response.result.status, 'missing');
 });
-test('N-1 #7b (N-2 잔여, 이번 범위 밖): done 은 stale·opResults 는 applied 이면 fallback 이 opResults status 를 돌려준다', { todo: 'N-2 범위 — coordinator.js 종결 fallback(opResults 우선)은 이번 N-1 에서 고치지 않음' }, async () => {
+// HEAD N-2a 에서 실제 단언 통과 확인 후 todo → 정상 시험 전환(S-2 는 requestId 만으로 종결 결과를 귀속하지 않음 → missing).
+test('N-1 #7b (N-2a 해소): done 은 stale·opResults 는 applied 이어도 fallback 이 opResults status(applied)를 돌려주지 않는다', async () => {
   const storage = await storageWithDone(async s => ({ t: 1, h: await v2Hash(s, patchOp(R, 'A')), hv: 2, s: 'stale', e: 'stale' }));
   storage.data.draft.opResults = { ...(storage.data.draft.opResults || {}), [R]: { status: 'applied' } };
   const response = await apply(storage, R);
   assert.notEqual(response.result.status, 'applied');
+  assert.equal(response.result.status, 'missing');
 });
 
 // ---- 사례 8: 손상된 done(hash 없음) -------------------------------------------------------------
