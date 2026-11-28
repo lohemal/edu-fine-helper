@@ -111,8 +111,47 @@ function startWorker(storage) {
     tabs: { create: () => {} }
   };
   worker.changedBridge = (changes, area) => { if (worker.alive) worker.listeners.changed.forEach(fn => fn(changes, area)); };
+  // HS-1: worker 소유 타이머. 모든 handle 을 이 worker 에 등록하고 kill() 이 전부 취소한다(MV3 worker 종료 시 타이머 소멸 모의).
+  //  storage.virtualDelays 에 든 지연만 이 worker 의 가상 큐로 보내고(시험이 fire() 로 실행), 그 밖은 실제 타이머로 위임한다.
+  //  clearTimeout 은 handle 의 종류(실제·가상)로 올바른 쪽을 취소한다. virtualDelays 를 쓰지 않는 기존 시험은 실제 타이머 그대로다.
+  worker.timers = new Map();
+  worker.virtual = {
+    queue: [],
+    pending: () => worker.virtual.queue.length,
+    fire: () => {
+      const entry = worker.virtual.queue.shift();
+      if (!entry) return false;
+      worker.timers.delete(entry.handle);
+      if (worker.alive) entry.fn(...entry.args);
+      return true;
+    }
+  };
+  const workerSetTimeout = (fn, ms = 0, ...args) => {
+    const handle = { workerTimer: true };
+    if (!worker.alive) return handle; // 죽은 worker 는 새 예약을 만들지 않는다
+    if ((storage.virtualDelays || []).includes(ms)) {
+      worker.virtual.queue.push({ handle, fn, args, ms });
+      worker.timers.set(handle, { kind: 'virtual' });
+    } else {
+      const id = setTimeout(() => { worker.timers.delete(handle); if (worker.alive) fn(...args); }, ms);
+      worker.timers.set(handle, { kind: 'real', id });
+    }
+    return handle;
+  };
+  const workerClearTimeout = handle => {
+    const timer = worker.timers.get(handle);
+    if (!timer) return;
+    worker.timers.delete(handle);
+    if (timer.kind === 'real') clearTimeout(timer.id);
+    else worker.virtual.queue = worker.virtual.queue.filter(entry => entry.handle !== handle);
+  };
+  // HS-1: worker 별 logger 관찰 — storage.onLog 가 있으면 먼저 부르고(시험이 throw 를 주입할 수 있음) 실제 console 로 넘긴다.
+  const workerConsole = {};
+  for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+    workerConsole[level] = (...args) => { storage.onLog?.(level, args); if (!storage.quietLogs) console[level](...args); };
+  }
   const context = vm.createContext({
-    chrome, console, setTimeout, clearTimeout, crypto: webcrypto, structuredClone,
+    chrome, console: workerConsole, setTimeout: workerSetTimeout, clearTimeout: workerClearTimeout, crypto: webcrypto, structuredClone,
     importScripts: (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), context, { filename: file }))
   });
   context.self = context;
@@ -130,6 +169,7 @@ function startWorker(storage) {
   });
   worker.kill = () => {
     worker.alive = false;
+    for (const handle of [...worker.timers.keys()]) workerClearTimeout(handle);
     storage.listeners.delete(worker.changedBridge);
     for (const entry of worker.pending) entry.reject(new Error('The message port closed before a response was received.'));
     worker.pending.clear();

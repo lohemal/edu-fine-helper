@@ -529,7 +529,11 @@
   function create(storage, { logger = console } = {}) {
     let chain = Promise.resolve();
     let laterTimer = null;
-    const recent = new Map();     // 이 worker 가 최근에 낸 요청별 결과(같은 제출의 다른 처리 회차에 결과 전달)
+    // HS-1: 재시도 예약 사유('read' 전체 읽기 실패 / 'write' 저장 오류). 타이머를 만드는 곳은 armLater 하나뿐이다.
+    let laterReason = null;
+    let readFailing = false; // 이 worker 에서 전체 읽기가 실패 중인지(로그 빈도 제한용, worker 메모리)
+    let readFailCount = 0;
+    const recent = new Map();    // 이 worker 가 최근에 낸 요청별 결과(같은 제출의 다른 처리 회차에 결과 전달)
     const lingering = new Set();  // 정리(삭제)에 실패해 남아 있는 키
     let lastStatus = null;
     const S = {
@@ -1115,6 +1119,67 @@
         logger.warn?.('[에듀파인 품의 도우미] 대기 상태 기록 실패', error?.message);
       }
     }
+    // HS-1: getter 를 실행하지 않는 오류 정보 추출(own data property 'message' 만, 원시값만 String).
+    function safeErrorInfo(error) {
+      try {
+        if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return String(error);
+        const descriptor = Object.getOwnPropertyDescriptor(error, 'message');
+        if (descriptor && 'value' in descriptor && typeof descriptor.value === 'string') return descriptor.value;
+        return '(오류 정보 없음)';
+      } catch (ignored) { return '(오류 정보 없음)'; }
+    }
+    // HS-1: 로그 실패(logger 자체의 예외)는 처리 흐름·요청 결과에 영향을 주지 않는다.
+    function safeLog(level, text, error) {
+      try {
+        const write = logger?.[level];
+        if (typeof write === 'function') write.call(logger, `[에듀파인 품의 도우미] ${text}`, ...(error === undefined ? [] : [safeErrorInfo(error)]));
+      } catch (ignored) { /* 로그 실패 무시 */ }
+    }
+    // HS-1: 재시도 예약(worker 생존 중 best-effort, 영속 아님). worker 당 타이머는 최대 1개.
+    //  write: 기존과 같이 항상 교체. read: 예약이 이미 있으면(read·write 무관) 덮지·늘리지 않는다.
+    function armLater(reason) {
+      laterReason = reason;
+      laterTimer = setTimeout(() => {
+        laterTimer = null;
+        laterReason = null;
+        processPending().catch(error => safeLog('error', '재시도 처리 실패', error));
+      }, LATER_RETRY);
+    }
+    function scheduleLater(reason) {
+      if (reason === 'write') {
+        clearTimeout(laterTimer);
+        laterTimer = null;
+        laterReason = null;
+        armLater('write');
+        return;
+      }
+      if (laterTimer !== null) return;
+      armLater('read');
+    }
+    // 정상 회차가 끝나면 read 예약만 취소한다(write 예약은 기존 동작대로 둔다).
+    function cancelReadLater() {
+      if (laterReason !== 'read') return;
+      clearTimeout(laterTimer);
+      laterTimer = null;
+      laterReason = null;
+    }
+    // HS-1 로그 빈도: 실패 시작 1회 error, 반복은 누적 2·4·8… 번째만 warn, 회복 1회 warn.
+    function noteReadFailure(error) {
+      readFailCount++;
+      if (!readFailing) {
+        readFailing = true;
+        safeLog('error', '저장소 읽기 실패 — 대기 요청 처리 보류(원문 보존), 백그라운드 실행 중 5초 뒤 다시 시도', error);
+      } else if ((readFailCount & (readFailCount - 1)) === 0) {
+        safeLog('warn', `저장소 읽기 실패 계속(누적 ${readFailCount}회)`, error);
+      }
+    }
+    function noteReadRecovered() {
+      if (!readFailing) return;
+      safeLog('warn', `저장소 읽기 회복(실패 누적 ${readFailCount}회)`);
+      readFailing = false;
+      readFailCount = 0;
+    }
+    const READ_FAIL_REASON = '저장소를 읽지 못해 저장 대기 요청을 처리하지 못했습니다. 대기 중인 요청은 지우지 않고 보관되어 있으며, 백그라운드가 실행 중인 동안 5초마다 다시 시도합니다.';
     // 남아 있는 요청을 생성 시각 순으로 적용한다.
     //  - 저장소 오류(용량 부족·일시 오류)로 적용하지 못하면 뒤 요청을 진행하지 않고 멈춘다(무결성 우선).
     //    원인과 대기 건수를 draftQueueStatus 에 남기고 5초 뒤 다시 시도한다.
@@ -1122,7 +1187,15 @@
     function processPending() {
       return enqueue(async () => {
         let all;
-        try { all = (await S.get(null)) || {}; } catch (error) { return {}; }
+        try { all = (await S.get(null)) || {}; } catch (error) {
+          // HS-1: 전체 읽기 실패 — 상태 key 외 쓰기 0, 요청 원문 보존, 성공 판정 없음. 예약을 상태 기록보다 먼저 둔다
+          //  (상태 기록이 끝나지 않으면 enqueue 가 멈춰 재시도 회차도 실행되지 않는다 — STORE-IO 과제, 보장 범위 밖).
+          noteReadFailure(error);
+          scheduleLater('read');
+          await writeStatus({ state: 'blocked', kind: 'storage-read', at: now(), reason: READ_FAIL_REASON });
+          return {};
+        }
+        noteReadRecovered();
         if (!lastStatus && all[QUEUE_STATUS_KEY]) lastStatus = all[QUEUE_STATUS_KEY];
         const ops = Object.entries(all)
           .filter(([key, value]) => key.startsWith(OP_PREFIX) && value && value.requestId)
@@ -1207,15 +1280,17 @@
         }
         activeContext = null;
         if (blocked) {
-          clearTimeout(laterTimer);
-          laterTimer = setTimeout(() => processPending(), LATER_RETRY);
+          scheduleLater('write'); // HS-1: 공통 예약(기존과 같이 항상 교체, 예약 사유 기록·발화 rejection 처리)
           await writeStatus({
             state: 'blocked', kind: blocked.result.quota ? 'quota' : 'storage', pending: blocked.pending, at: now(),
             reason: blocked.result.quota
               ? `저장 공간이 부족해 목록을 저장하지 못했습니다(${blocked.result.error}). 대기 중인 요청은 보관되어 있으며 순서대로 다시 시도합니다.`
               : `저장소 오류로 목록을 저장하지 못했습니다(${blocked.result.error}). 대기 중인 요청은 보관되어 있으며 순서대로 다시 시도합니다.`
           });
-        } else if (lastStatus?.state === 'blocked') {
+        } else {
+          cancelReadLater(); // HS-1: 정상 회차 — 남은 read 예약만 취소(write 예약은 기존 동작대로 둠)
+        }
+        if (!blocked && lastStatus?.state === 'blocked') {
           await writeStatus({ state: 'ok', pending: 0, at: now(), reason: '' });
         }
         return results;
