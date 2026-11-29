@@ -1,0 +1,56 @@
+// P0-a — SRV1 internal-error(catch 가능한 비-SRV1 내부 예외) 경계 시험: 시험 시점 소스 변환 주입(P0-a 설계 v4.1 §3, (a) 확정).
+// 제품 공개 API 에 시험 seam 을 두지 않는다. 원본 shared/utils.js 를 읽어 marker 위치에 예외 hook 한 줄을 넣은 "사본" 을 vm 에서만 실행한다.
+// 한계: 이 시험은 주입 한 줄이 들어간 사본의 동작을 검증한다 — 배포 원본 그대로의 실행을 증명하지 않는다.
+//  fatal OOM·프로세스 종료·반환하지 않는 Proxy trap 은 no-throw 보장 범위 밖이다.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+
+const UTILS = path.join(__dirname, '..', '..', 'shared', 'utils.js');
+// 원본 utils.js 의 예상 SHA-256(LF 정규화). 의도된 utils.js 변경 시 이 값을 명시적으로 갱신하고 변경 근거를 커밋에 기록한다.
+const EXPECTED_UTILS_SHA256 = '0c9b8a5eb8c5d1b6d3cbe39cf48abdeb5ae8cff2d145654f2d042450dbd28052'; // P0-a SRV1 codec 추가 후 utils.js(LF) — 갱신 근거: P0-a 순수 codec 구현 커밋
+const MARKER = 'function srv1EncodeValue(value) {';
+const sha = text => crypto.createHash('sha256').update(text.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
+
+function injectedRealm() {
+  const original = fs.readFileSync(UTILS, 'utf8');
+  const count = original.split(MARKER).length - 1;
+  assert.equal(count, 1, `주입 marker 는 정확히 1개여야 함(실제 ${count})`);
+  const injected = original.replace(MARKER, () => MARKER + ' __srv1InjectHook();');
+  assert.notEqual(injected, original, '주입이 수행되지 않음');
+  const context = vm.createContext({});
+  context.self = context;
+  const hook = { calls: 0 };
+  context.__srv1InjectHook = () => { hook.calls++; throw new TypeError('injected internal failure'); };
+  vm.runInContext(injected, context, { filename: 'shared/utils.js(injected-copy)' });
+  return { context, hook, original };
+}
+
+test('SRV1 internal-error: 원본 utils.js 예상 SHA 고정·주입 사본 실행·원본 불변', () => {
+  const before = sha(fs.readFileSync(UTILS, 'utf8'));
+  assert.equal(before, EXPECTED_UTILS_SHA256, '원본 utils.js SHA 가 예상과 다름 — 의도된 변경이면 EXPECTED_UTILS_SHA256 을 근거와 함께 갱신');
+  const { context, hook } = injectedRealm();
+  const SRV1 = context.HelperUtils.srv1;
+  const value = vm.runInContext('({ a: 1 })', context);
+  for (const fn of ['encode', 'bytes', 'digest']) {
+    const callsBefore = hook.calls;
+    let result;
+    assert.doesNotThrow(() => { result = SRV1[fn](value); }, `${fn} throw`);
+    assert.ok(hook.calls > callsBefore, `${fn}: 주입 hook 이 실행되지 않음`);
+    assert.deepEqual(Reflect.ownKeys(result), ['ok', 'code'], `${fn}: exact-key`);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'internal-error');
+    assert.ok(Object.isFrozen(result), `${fn}: 결과 동결`);
+  }
+  assert.equal(sha(fs.readFileSync(UTILS, 'utf8')), before, '원본 파일이 바뀜');
+});
+test('SRV1 internal-error: marker 부재·중복이면 hard fail(주입기 자체 검증)', () => {
+  const original = fs.readFileSync(UTILS, 'utf8');
+  const count = text => text.split(MARKER).length - 1;
+  assert.equal(count(original), 1);
+  assert.equal(count(original.replace(MARKER, 'x')), 0); // 부재 시 injectedRealm 의 단언이 실패함을 보증
+  assert.equal(count(original + '\n' + MARKER), 2);       // 중복 시 같음
+});

@@ -1,0 +1,1113 @@
+{
+ "name": "srv1-golden",
+ "version": "1.0.0",
+ "policy": "SRV1 v3.4 (P-A, 구조 동치, N<=64, C1~C12, D-C1, D-C2)",
+ "generatedFrom": "atomic-design-v3.4.md §2~§4 · v33-srv1-ref.js(설계 참조 인코더)",
+ "accept": [
+  {
+   "id": "V01",
+   "input": "null",
+   "spec": {
+    "t": "null"
+   },
+   "srv1": "n",
+   "utf8Bytes": 1,
+   "utf8Hex": "6e",
+   "digest": "s256:Gxax31OLoS3D-X7buFyqcFDUbBSBNCkP66gPgjbIPbk"
+  },
+  {
+   "id": "V02",
+   "input": "true",
+   "spec": {
+    "t": "true"
+   },
+   "srv1": "t",
+   "utf8Bytes": 1,
+   "utf8Hex": "74",
+   "digest": "s256:47mKTaMaEn1L3m5DAz9muidMqw636xxw7EFAK_YnPdg"
+  },
+  {
+   "id": "V03",
+   "input": "false",
+   "spec": {
+    "t": "false"
+   },
+   "srv1": "f",
+   "utf8Bytes": 1,
+   "utf8Hex": "66",
+   "digest": "s256:JS8QyDYQ68oaBZwLroJV66L5W-TR17z6idckioLZ8RE"
+  },
+  {
+   "id": "V04",
+   "input": "0",
+   "spec": {
+    "t": "num",
+    "v": 0
+   },
+   "srv1": "d1:0",
+   "utf8Bytes": 4,
+   "utf8Hex": "64313a30",
+   "digest": "s256:QGsrUrhMniWtHImPUi8bozMKPA4iPNz9giXMJgi2aeE"
+  },
+  {
+   "id": "V05",
+   "input": "-0 (D-C2: 0 으로 정규화)",
+   "spec": {
+    "t": "num",
+    "v": "-0"
+   },
+   "srv1": "d1:0",
+   "utf8Bytes": 4,
+   "utf8Hex": "64313a30",
+   "digest": "s256:QGsrUrhMniWtHImPUi8bozMKPA4iPNz9giXMJgi2aeE"
+  },
+  {
+   "id": "V06",
+   "input": "1.5",
+   "spec": {
+    "t": "num",
+    "v": 1.5
+   },
+   "srv1": "d3:1.5",
+   "utf8Bytes": 6,
+   "utf8Hex": "64333a312e35",
+   "digest": "s256:JM-8_fbAixpxMv31jlI8TTLRKYAHGpDfhz0M3_l_ie8"
+  },
+  {
+   "id": "V07",
+   "input": "1e21",
+   "spec": {
+    "t": "num",
+    "v": 1e+21
+   },
+   "srv1": "d5:1e+21",
+   "utf8Bytes": 8,
+   "utf8Hex": "64353a31652b3231",
+   "digest": "s256:HKWqKyKR8ZLjeqkVHXY7nwtpIgUGviLSRwzIXRlYc_s"
+  },
+  {
+   "id": "V08",
+   "input": "5e-324",
+   "spec": {
+    "t": "num",
+    "v": 5e-324
+   },
+   "srv1": "d6:5e-324",
+   "utf8Bytes": 9,
+   "utf8Hex": "64363a35652d333234",
+   "digest": "s256:QOi5aplMTj-vK_s4Ug8iO9j3CKlZdjz6DCLNibyu8DI"
+  },
+  {
+   "id": "V09",
+   "input": "Number.MAX_SAFE_INTEGER",
+   "spec": {
+    "t": "num",
+    "v": 9007199254740991
+   },
+   "srv1": "d16:9007199254740991",
+   "utf8Bytes": 20,
+   "utf8Hex": "6431363a39303037313939323534373430393931",
+   "digest": "s256:ZIFwMwYvKr79rJ6NrUxrqZW8sHZ0C_osLNeV0zVHX00"
+  },
+  {
+   "id": "V10",
+   "input": "빈 문자열",
+   "spec": {
+    "t": "str",
+    "v": ""
+   },
+   "srv1": "s0:",
+   "utf8Bytes": 3,
+   "utf8Hex": "73303a",
+   "digest": "s256:-5EldM7K1UxqC8dbRhcjULY3SSnWAtX7y0yg7IMf1TI"
+  },
+  {
+   "id": "V11",
+   "input": "\"가\"",
+   "spec": {
+    "t": "str",
+    "v": "가"
+   },
+   "srv1": "s3:가",
+   "utf8Bytes": 6,
+   "utf8Hex": "73333aeab080",
+   "digest": "s256:Vf9GTeWW5hDyfwD0rL26jIslSeF9zQYu_1aGkRIhhvc"
+  },
+  {
+   "id": "V12",
+   "input": "백슬래시 1자 (D-C1)",
+   "spec": {
+    "t": "str",
+    "v": "\\"
+   },
+   "srv1": "s2:\\\\",
+   "utf8Bytes": 5,
+   "utf8Hex": "73323a5c5c",
+   "digest": "s256:EW26ulI77-lkNpi4daBi1HUl7lyJAPelpAyVpz1tAk4"
+  },
+  {
+   "id": "V13",
+   "input": "짝 없는 U+D800",
+   "spec": {
+    "t": "str",
+    "v": "\ud800"
+   },
+   "srv1": "s6:\\ud800",
+   "utf8Bytes": 9,
+   "utf8Hex": "73363a5c7564383030",
+   "digest": "s256:qi_8B4tSxEKgAMzCFNdoEP0_Ul00oRNz-MzDVBauso4"
+  },
+  {
+   "id": "V14",
+   "input": "리터럴 6자 \\ud800 (D-C1)",
+   "spec": {
+    "t": "str",
+    "v": "\\ud800"
+   },
+   "srv1": "s7:\\\\ud800",
+   "utf8Bytes": 10,
+   "utf8Hex": "73373a5c5c7564383030",
+   "digest": "s256:hljL-RICyQR8SpBUJGvkzEb-fTxAFn6IJlUpOI-BFIY"
+  },
+  {
+   "id": "V15",
+   "input": "[]",
+   "spec": {
+    "t": "arr",
+    "items": []
+   },
+   "srv1": "a0:",
+   "utf8Bytes": 3,
+   "utf8Hex": "61303a",
+   "digest": "s256:kPmkZXJJlB4PrIdicVDZs5D4obTBUWwK5tI2SIiIf6I"
+  },
+  {
+   "id": "V16",
+   "input": "[1,\"x\"]",
+   "spec": {
+    "t": "arr",
+    "items": [
+     {
+      "t": "num",
+      "v": 1
+     },
+     {
+      "t": "str",
+      "v": "x"
+     }
+    ]
+   },
+   "srv1": "a2:d1:1s1:x",
+   "utf8Bytes": 11,
+   "utf8Hex": "61323a64313a3173313a78",
+   "digest": "s256:O6pJ84gIblFHoXsWRIY0qZRF5w14wDrT-TOGNlSyscg"
+  },
+  {
+   "id": "V17",
+   "input": "{}",
+   "spec": {
+    "t": "obj",
+    "props": []
+   },
+   "srv1": "o0:",
+   "utf8Bytes": 3,
+   "utf8Hex": "6f303a",
+   "digest": "s256:bKZIZBL_2X4UvZPYP6pEzFs53fipRYdcPckZIZPbK60"
+  },
+  {
+   "id": "V18",
+   "input": "{b:1,a:2}",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "b",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ],
+     [
+      "a",
+      {
+       "t": "num",
+       "v": 2
+      }
+     ]
+    ]
+   },
+   "srv1": "o2:s1:ad1:2s1:bd1:1",
+   "utf8Bytes": 19,
+   "utf8Hex": "6f323a73313a6164313a3273313a6264313a31",
+   "digest": "s256:SXip_ZOqUGSkOLWRrKhU2w7yhjVTCbnDl3H8tMUNQp4"
+  },
+  {
+   "id": "V19",
+   "input": "{\"\\uFFFF\":1,\"\\u{10000}\":2}",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "￿",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ],
+     [
+      "𐀀",
+      {
+       "t": "num",
+       "v": 2
+      }
+     ]
+    ]
+   },
+   "srv1": "o2:s4:𐀀d1:2s3:￿d1:1",
+   "utf8Bytes": 24,
+   "utf8Hex": "6f323a73343af090808064313a3273333aefbfbf64313a31",
+   "digest": "s256:wS26MoQ3DxvCLaYB94qZRKMa2NzaCUC6CrhJ8y2qBag"
+  },
+  {
+   "id": "V20",
+   "input": "request-unverifiable-source:v1 domain 입력",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "domain",
+      {
+       "t": "str",
+       "v": "request-unverifiable-source:v1"
+      }
+     ],
+     [
+      "op",
+      {
+       "t": "obj",
+       "props": [
+        [
+         "requestId",
+         {
+          "t": "str",
+          "v": "r1-a-1"
+         }
+        ],
+        [
+         "type",
+         {
+          "t": "str",
+          "v": "patch"
+         }
+        ]
+       ]
+      }
+     ]
+    ]
+   },
+   "srv1": "o2:s6:domains30:request-unverifiable-source:v1s2:opo2:s9:requestIds6:r1-a-1s4:types5:patch",
+   "utf8Bytes": 90,
+   "utf8Hex": "6f323a73363a646f6d61696e7333303a726571756573742d756e76657269666961626c652d736f757263653a763173323a6f706f323a73393a72657175657374496473363a72312d612d3173343a7479706573353a7061746368",
+   "digest": "s256:RNlMYzGPk2FKBPJ6RQOKKgCdH011ybDmH-NtuCP5jgM"
+  },
+  {
+   "id": "V21",
+   "input": "blockerId 입력(sourceRequestDigest = V20 digest)",
+   "spec": {
+    "t": "domainV21"
+   },
+   "srv1": "o5:s6:domains26:request-unverifiable-id:v1s6:opTypes5:patchs6:reasons27:request-replay-unverifiables19:sourceRequestDigests48:s256:RNlMYzGPk2FKBPJ6RQOKKgCdH011ybDmH-NtuCP5jgMs15:sourceRequestIds6:r1-a-1",
+   "utf8Bytes": 202,
+   "utf8Hex": "6f353a73363a646f6d61696e7332363a726571756573742d756e76657269666961626c652d69643a763173363a6f705479706573353a706174636873363a726561736f6e7332373a726571756573742d7265706c61792d756e76657269666961626c657331393a736f75726365526571756573744469676573747334383a733235363a524e6c4d597a47506b32464b42504a3652514f4b4b674364483031317962446d482d4e74754350356a674d7331353a736f7572636552657175657374496473363a72312d612d31",
+   "digest": "s256:Oa52Ym0j811CFniWPBmcIi8si9DVv3a4j_Gl3Pb_kHE",
+   "blockerId": "request-unverifiable:v1:Oa52Ym0j811CFniWPBmcIi8si9DVv3a4j_Gl3Pb_kHE"
+  },
+  {
+   "id": "V22",
+   "input": "null-prototype {z:1,a:\"x\"}",
+   "spec": {
+    "t": "obj",
+    "proto": "null",
+    "props": [
+     [
+      "z",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ],
+     [
+      "a",
+      {
+       "t": "str",
+       "v": "x"
+      }
+     ]
+    ]
+   },
+   "srv1": "o2:s1:as1:xs1:zd1:1",
+   "utf8Bytes": 19,
+   "utf8Hex": "6f323a73313a6173313a7873313a7a64313a31",
+   "digest": "s256:v27km8m_YqyYmiCR15INz-NwR2O0vF9Ay0xjUxLpoDM"
+  },
+  {
+   "id": "V24",
+   "input": "배열 63단(leaf 0)",
+   "spec": {
+    "t": "nest",
+    "n": 63,
+    "kind": "a",
+    "leaf": {
+     "t": "num",
+     "v": 0
+    }
+   },
+   "srv1": "a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:d1:0",
+   "utf8Bytes": 193,
+   "utf8Hex": "61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a64313a30",
+   "digest": "s256:RBf-PQwslNDoQYnymd-KBnNMcSrkwYIMTxJUrAMTXW8"
+  },
+  {
+   "id": "V25",
+   "input": "배열 64단(leaf 0)",
+   "spec": {
+    "t": "nest",
+    "n": 64,
+    "kind": "a",
+    "leaf": {
+     "t": "num",
+     "v": 0
+    }
+   },
+   "srv1": "a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:d1:0",
+   "utf8Bytes": 196,
+   "utf8Hex": "61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a61313a64313a30",
+   "digest": "s256:f3pWS_qkFPg2baomcuVbcU15FjbdVcpSAyVLyudeKEQ"
+  },
+  {
+   "id": "V26",
+   "input": "array·object 교대 64단(i 짝수 array, 홀수 object{k})",
+   "spec": {
+    "t": "nest",
+    "n": 64,
+    "kind": "alt",
+    "leaf": {
+     "t": "num",
+     "v": 0
+    }
+   },
+   "srv1": "o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:o1:s1:ka1:d1:0",
+   "utf8Bytes": 324,
+   "utf8Hex": "6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a6f313a73313a6b61313a64313a30",
+   "digest": "s256:D4rlB1wd7zKLatNoHOwVtQO_WjtbQLlCDnOVv-nzWDE"
+  },
+  {
+   "id": "V27",
+   "input": "DAG {x:s,y:s}, s={s:1}",
+   "spec": {
+    "t": "dag",
+    "keys": [
+     "x",
+     "y"
+    ],
+    "shared": {
+     "t": "obj",
+     "props": [
+      [
+       "s",
+       {
+        "t": "num",
+        "v": 1
+       }
+      ]
+     ]
+    }
+   },
+   "srv1": "o2:s1:xo1:s1:sd1:1s1:yo1:s1:sd1:1",
+   "utf8Bytes": 33,
+   "utf8Hex": "6f323a73313a786f313a73313a7364313a3173313a796f313a73313a7364313a31",
+   "digest": "s256:2vgdv6D-tg8zbXrk8_5A-7hOBZ9EyZvmTTqxDaw5fEo"
+  },
+  {
+   "id": "V28",
+   "input": "{\"10\":1,\"9\":2,\"a\":3}",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "10",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ],
+     [
+      "9",
+      {
+       "t": "num",
+       "v": 2
+      }
+     ],
+     [
+      "a",
+      {
+       "t": "num",
+       "v": 3
+      }
+     ]
+    ]
+   },
+   "srv1": "o3:s2:10d1:1s1:9d1:2s1:ad1:3",
+   "utf8Bytes": 28,
+   "utf8Hex": "6f333a73323a313064313a3173313a3964313a3273313a6164313a33",
+   "digest": "s256:I8TgACFqHnLXGYb5QgYd7dsRzXIuUBd6NKBxdoX8iXg"
+  },
+  {
+   "id": "V29",
+   "input": "짝 있는 surrogate U+1F600",
+   "spec": {
+    "t": "str",
+    "v": "😀"
+   },
+   "srv1": "s4:😀",
+   "utf8Bytes": 7,
+   "utf8Hex": "73343af09f9880",
+   "digest": "s256:gVCbzAJ966zj2FvxYmPgZYUr8bWIJcGcCgbgSojWOiQ"
+  },
+  {
+   "id": "V30",
+   "input": "백슬래시 2자 + \"n\" (D-C1)",
+   "spec": {
+    "t": "str",
+    "v": "\\\\n"
+   },
+   "srv1": "s5:\\\\\\\\n",
+   "utf8Bytes": 8,
+   "utf8Hex": "73353a5c5c5c5c6e",
+   "digest": "s256:5E7lTC5z8w-9jG9xLUi7tNo0ViV2_asN76_ZXVJVeJk"
+  },
+  {
+   "id": "V31",
+   "input": "null-prototype {x:1} (V32 와 구조 동치)",
+   "spec": {
+    "t": "obj",
+    "proto": "null",
+    "props": [
+     [
+      "x",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ]
+    ]
+   },
+   "srv1": "o1:s1:xd1:1",
+   "utf8Bytes": 11,
+   "utf8Hex": "6f313a73313a7864313a31",
+   "digest": "s256:xn9S9RaJ__y8zq9RnkADlIHEJBJwB75QUvLaPMBo2rQ"
+  },
+  {
+   "id": "V32",
+   "input": "{x:1}",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "x",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ]
+    ]
+   },
+   "srv1": "o1:s1:xd1:1",
+   "utf8Bytes": 11,
+   "utf8Hex": "6f313a73313a7864313a31",
+   "digest": "s256:xn9S9RaJ__y8zq9RnkADlIHEJBJwB75QUvLaPMBo2rQ"
+  }
+ ],
+ "reject": [
+  {
+   "id": "R01",
+   "input": "{x:1} + 비열거 hidden:2",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "x",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ]
+    ],
+    "nonEnum": [
+     [
+      "hidden",
+      {
+       "t": "num",
+       "v": 2
+      }
+     ]
+    ]
+   },
+   "code": "non-enumerable"
+  },
+  {
+   "id": "R02",
+   "input": "[1] + 비열거 hidden:2",
+   "spec": {
+    "t": "arr",
+    "items": [
+     {
+      "t": "num",
+      "v": 1
+     }
+    ],
+    "nonEnum": {
+     "hidden": {
+      "t": "num",
+      "v": 2
+     }
+    }
+   },
+   "code": "array-extra-key"
+  },
+  {
+   "id": "R03",
+   "input": "{x:1} + symbol key",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "x",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ]
+    ],
+    "symbols": 1
+   },
+   "code": "symbol-key"
+  },
+  {
+   "id": "R04",
+   "input": "accessor x",
+   "spec": {
+    "t": "obj",
+    "accessors": [
+     "x"
+    ]
+   },
+   "code": "accessor",
+   "expect": {
+    "getterCalls": 0
+   }
+  },
+  {
+   "id": "R05",
+   "input": "[0] index 0 accessor",
+   "spec": {
+    "t": "arr",
+    "items": [
+     {
+      "t": "num",
+      "v": 0
+     }
+    ],
+    "accessorIndex": [
+     0
+    ]
+   },
+   "code": "accessor",
+   "expect": {
+    "getterCalls": 0
+   }
+  },
+  {
+   "id": "R06",
+   "input": "Object.create(Object.create(null)) 기반 {x:1}",
+   "spec": {
+    "t": "obj",
+    "proto": "userNullBased",
+    "props": [
+     [
+      "x",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ]
+    ]
+   },
+   "code": "non-plain-object"
+  },
+  {
+   "id": "R07",
+   "input": "사용자 prototype {inherited:1} 기반 {x:1}",
+   "spec": {
+    "t": "obj",
+    "proto": "user",
+    "props": [
+     [
+      "x",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ]
+    ]
+   },
+   "code": "non-plain-object"
+  },
+  {
+   "id": "R08",
+   "input": "[1,2,3] 에서 index 1 삭제",
+   "spec": {
+    "t": "arr",
+    "items": [
+     {
+      "t": "num",
+      "v": 1
+     },
+     {
+      "t": "num",
+      "v": 2
+     },
+     {
+      "t": "num",
+      "v": 3
+     }
+    ],
+    "deleteIndex": [
+     1
+    ]
+   },
+   "code": "array-hole"
+  },
+  {
+   "id": "R09",
+   "input": "[1] + foo:2",
+   "spec": {
+    "t": "arr",
+    "items": [
+     {
+      "t": "num",
+      "v": 1
+     }
+    ],
+    "extra": {
+     "foo": {
+      "t": "num",
+      "v": 2
+     }
+    }
+   },
+   "code": "array-extra-key"
+  },
+  {
+   "id": "R10",
+   "input": "Proxy({}) ownKeys trap 예외",
+   "spec": {
+    "t": "proxy",
+    "target": {
+     "t": "obj",
+     "props": []
+    },
+    "throwTrap": "ownKeys"
+   },
+   "code": "read-error",
+   "expect": {
+    "traps": {
+     "getPrototypeOf": 1,
+     "ownKeys": 1
+    }
+   }
+  },
+  {
+   "id": "R11",
+   "input": "Proxy({}) getPrototypeOf trap 예외",
+   "spec": {
+    "t": "proxy",
+    "target": {
+     "t": "obj",
+     "props": []
+    },
+    "throwTrap": "getPrototypeOf"
+   },
+   "code": "read-error",
+   "expect": {
+    "traps": {
+     "getPrototypeOf": 1
+    }
+   }
+  },
+  {
+   "id": "R12",
+   "input": "{a:1, self:<자기>}",
+   "spec": {
+    "t": "selfCycle",
+    "props": [
+     [
+      "a",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ]
+    ],
+    "selfKey": "self"
+   },
+   "code": "cycle"
+  },
+  {
+   "id": "R13",
+   "input": "배열 65단",
+   "spec": {
+    "t": "nest",
+    "n": 65,
+    "kind": "a",
+    "leaf": {
+     "t": "num",
+     "v": 0
+    }
+   },
+   "code": "too-deep"
+  },
+  {
+   "id": "R14",
+   "input": "object 65단",
+   "spec": {
+    "t": "nest",
+    "n": 65,
+    "kind": "o",
+    "leaf": {
+     "t": "num",
+     "v": 0
+    }
+   },
+   "code": "too-deep"
+  },
+  {
+   "id": "R15",
+   "input": "{a:undefined}",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "a",
+      {
+       "t": "undefined"
+      }
+     ]
+    ]
+   },
+   "code": "unsupported-type"
+  },
+  {
+   "id": "R16",
+   "input": "NaN",
+   "spec": {
+    "t": "num",
+    "v": "NaN"
+   },
+   "code": "non-finite-number"
+  },
+  {
+   "id": "R17",
+   "input": "Infinity",
+   "spec": {
+    "t": "num",
+    "v": "Infinity"
+   },
+   "code": "non-finite-number"
+  },
+  {
+   "id": "R18",
+   "input": "1n",
+   "spec": {
+    "t": "bigint"
+   },
+   "code": "unsupported-type"
+  },
+  {
+   "id": "R19",
+   "input": "() => 1",
+   "spec": {
+    "t": "function"
+   },
+   "code": "unsupported-type"
+  },
+  {
+   "id": "R20",
+   "input": "new Date(0)",
+   "spec": {
+    "t": "builtin",
+    "name": "Date"
+   },
+   "code": "non-plain-object"
+  },
+  {
+   "id": "R21",
+   "input": "new Map()",
+   "spec": {
+    "t": "builtin",
+    "name": "Map"
+   },
+   "code": "non-plain-object"
+  },
+  {
+   "id": "R22",
+   "input": "new Uint8Array(1)",
+   "spec": {
+    "t": "builtin",
+    "name": "Uint8Array"
+   },
+   "code": "non-plain-object"
+  },
+  {
+   "id": "R23",
+   "input": "Symbol 값",
+   "spec": {
+    "t": "symbolValue"
+   },
+   "code": "unsupported-type"
+  },
+  {
+   "id": "R24",
+   "input": "교차 realm {a:1,b:[2]} (구 V23)",
+   "spec": {
+    "t": "crossRealm",
+    "js": "({ a: 1, b: [2] })"
+   },
+   "code": "non-plain-object"
+  },
+  {
+   "id": "R25",
+   "input": "교차 realm [1]",
+   "spec": {
+    "t": "crossRealm",
+    "js": "[1]"
+   },
+   "code": "non-plain-array"
+  },
+  {
+   "id": "R26",
+   "input": "비열거 a 후 accessor b",
+   "spec": {
+    "t": "obj",
+    "nonEnum": [
+     [
+      "a",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ]
+    ],
+    "accessors": [
+     "b"
+    ]
+   },
+   "code": "accessor",
+   "expect": {
+    "getterCalls": 0
+   }
+  },
+  {
+   "id": "R26b",
+   "input": "accessor b 후 비열거 a (삽입 순서 반대)",
+   "spec": {
+    "t": "obj",
+    "accessors": [
+     "b"
+    ],
+    "nonEnum": [
+     [
+      "a",
+      {
+       "t": "num",
+       "v": 1
+      }
+     ]
+    ]
+   },
+   "code": "accessor",
+   "expect": {
+    "getterCalls": 0
+   }
+  },
+  {
+   "id": "R27",
+   "input": "symbol key + accessor x",
+   "spec": {
+    "t": "obj",
+    "symbols": 1,
+    "accessors": [
+     "x"
+    ]
+   },
+   "code": "symbol-key",
+   "expect": {
+    "getterCalls": 0
+   }
+  },
+  {
+   "id": "R28",
+   "input": "[1,2] index 0 삭제 + foo",
+   "spec": {
+    "t": "arr",
+    "items": [
+     {
+      "t": "num",
+      "v": 1
+     },
+     {
+      "t": "num",
+      "v": 2
+     }
+    ],
+    "deleteIndex": [
+     0
+    ],
+    "extra": {
+     "foo": {
+      "t": "num",
+      "v": 1
+     }
+    }
+   },
+   "code": "array-extra-key"
+  },
+  {
+   "id": "R29",
+   "input": "[0,1] index0 비열거 + index1 accessor",
+   "spec": {
+    "t": "arr",
+    "items": [
+     {
+      "t": "num",
+      "v": 0
+     },
+     {
+      "t": "num",
+      "v": 1
+     }
+    ],
+    "nonEnumIndex": [
+     0
+    ],
+    "accessorIndex": [
+     1
+    ]
+   },
+   "code": "accessor",
+   "expect": {
+    "getterCalls": 0
+   }
+  },
+  {
+   "id": "R30",
+   "input": "{a:NaN, b:undefined}",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "a",
+      {
+       "t": "num",
+       "v": "NaN"
+      }
+     ],
+     [
+      "b",
+      {
+       "t": "undefined"
+      }
+     ]
+    ]
+   },
+   "code": "non-finite-number"
+  },
+  {
+   "id": "R30b",
+   "input": "{b:undefined, a:NaN} (삽입 순서 반대)",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "b",
+      {
+       "t": "undefined"
+      }
+     ],
+     [
+      "a",
+      {
+       "t": "num",
+       "v": "NaN"
+      }
+     ]
+    ]
+   },
+   "code": "non-finite-number"
+  },
+  {
+   "id": "R31",
+   "input": "사용자 prototype + accessor x",
+   "spec": {
+    "t": "obj",
+    "proto": "user",
+    "accessors": [
+     "x"
+    ]
+   },
+   "code": "non-plain-object",
+   "expect": {
+    "getterCalls": 0
+   }
+  },
+  {
+   "id": "R32",
+   "input": "{x:undefined} + accessor y (노드 우선)",
+   "spec": {
+    "t": "obj",
+    "props": [
+     [
+      "x",
+      {
+       "t": "undefined"
+      }
+     ]
+    ],
+    "accessors": [
+     "y"
+    ]
+   },
+   "code": "accessor",
+   "expect": {
+    "getterCalls": 0
+   }
+  },
+  {
+   "id": "R33",
+   "input": "r=[[[]]]; r[0][0].push(r)",
+   "spec": {
+    "t": "cycleThroughArrays"
+   },
+   "code": "cycle"
+  },
+  {
+   "id": "R34",
+   "input": "object 70단 사슬 끝에서 루트로 back",
+   "spec": {
+    "t": "cycleDeep",
+    "depth": 70
+   },
+   "code": "too-deep"
+  }
+ ]
+}
