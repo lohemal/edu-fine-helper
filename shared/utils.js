@@ -566,6 +566,121 @@
       return { ok: false };
     } catch (error) { return { ok: false }; }
   }
+  // ---- P0-a: SRV1(storage-record:v1) 순수 codec ------------------------------------------------------
+  // 명세: 원자 설계 v3.4 §2(SRV1 종료본) — 그대로 구현. canon:v1 의 alias 가 아니다(공유는 utf8·sha256·base64url 원시 함수뿐).
+  //  문법: null "n" · true/false "t"/"f" · number "d"+L+":"+T(-0 → "0", 그 밖 String(x), 비유한 거부) · string "s"+L+":"+escape
+  //   · array "a"+n+":"+원소들 · object "o"+k+":"+(key·값, key 는 UTF-16 code unit 오름차순). L = UTF-8 byte 수(10진).
+  //  escape: 짝 없는 surrogate → "\\u"+소문자 4 hex, 백슬래시 → 두 글자(D-C1). -0 → 0(D-C2).
+  //  수용: 같은 realm 의 Object.prototype/null prototype 객체·Array.prototype 배열(P-A), 모든 own key 가 enumerable string data,
+  //   배열 own key 는 정확히 length·0..n-1, 경로상 컨테이너 수 ≤ 64, 경로 재진입(cycle) 없음(DAG 허용).
+  //  오류 우선순위(컨테이너 진입마다): cycle → too-deep → read-error(prototype) → non-plain-* → read-error(ownKeys) → symbol-key →
+  //   array-extra-key → array-hole → read-error(descriptor) → accessor → non-enumerable → 자식(index·정렬 key 순, 깊이 우선).
+  //  순수·동기·결정적: 저장소·DOM·네트워크·시계·난수 접근 없음. getter 를 실행하지 않는다(descriptor 판독). Proxy trap 은 실행될 수 있다.
+  //  no-throw: catch 가능한 JS 예외만 결과로 바꾼다(SRV1 규칙 위반 → 해당 code, 그 밖 → internal-error). fatal OOM·프로세스 종료·
+  //   반환하지 않는 trap 은 보장 밖. 추가 node·byte 제한은 두지 않는다(P0-a 설계 v4 §4 임시 정책).
+  const SRV1_ERROR_CODES = Object.freeze(['unsupported-type', 'non-finite-number', 'cycle', 'too-deep', 'read-error', 'non-plain-object', 'non-plain-array', 'symbol-key', 'array-extra-key', 'array-hole', 'accessor', 'non-enumerable', 'internal-error']);
+  const SRV1_MAX_DEPTH = 64;
+  const srv1Errors = new WeakSet();
+  const srv1Fail = code => { const error = new Error(code); error.srv1Code = code; srv1Errors.add(error); return error; };
+  const SRV1_INDEX_KEY = /^(0|[1-9][0-9]*)$/;
+  // escape 된 문자열(짝 없는 surrogate 없음)의 UTF-8 byte 수
+  const srv1Utf8Length = text => {
+    let n = 0;
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      if (code < 0x80) n += 1;
+      else if (code < 0x800) n += 2;
+      else if (code >= 0xd800 && code <= 0xdbff) { n += 4; index++; }
+      else n += 3;
+    }
+    return n;
+  };
+  const srv1Escape = text => {
+    let out = '';
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = text.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) { out += text[index] + text[index + 1]; index++; continue; }
+        out += '\\u' + code.toString(16).padStart(4, '0');
+        continue;
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) { out += '\\u' + code.toString(16).padStart(4, '0'); continue; }
+      out += code === 0x5c ? '\\\\' : text[index];
+    }
+    return out;
+  };
+  const srv1Read = read => { try { return read(); } catch (error) { throw srv1Fail('read-error'); } };
+  function srv1EncodeValue(value) {
+    const path = new Set();
+    const parts = [];
+    const encode = (current, depth) => {
+      if (current === null) { parts.push('n'); return; }
+      switch (typeof current) {
+        case 'boolean': parts.push(current ? 't' : 'f'); return;
+        case 'number': {
+          if (!Number.isFinite(current)) throw srv1Fail('non-finite-number');
+          const text = Object.is(current, -0) ? '0' : String(current);
+          parts.push('d' + srv1Utf8Length(text) + ':' + text);
+          return;
+        }
+        case 'string': { const text = srv1Escape(current); parts.push('s' + srv1Utf8Length(text) + ':' + text); return; }
+        case 'object': break;
+        default: throw srv1Fail('unsupported-type'); // undefined·function·symbol·bigint
+      }
+      if (path.has(current)) throw srv1Fail('cycle');
+      const level = depth + 1;
+      if (level > SRV1_MAX_DEPTH) throw srv1Fail('too-deep');
+      path.add(current);
+      try {
+        const [proto, isArray] = srv1Read(() => [Object.getPrototypeOf(current), Array.isArray(current)]);
+        if (isArray ? proto !== Array.prototype : (proto !== Object.prototype && proto !== null)) throw srv1Fail(isArray ? 'non-plain-array' : 'non-plain-object');
+        const keys = srv1Read(() => Reflect.ownKeys(current));
+        if (keys.some(key => typeof key === 'symbol')) throw srv1Fail('symbol-key');
+        let names;
+        let length = 0;
+        if (isArray) {
+          const lengthDescriptor = srv1Read(() => Object.getOwnPropertyDescriptor(current, 'length'));
+          length = lengthDescriptor.value;
+          if (keys.some(key => key !== 'length' && !(SRV1_INDEX_KEY.test(key) && Number(key) < length))) throw srv1Fail('array-extra-key');
+          if (keys.length !== length + 1) throw srv1Fail('array-hole');
+          names = Array.from({ length }, (_, index) => String(index));
+        } else {
+          names = keys.slice().sort();
+        }
+        const descriptors = names.map(name => srv1Read(() => Object.getOwnPropertyDescriptor(current, name)));
+        if (descriptors.some(descriptor => !('value' in descriptor))) throw srv1Fail('accessor');
+        if (descriptors.some(descriptor => !descriptor.enumerable)) throw srv1Fail('non-enumerable');
+        if (isArray) {
+          parts.push('a' + length + ':');
+          for (const descriptor of descriptors) encode(descriptor.value, level);
+        } else {
+          parts.push('o' + names.length + ':');
+          names.forEach((name, index) => { encode(name, level); encode(descriptors[index].value, level); });
+        }
+      } finally {
+        path.delete(current);
+      }
+    };
+    encode(value, 0);
+    return parts.join('');
+  }
+  const srv1Failure = error => Object.freeze({ ok: false, code: srv1Errors.has(error) ? error.srv1Code : 'internal-error' });
+  const srv1 = Object.freeze({
+    encode(value) {
+      try { const text = srv1EncodeValue(value); return Object.freeze({ ok: true, text, byteLength: srv1Utf8Length(text) }); }
+      catch (error) { return srv1Failure(error); }
+    },
+    bytes(value) {
+      try { return Object.freeze({ ok: true, bytes: utf8(srv1EncodeValue(value)) }); }
+      catch (error) { return srv1Failure(error); }
+    },
+    digest(value) {
+      try { return Object.freeze({ ok: true, digest: `s256:${base64url(sha256(utf8(srv1EncodeValue(value))))}` }); }
+      catch (error) { return srv1Failure(error); }
+    },
+    ERROR_CODES: SRV1_ERROR_CODES
+  });
   // hv 없음·hv:1 완료 기록 비교용 옛 요청 hash(7필드 32비트, P1). 조정자·store 공용.
   const legacyOpHash = op => {
     const text = JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
@@ -872,5 +987,5 @@
   }
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1 };
 })();
