@@ -173,3 +173,58 @@ test('N-2b K-1: TERMINAL_TEXT 는 동결이며 coordinator 가 같은 표를 사
     assert.ok(!coordinatorText.includes(`'${U.TERMINAL_TEXT[key]}'`), `coordinator 에 ${key} 문구 리터럴 중복`);
   }
 });
+
+// ==== Codex 검증 반례(M-N2B-1·M-N2B-2·L-N2B-1) — exact schema 경계 ======================================
+const DIGEST = 's256:' + 'A'.repeat(43);
+const goodDone = () => ({ t: 1, hv: 2, h: DIGEST, s: 'applied' });
+const goodApplied = () => ({ status: 'applied', requestId: R, conflictKey: null, conflicts: [], added: 1, skipped: 0 });
+test('N-2b M-N2B-1: done 에 허용 밖 accessor·초과 필드·비평범 prototype 이 있으면 strict 아님(getter 미실행)', async () => {
+  const { U } = await setup();
+  assert.equal(U.strictDoneStatus(goodDone(), DIGEST)?.status, 'applied'); // 대조
+  let calls = 0;
+  const withAccessor = goodDone(); Object.defineProperty(withAccessor, 'evil', { get() { calls++; throw new Error('getter'); }, enumerable: true });
+  assert.equal(U.strictDoneStatus(withAccessor, DIGEST), null);
+  assert.equal(calls, 0);
+  assert.equal(U.strictDoneStatus({ ...goodDone(), evil: 1 }, DIGEST), null);
+  assert.equal(U.strictDoneStatus({ ...goodDone(), [Symbol('s')]: 1 }, DIGEST), null);
+  assert.equal(U.strictDoneStatus(Object.assign(Object.create(Object.create(null)), goodDone()), DIGEST), null);
+  assert.equal(U.strictDoneStatus(Object.assign(Object.create(null), goodDone()), DIGEST)?.status, 'applied'); // null prototype 허용
+  assert.equal(U.strictDoneStatus({ ...goodDone(), e: 5 }, DIGEST), null);
+  assert.equal(U.strictDoneStatus({ ...goodDone(), c: '' }, DIGEST), null);
+  assert.equal(U.strictDoneStatus({ ...goodDone(), x: 'not-object' }, DIGEST), null);
+  assert.equal(U.strictDoneStatus({ ...goodDone(), c: 'c1', b: 'draftBackup:c1:r', x: {}, xs: {}, capped: { at: 1, rn: 1 } }, DIGEST)?.status, 'applied'); // 실제 작성기 부수 필드 허용
+});
+test('N-2b M-N2B-2: opResults 에 허용 밖 필드·accessor, conflicts 배열 초과 속성·희소면 상세 전체 폐기', async () => {
+  const { U } = await setup();
+  const ctx = { opType: 'patch', status: 'applied', requestId: R };
+  assert.equal(U.resultDetails(goodApplied(), ctx).ok, true); // 대조
+  assert.equal(U.resultDetails({ ...goodApplied(), evil: 'forged' }, ctx).ok, false);
+  let calls = 0;
+  const acc = goodApplied(); Object.defineProperty(acc, 'evil', { get() { calls++; return 1; }, enumerable: true });
+  assert.equal(U.resultDetails(acc, ctx).ok, false);
+  const arr = []; Object.defineProperty(arr, 'evil', { get() { calls++; return 1; } });
+  assert.equal(U.resultDetails({ ...goodApplied(), conflicts: arr }, ctx).ok, false);
+  assert.equal(calls, 0);
+  const sparse = []; sparse.length = 1;
+  assert.equal(U.resultDetails({ ...goodApplied(), conflicts: sparse, conflictKey: 'draftConflict:x' }, { ...ctx, k: 'draftConflict:x' }).ok, false);
+  const { requestId, ...noRid } = goodApplied();
+  assert.equal(U.resultDetails(noRid, ctx).ok, false);
+  assert.equal(U.resultDetails({ ...goodApplied(), requestId: 'other' }, ctx).ok, false);
+  // terminal: code 는 필수·done e 와 일치
+  const reason = U.TERMINAL_TEXT.conflictKeyOccupied;
+  const term = { status: 'rejected', kind: 'conflict-key-occupied', reason, code: 'conflict-key-occupied', requestId: R };
+  const tctx = { opType: 'patch', status: 'rejected', e: 'conflict-key-occupied', requestId: R };
+  assert.equal(U.resultDetails(term, tctx).ok, true); // 대조
+  assert.equal(U.resultDetails({ ...term, code: 'other' }, tctx).ok, false);
+  assert.equal(U.resultDetails({ ...term, evil: 1 }, tctx).ok, false);
+});
+test('N-2b L-N2B-1: applied 상세의 conflictKey 는 필수이며 done.k·충돌 목록과 양방향 결속', async () => {
+  const { U } = await setup();
+  const ctx = { opType: 'patch', status: 'applied', requestId: R };
+  const { conflictKey, ...noKey } = goodApplied();
+  assert.equal(U.resultDetails(noKey, ctx).ok, false);
+  assert.equal(U.resultDetails({ ...goodApplied(), conflicts: ['p1'] }, ctx).ok, false); // 목록 있는데 키·k 없음
+  assert.equal(U.resultDetails({ ...goodApplied(), conflicts: [] , conflictKey: 'draftConflict:' + R }, { ...ctx, k: 'draftConflict:' + R }).ok, false); // 키 있는데 목록 없음
+  assert.equal(U.resultDetails(noKey, { ...ctx, k: 'draftConflict:' + R }).ok, false); // done.k 있는데 cached 키 누락
+  assert.equal(U.resultDetails({ ...goodApplied(), conflicts: ['p1'], conflictKey: 'draftConflict:' + R }, { ...ctx, k: 'draftConflict:' + R }).ok, true); // 실제 작성기 형태
+});

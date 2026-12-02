@@ -304,8 +304,9 @@ test('N-2a strict T-b: 실제 경로 같은 status opResults 의 code 가 done.e
   const response = await apply(storage, R);
   assert.equal(response.result.status, 'rejected');
   assert.equal(response.result.code, 'conflict-key-occupied');
-  assert.equal(response.result.kind, 'conflict-key-occupied');
-  assert.equal(response.result.reason, storageReason());
+  // HEAD N-2b 정정(M-N2B-2 exact schema): opResults code 가 done.e 와 다르면 그 기록은 검증된 상세가 아니므로 kind·reason 도 폐기(이전 기대값: 상세 투영)
+  assert.equal(response.result.kind, undefined);
+  assert.equal(response.result.reason, undefined);
 });
 test('N-2a strict T-b: 유효 done 이면 대기 키 정리, done·opResults 원문 무변경', async () => {
   const storage = await storageWith({ done: h => ({ t: 1, hv: 2, h, s: 'stale', e: 'stale' }), opResult: { status: 'stale' } });

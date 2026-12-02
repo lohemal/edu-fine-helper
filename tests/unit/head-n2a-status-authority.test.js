@@ -191,12 +191,13 @@ test('N-2a Q7 잔여(V-HEAD-1/P0): S-1 — 허용 밖 done.s(duplicate, hv2 일�
 // HEAD N-2b K-1·RB-3: S-3 상세도 정확 schema 로만 투영 — 이전 fixture(patch 에 import 전용 importStatus·observation 동시)는
 //  실제 생성 경로에 없는 조합이라 상세 폐기 대상. 실제 patch applied 상세로 fixture 를 바꿔 "S-3 상세 유지" 를 검증하고, 부정합 조합은 폐기를 단언한다.
 test('N-2a Q8: S-3 — applied done 같은 내용 재전송은 duplicate·original applied, 검증된 opResults 상세 유지', async () => {
-  const storage = await storageWith({ done: validDone('applied'), opResult: { status: 'applied', requestId: R, conflictKey: null, conflicts: ['p1'], added: 1, skipped: 0 }, pending: true });
+  // HEAD N-2b 정정(L-N2B-1): 작성기는 충돌 목록이 있을 때만 conflictKey(=done.k)를 쓴다 — conflicts:['p1']+conflictKey:null 은 실제로 생기지 않는 조합이라 충돌 없는 실제 형태로
+  const storage = await storageWith({ done: validDone('applied'), opResult: { status: 'applied', requestId: R, conflictKey: null, conflicts: [], added: 1, skipped: 0 }, pending: true });
   const response = await apply(storage, R);
   assert.equal(response.result.status, 'duplicate');
   assert.equal(response.result.original, 'applied');
   assert.equal(response.result.added, 1);
-  assert.deepEqual([...response.result.conflicts], ['p1']);
+  assert.deepEqual([...response.result.conflicts], []);
   assert.equal(response.result.conflictKey, null);
   assert.equal(storage.keys('draftOp:').length, 0);
 });

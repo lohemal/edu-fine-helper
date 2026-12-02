@@ -414,13 +414,48 @@
     }),
     restoreReasons: Object.freeze({ 'restore-base-missing': 'restore-base-missing', 'tombstone-generation-mismatch': 'tombstone-generation-mismatch' })
   });
-  // own data 판독(getter 미실행). 평범한 객체(같은 realm Object.prototype 또는 null)만, 그 밖·accessor·예외 → { ok:false }.
+  // own data 판독(getter 미실행). 평범한 객체만(prototype null 또는 어느 realm 이든 그 realm 의 Object.prototype — 저장소 반환 realm 차이 허용).
+  //  HEAD N-2b 정정(M-N2B-1·2): 허용 키 집합 밖 own key(심볼 포함)·accessor 가 하나라도 있으면 전체 거부(getter 미실행).
   const N2B_DETAIL_FIELDS = ['added', 'skipped', 'conflicts', 'conflictKey', 'importStatus', 'observation', 'unchanged', 'reviewId', 'kind', 'reason', 'error', 'recoveryNeeded', 'legacyReview', 'legacyState'];
-  function ownDataView(value) {
+  // proto 가 어떤 realm 의 Object.prototype 인가: 그 위가 null 이고, own data constructor 가 함수이며 그 함수의 own data prototype 이 proto 자신.
+  function isObjectPrototype(proto) {
+    if (Object.getPrototypeOf(proto) !== null) return false;
+    const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor');
+    if (!ctor || !('value' in ctor) || typeof ctor.value !== 'function') return false;
+    const back = Object.getOwnPropertyDescriptor(ctor.value, 'prototype');
+    return !!back && 'value' in back && back.value === proto && Object.prototype.toString.call(proto) === '[object Object]';
+  }
+  // 전체 own key 가 문자열·허용 집합 안·data descriptor 인가(getter 미실행).
+  function exactOwnKeys(value, allowed) {
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string' || !allowed.includes(key)) return false;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !('value' in descriptor)) return false;
+    }
+    return true;
+  }
+  // 배열 exact: 어떤 realm 이든 진짜 배열, own key 는 0..length-1 과 length 뿐, 모두 data(희소·초과 속성·accessor 거부). 원소 배열 반환 또는 null.
+  function exactArray(value) {
+    if (!Array.isArray(value)) return null;
+    const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
+    if (!lengthDescriptor || !('value' in lengthDescriptor)) return null;
+    const length = lengthDescriptor.value;
+    const keys = Reflect.ownKeys(value);
+    if (keys.length !== length + 1) return null;
+    const list = [];
+    for (let index = 0; index < length; index++) {
+      const d = Object.getOwnPropertyDescriptor(value, String(index));
+      if (!d || !('value' in d)) return null;
+      list.push(d.value);
+    }
+    return list;
+  }
+  function ownDataView(value, allowed) {
     try {
-      if (value === null || typeof value !== 'object') return null;
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
       const proto = Object.getPrototypeOf(value);
-      if (proto !== null && Object.getPrototypeOf(proto) !== null) return null; // 평범한 객체(realm 무관 — canon:v1 과 같은 판정; 저장소 반환 realm 차이 허용)
+      if (proto !== null && !isObjectPrototype(proto)) return null;
+      if (allowed && !exactOwnKeys(value, allowed)) return null;
       return key => {
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
         if (descriptor === undefined) return { present: false };
@@ -429,17 +464,22 @@
       };
     } catch (error) { return null; }
   }
+  const DONE_FIELDS = ['t', 'h', 'hv', 's', 'e', 'k', 'c', 'b', 'x', 'xs', 'capped'];
   // strict done(cond3:42): 평범한 객체, t 정수, hv===2, h 는 s256:+43 이고 요청 h 와 같음, s ∈ {applied, invalid, stale, rejected}.
   // 반환 { status, code?, k? } 또는 null(귀속 금지 — 호출자는 unverified). invalid+e missing-conflict → status 'missing-conflict'.
   function strictDoneStatus(done, h) {
     try {
-      const read = ownDataView(done);
+      const read = ownDataView(done, DONE_FIELDS);
       if (!read) return null;
+      // 부수 필드(c·b 문자열, x·xs·capped 평범한 객체)는 권위에 쓰지 않지만 형식이 어긋나면 손상으로 본다(fail-closed).
+      for (const name of ['c', 'b']) { const r = read(name); if (r.present && (typeof r.value !== 'string' || !r.value)) return null; }
+      for (const name of ['x', 'xs', 'capped']) { const r = read(name); if (r.present && !ownDataView(r.value)) return null; }
       const t = read('t'); if (!t.present || !Number.isInteger(t.value)) return null;
       const hv = read('hv'); if (!hv.present || hv.value !== 2) return null;
       const dh = read('h'); if (!dh.present || typeof dh.value !== 'string' || !/^s256:[A-Za-z0-9_-]{43}$/.test(dh.value) || typeof h !== 'string' || dh.value !== h) return null;
       const s = read('s'); if (!s.present || !['applied', 'invalid', 'stale', 'rejected'].includes(s.value)) return null;
       const e = read('e'); const code = e.present && typeof e.value === 'string' && e.value ? e.value : undefined;
+      if (e.present && code === undefined) return null;
       const k = read('k'); const conflictKey = k.present && typeof k.value === 'string' && k.value ? k.value : undefined;
       if (k.present && conflictKey === undefined) return null;
       const status = s.value === 'invalid' && code === 'missing-conflict' ? 'missing-conflict' : s.value;
@@ -471,32 +511,35 @@
   }
   const safeNonNegative = value => Number.isSafeInteger(value) && value >= 0;
   // 결과 상세 투영: cached(opResults[R]) 를 권위가 아니라 검증된 상세로만. 반환 { ok:true, details } / { ok:false }(상세 전체 폐기).
-  //  status(권위)는 strict done 에서. code·status·requestId 는 투영하지 않는다(호출자가 done 으로 채움). 스키마 밖 미지 필드는 무시.
+  //  status(권위)는 strict done 에서. code·status·requestId 는 투영하지 않는다(호출자가 done 으로 채움).
+  //  HEAD N-2b 정정(M-N2B-2): 스키마 밖 own key 가 있으면 상세 전체 폐기. requestId 는 필수·일치, terminal code 는 필수·done e 와 일치.
+  const APPLIED_FIELDS = ['status', 'requestId', 'conflictKey', 'conflicts', 'added', 'skipped', 'importStatus', 'observation', 'unchanged', 'reviewId'];
   function resultDetails(cached, { opType, status, e, k, requestId }) {
     try {
-      const read = ownDataView(cached);
+      const read = ownDataView(cached, status === 'applied' ? APPLIED_FIELDS : ['status', 'requestId', 'code', ...N2B_DETAIL_FIELDS]);
       if (!read) return { ok: false };
       const st = read('status');
       if (!st.present || st.value !== status) return { ok: false };
+      const rid = read('requestId');
+      if (!rid.present || typeof requestId !== 'string' || rid.value !== requestId) return { ok: false };
+      if (status !== 'applied') {
+        const cc = read('code');
+        if (!cc.present || typeof e !== 'string' || cc.value !== e) return { ok: false };
+      }
       const fields = {};
       for (const name of N2B_DETAIL_FIELDS) { const r = read(name); if (r.present) fields[name] = r.value; }
       if (status === 'applied') {
         if (!['import', 'patch', 'resolve', 'restore-backup'].includes(opType)) return { ok: false };
         for (const name of ['kind', 'reason', 'error', 'recoveryNeeded', 'legacyReview', 'legacyState']) if (name in fields) return { ok: false };
         if (!safeNonNegative(fields.added) || !safeNonNegative(fields.skipped)) return { ok: false };
-        const conflicts = fields.conflicts;
-        if (!Array.isArray(conflicts)) return { ok: false }; // 원소는 아래 descriptor 로만 판독
-        const list = [];
-        for (let index = 0; index < conflicts.length; index++) {
-          const d = Object.getOwnPropertyDescriptor(conflicts, String(index));
-          if (!d || !('value' in d) || typeof d.value !== 'string' || !d.value) return { ok: false };
-          list.push(d.value);
-        }
+        const list = exactArray(fields.conflicts); // 원소·길이는 descriptor 로만 판독, 초과 속성·희소 거부
+        if (!list || !list.every(entry => typeof entry === 'string' && entry)) return { ok: false };
         if (new Set(list).size !== list.length) return { ok: false };
-        if ('conflictKey' in fields) {
-          const ck = fields.conflictKey;
-          if (k !== undefined ? ck !== k : ck !== null) return { ok: false };
-        }
+        // L-N2B-1: 실제 작성기(coordinator applyOne)의 결속 — conflictKey 는 필수, done.k 와 같고(없으면 null), 충돌 목록이 있을 때만 키가 있다.
+        if (!('conflictKey' in fields)) return { ok: false };
+        const ck = fields.conflictKey;
+        if (k !== undefined ? ck !== k : ck !== null) return { ok: false };
+        if ((list.length > 0) !== (ck !== null)) return { ok: false };
         const extras = ['importStatus', 'observation', 'unchanged'].filter(name => name in fields);
         if (extras.length && opType !== 'import') return { ok: false };
         if (extras.length > 1) return { ok: false };
