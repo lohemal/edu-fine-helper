@@ -417,11 +417,15 @@
   // own data 판독(getter 미실행). 평범한 객체만(prototype null 또는 어느 realm 이든 그 realm 의 Object.prototype — 저장소 반환 realm 차이 허용).
   //  HEAD N-2b 정정(M-N2B-1·2): 허용 키 집합 밖 own key(심볼 포함)·accessor 가 하나라도 있으면 전체 거부(getter 미실행).
   const N2B_DETAIL_FIELDS = ['added', 'skipped', 'conflicts', 'conflictKey', 'importStatus', 'observation', 'unchanged', 'reviewId', 'kind', 'reason', 'error', 'recoveryNeeded', 'legacyReview', 'legacyState'];
-  // proto 가 어떤 realm 의 Object.prototype 인가: 그 위가 null 이고, own data constructor 가 함수이며 그 함수의 own data prototype 이 proto 자신.
+  // proto 가 어떤 realm 의 Object.prototype 인가: 그 위가 null 이고, own data constructor 가 그 realm 의 내장 Object 함수이며 그 함수의 own data prototype 이 proto 자신.
+  //  HEAD N-2b 정정(M-N2B-C1): 구조만 흉내 낸 사용자 정의 prototype 위조를 막기 위해 constructor 가 내장 Object 인지 확인한다
+  //  (사용자 함수·bound·Proxy 는 내장 원문이 다르고, 내장 Object.prototype 은 바꿀 수 없어 가짜 proto 와 짝지을 수 없다).
+  const NATIVE_OBJECT_SOURCE = 'function Object() { [native code] }';
   function isObjectPrototype(proto) {
     if (Object.getPrototypeOf(proto) !== null) return false;
     const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor');
     if (!ctor || !('value' in ctor) || typeof ctor.value !== 'function') return false;
+    if (Function.prototype.toString.call(ctor.value) !== NATIVE_OBJECT_SOURCE) return false;
     const back = Object.getOwnPropertyDescriptor(ctor.value, 'prototype');
     return !!back && 'value' in back && back.value === proto && Object.prototype.toString.call(proto) === '[object Object]';
   }

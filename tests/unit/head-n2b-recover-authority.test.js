@@ -189,6 +189,18 @@ test('N-2b M-N2B-1: done 에 허용 밖 accessor·초과 필드·비평범 proto
   assert.equal(U.strictDoneStatus({ ...goodDone(), [Symbol('s')]: 1 }, DIGEST), null);
   assert.equal(U.strictDoneStatus(Object.assign(Object.create(Object.create(null)), goodDone()), DIGEST), null);
   assert.equal(U.strictDoneStatus(Object.assign(Object.create(null), goodDone()), DIGEST)?.status, 'applied'); // null prototype 허용
+  // M-N2B-C1(Codex 재검증 반례): 구조만 흉내 낸 사용자 정의 prototype(Proxy 없음) → strict 아님
+  const fakeProto = Object.create(null);
+  function FakeObject() {}
+  Object.defineProperty(FakeObject, 'prototype', { value: fakeProto });
+  Object.defineProperty(fakeProto, 'constructor', { value: FakeObject });
+  assert.equal(U.strictDoneStatus(Object.assign(Object.create(fakeProto), goodDone()), DIGEST), null);
+  const bound = Object.create(null); const boundObject = Object.bind(null);
+  Object.defineProperty(boundObject, 'prototype', { value: bound }); Object.defineProperty(bound, 'constructor', { value: boundObject });
+  assert.equal(U.strictDoneStatus(Object.assign(Object.create(bound), goodDone()), DIGEST), null);
+  // 정상 교차 realm 평범 객체는 수용(저장소 반환 realm 차이)
+  const foreign = require('node:vm').runInNewContext('({ t: 1, hv: 2, h: H, s: "applied" })', { H: DIGEST });
+  assert.equal(U.strictDoneStatus(foreign, DIGEST)?.status, 'applied');
   assert.equal(U.strictDoneStatus({ ...goodDone(), e: 5 }, DIGEST), null);
   assert.equal(U.strictDoneStatus({ ...goodDone(), c: '' }, DIGEST), null);
   assert.equal(U.strictDoneStatus({ ...goodDone(), x: 'not-object' }, DIGEST), null);
