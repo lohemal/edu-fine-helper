@@ -63,7 +63,8 @@ for (const n of [300, 301, 1000, 1200]) {
     await drain(storage);
     const again = await DS.submit({ ...opA });
     assert.notEqual(again.status, 'applied', `재적용됨 (${again.status})`);
-    assert.ok(['duplicate', 'rejected'].includes(again.status), again.status);
+    // HEAD N-2b RB-4: import 재전송인데 opResults(최근 100)가 정리돼 검증된 상세가 없으면(S3·보류 여부 불명) 성공 대신 unverified — 이전 허용값 duplicate·rejected
+    assert.ok(['duplicate', 'rejected'].includes(again.status) || (again.status === 'error' && again.unverified === true), again.status);
     assert.ok(!names(storage).includes('부활하면 안 되는 상품'), '삭제한 상품 부활');
     assert.deepEqual(backupEntries(storage), backups, '백업 변경');
     assert.deepEqual(conflictKeys(storage), [`draftConflict:${unresolvedId}`], '미해결 충돌 기록 손상');

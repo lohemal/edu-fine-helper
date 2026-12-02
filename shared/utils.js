@@ -393,6 +393,132 @@
   async function canonDigest(prefix, value) {
     return canonDigestSync(prefix, value);
   }
+  // ---- HEAD N-2b: 결과 상세 투영(K-1 current-only)·strict done 판정 — coordinator(S-1·S-3)와 store(응답 유실 회수) 공용 ----
+  // 종결·적용 결과의 사용자 문구는 이 표만 권위(현재 HEAD 문구만 — 과거 문구 미허용). coordinator 는 이 표를 참조해 결과를 만든다.
+  const TERMINAL_TEXT = Object.freeze({
+    legacyUnsupported: '이전 버전 충돌 기록은 값을 적용하거나 검토를 종결할 수 없습니다(복구 필요 상태 유지, Excel 생성 차단).',
+    resolveMetaConflict: '식별 메타데이터 충돌로 자동 해결할 수 없습니다(현재 값과 저장하려던 값의 식별 정보가 서로 다릅니다). 충돌은 그대로 열려 있습니다.',
+    legacyReviewRequired: '이전 버전에서 만들어진 충돌 기록이라 자동으로 적용하지 않고 검토 대상으로 보관했습니다.',
+    choiceMissing: '모든 충돌 품목의 선택이 필요합니다.',
+    identityReject: '같은 번호의 관측 확인 기록이 이미 있어 덮어쓰지 않고, 이 가져오기 요청을 적용하지 않고 보관했습니다. 장바구니를 다시 가져와 주세요.',
+    conflictKeyOccupied: '같은 번호의 기존 충돌 기록이 있어 새 충돌 기록으로 덮어쓰지 않고, 이 저장 요청을 적용하지 않고 보관했습니다. 필요한 변경은 편집기에서 다시 입력해 주세요.',
+    backupKeyOccupied: '같은 해결 요청 번호의 기존 백업이 있어 덮어쓰지 않고, 이 해결 요청을 적용하지 않고 보관했습니다. 충돌은 열린 채로 남아 있습니다.',
+    restoreMetaConflict: 'meta-conflict',
+    restoreMessages: Object.freeze({
+      'restore-request-invalid': '복구 요청 형식이 올바르지 않습니다(backupKey·itemIds·baseRevs·backupDigest 필요).',
+      'backup-key-invalid': '복구할 백업 키 형식이 올바르지 않습니다.',
+      'backup-missing': '복구할 백업이 없습니다.',
+      'backup-invalid': '백업 기록이 손상되었거나 복구할 수 있는 해결 백업이 아닙니다.',
+      'restore-item-missing': '복구할 품목이 백업이나 현재 목록에 없어 아무것도 복구하지 않았습니다.',
+      'restore-base-missing': '백업에 해결 전 값이 없는 품목이 있어 아무것도 복구하지 않았습니다.'
+    }),
+    restoreReasons: Object.freeze({ 'restore-base-missing': 'restore-base-missing', 'tombstone-generation-mismatch': 'tombstone-generation-mismatch' })
+  });
+  // own data 판독(getter 미실행). 평범한 객체(같은 realm Object.prototype 또는 null)만, 그 밖·accessor·예외 → { ok:false }.
+  const N2B_DETAIL_FIELDS = ['added', 'skipped', 'conflicts', 'conflictKey', 'importStatus', 'observation', 'unchanged', 'reviewId', 'kind', 'reason', 'error', 'recoveryNeeded', 'legacyReview', 'legacyState'];
+  function ownDataView(value) {
+    try {
+      if (value === null || typeof value !== 'object') return null;
+      const proto = Object.getPrototypeOf(value);
+      if (proto !== null && Object.getPrototypeOf(proto) !== null) return null; // 평범한 객체(realm 무관 — canon:v1 과 같은 판정; 저장소 반환 realm 차이 허용)
+      return key => {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (descriptor === undefined) return { present: false };
+        if (!('value' in descriptor)) throw new Error('accessor');
+        return { present: true, value: descriptor.value };
+      };
+    } catch (error) { return null; }
+  }
+  // strict done(cond3:42): 평범한 객체, t 정수, hv===2, h 는 s256:+43 이고 요청 h 와 같음, s ∈ {applied, invalid, stale, rejected}.
+  // 반환 { status, code?, k? } 또는 null(귀속 금지 — 호출자는 unverified). invalid+e missing-conflict → status 'missing-conflict'.
+  function strictDoneStatus(done, h) {
+    try {
+      const read = ownDataView(done);
+      if (!read) return null;
+      const t = read('t'); if (!t.present || !Number.isInteger(t.value)) return null;
+      const hv = read('hv'); if (!hv.present || hv.value !== 2) return null;
+      const dh = read('h'); if (!dh.present || typeof dh.value !== 'string' || !/^s256:[A-Za-z0-9_-]{43}$/.test(dh.value) || typeof h !== 'string' || dh.value !== h) return null;
+      const s = read('s'); if (!s.present || !['applied', 'invalid', 'stale', 'rejected'].includes(s.value)) return null;
+      const e = read('e'); const code = e.present && typeof e.value === 'string' && e.value ? e.value : undefined;
+      const k = read('k'); const conflictKey = k.present && typeof k.value === 'string' && k.value ? k.value : undefined;
+      if (k.present && conflictKey === undefined) return null;
+      const status = s.value === 'invalid' && code === 'missing-conflict' ? 'missing-conflict' : s.value;
+      return { status, ...(code !== undefined ? { code } : {}), ...(conflictKey !== undefined ? { k: conflictKey } : {}) };
+    } catch (error) { return null; }
+  }
+  const IDENTITY_REJECT_CODES = ['identity-review-id-invalid', 'identity-plan-invalid', 'identity-pointer-corrupt', 'identity-detail-occupied'];
+  // (opType, status, e) 별 허용 상세 정확 집합 후보(원자 설계 v3 §2.2·v3.1 §1 G1~G12). 반환: 허용 집합 배열(각 원소 = {필드: 기대값|검사함수}) 또는 null.
+  function terminalRows(opType, status, e) {
+    const T = TERMINAL_TEXT;
+    const legacy = { error: T.legacyUnsupported, recoveryNeeded: true, legacyReview: true };
+    if (status === 'invalid' && opType === 'import' && (e === 'import-fields-incomplete' || e === 'import-fields-invalid')) return [{}];
+    if (status === 'rejected' && opType === 'import' && IDENTITY_REJECT_CODES.includes(e)) return [{ kind: e, reason: T.identityReject }];
+    if (status === 'invalid' && e === 'legacy-unsupported' && ['legacy-apply', 'legacy-ack', 'resolve', 'restore-backup'].includes(opType)) return [legacy];
+    if (status === 'invalid' && opType === 'restore-backup' && hasKey(T.restoreMessages, e)) return [{ error: T.restoreMessages[e] }];
+    if (status === 'invalid' && opType === 'restore-backup' && e === 'meta-conflict') return [{ error: T.restoreMetaConflict }];
+    if (status === 'stale' && opType === 'restore-backup' && (e === 'backup-changed' || e === 'stale-version')) return [{}];
+    if (status === 'stale' && opType === 'resolve' && e === 'stale-version') return [{}];
+    if (status === 'missing-conflict' && opType === 'resolve') return [{}, { recoveryNeeded: true }, { recoveryNeeded: true, legacyReview: true, legacyState: value => ['mismatch', 'duplicate', 'missing', 'damaged'].includes(value) }];
+    if (status === 'invalid' && opType === 'resolve') {
+      if (e === 'legacy-review-required') return [{ error: T.legacyReviewRequired }];
+      if (e === 'choice-missing') return [{ error: T.choiceMissing }];
+      if (e === 'meta-conflict') return [{ error: T.resolveMetaConflict }];
+      if (hasKey(T.restoreReasons, e)) return [{ error: T.restoreReasons[e] }];
+    }
+    if (status === 'rejected' && e === 'conflict-key-occupied' && (opType === 'import' || opType === 'patch')) return [{ kind: e, reason: T.conflictKeyOccupied }];
+    if (status === 'rejected' && e === 'backup-key-occupied' && opType === 'resolve') return [{ kind: e, reason: T.backupKeyOccupied }];
+    return null;
+  }
+  const safeNonNegative = value => Number.isSafeInteger(value) && value >= 0;
+  // 결과 상세 투영: cached(opResults[R]) 를 권위가 아니라 검증된 상세로만. 반환 { ok:true, details } / { ok:false }(상세 전체 폐기).
+  //  status(권위)는 strict done 에서. code·status·requestId 는 투영하지 않는다(호출자가 done 으로 채움). 스키마 밖 미지 필드는 무시.
+  function resultDetails(cached, { opType, status, e, k, requestId }) {
+    try {
+      const read = ownDataView(cached);
+      if (!read) return { ok: false };
+      const st = read('status');
+      if (!st.present || st.value !== status) return { ok: false };
+      const fields = {};
+      for (const name of N2B_DETAIL_FIELDS) { const r = read(name); if (r.present) fields[name] = r.value; }
+      if (status === 'applied') {
+        if (!['import', 'patch', 'resolve', 'restore-backup'].includes(opType)) return { ok: false };
+        for (const name of ['kind', 'reason', 'error', 'recoveryNeeded', 'legacyReview', 'legacyState']) if (name in fields) return { ok: false };
+        if (!safeNonNegative(fields.added) || !safeNonNegative(fields.skipped)) return { ok: false };
+        const conflicts = fields.conflicts;
+        if (!Array.isArray(conflicts)) return { ok: false }; // 원소는 아래 descriptor 로만 판독
+        const list = [];
+        for (let index = 0; index < conflicts.length; index++) {
+          const d = Object.getOwnPropertyDescriptor(conflicts, String(index));
+          if (!d || !('value' in d) || typeof d.value !== 'string' || !d.value) return { ok: false };
+          list.push(d.value);
+        }
+        if (new Set(list).size !== list.length) return { ok: false };
+        if ('conflictKey' in fields) {
+          const ck = fields.conflictKey;
+          if (k !== undefined ? ck !== k : ck !== null) return { ok: false };
+        }
+        const extras = ['importStatus', 'observation', 'unchanged'].filter(name => name in fields);
+        if (extras.length && opType !== 'import') return { ok: false };
+        if (extras.length > 1) return { ok: false };
+        if ('importStatus' in fields && fields.importStatus !== 'incomplete') return { ok: false };
+        if ('unchanged' in fields && fields.unchanged !== true) return { ok: false };
+        if ('observation' in fields && (fields.observation !== 'out-of-order' || fields.reviewId !== requestId)) return { ok: false };
+        if ('reviewId' in fields && !('observation' in fields)) return { ok: false };
+        const details = { added: fields.added, skipped: fields.skipped, conflicts: list };
+        for (const name of ['importStatus', 'observation', 'unchanged', 'reviewId']) if (name in fields) details[name] = fields[name];
+        return { ok: true, details };
+      }
+      const rows = terminalRows(opType, status, e);
+      if (!rows) return { ok: false };
+      const present = Object.keys(fields);
+      for (const row of rows) {
+        const names = Object.keys(row);
+        if (present.length !== names.length || !names.every(name => name in fields)) continue;
+        if (names.every(name => (typeof row[name] === 'function' ? row[name](fields[name]) : fields[name] === row[name]))) return { ok: true, details: { ...fields } };
+      }
+      return { ok: false };
+    } catch (error) { return { ok: false }; }
+  }
   // hv 없음·hv:1 완료 기록 비교용 옛 요청 hash(7필드 32비트, P1). 조정자·store 공용.
   const legacyOpHash = op => {
     const text = JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
@@ -699,5 +825,5 @@
   }
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails };
 })();

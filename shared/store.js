@@ -36,18 +36,13 @@
     const done = draft?.done?.[requestId];
     return Boolean(done && (!done.s || done.s === 'applied')) || Boolean(draft?.appliedOps?.includes(requestId));
   };
-  const appliedResult = (draft, requestId) => {
-    const cached = draft?.opResults?.[requestId] || {};
-    const done = draft?.done?.[requestId] || {};
-    return { ...cached, status: cached.status || done.s || 'applied', conflictKey: cached.conflictKey ?? done.k ?? null, requestId, draft };
-  };
+
   // B①-R2(§14-7-5 C2·C4): 응답 유실 회수 — 이 페이지에서 보낸 요청의 내용 hash 와 보내기 전 상태를 기억해 두고,
   //  저장된 완료 기록이 "바로 그 내용"의 결과인지 확인한 뒤에만 돌려준다. 확인할 수 없으면 성공으로 보지 않는다.
   const submitted = new Map(); // requestId → { h2, hLegacy, priorDone, priorH, priorRn }
   const MAX_SUBMITTED = 200; // B①-R3(N7): 정확히 200건(추가 전에 비운다)
   const UNVERIFIED = '저장된 처리 결과가 이 요청의 내용과 같은지 확인할 수 없어 저장 성공으로 보지 않습니다.';
   const unverifiedResult = requestId => ({ status: 'error', unverified: true, code: 'request-content-unverifiable', error: UNVERIFIED, requestId });
-  const VARIANT_REASON = '이미 처리된 요청 번호로 다른 내용이 다시 제출되어 적용하지 않고 보관했습니다.';
   function rememberSubmitted(request, draftBefore) {
     const U = globalThis.HelperUtils;
     const done = draftBefore?.done?.[request.requestId];
@@ -56,7 +51,8 @@
       hLegacy: U.legacyOpHash(request),
       priorDone: Boolean(done),
       priorH: done?.h || null,
-      priorRn: done?.capped?.rn || 0
+      priorRn: done?.capped?.rn || 0,
+      type: request.type // HEAD N-2b: 회수 상세 투영의 (op type, status, e) 결속
     };
     submitted.delete(request.requestId);
     while (submitted.size >= MAX_SUBMITTED) submitted.delete(submitted.keys().next().value);
@@ -64,30 +60,42 @@
     return info;
   }
   // 저장된 draft 에서 requestId 의 결과를 회수한다. 반환: 종결 결과 / null(아직 이 요청의 종결 아님).
+  // HEAD N-2b: status 는 strict-valid done(hv2·h 가 이 요청 내용 hash 와 일치·형식 정상)만 권위. hashless·hv1·형식 손상·digest 불일치·
+  //  판독 불가 → unverified(성공·실패 귀속 없음 — RB-5). opResults 는 (op type, status, e) 행의 검증된 상세로만(K-1·RB-3).
+  //  import applied 인데 검증된 상세가 없으면 unverified(보류·불완전을 성공으로 표시하지 않음 — RB-4). 저장소 원값은 descriptor 로만 판독.
+  function ownField(container, key) {
+    try {
+      if (container === null || typeof container !== 'object') return { present: false, ok: container === undefined || container === null };
+      const proto = Object.getPrototypeOf(container);
+      if (proto !== null && Object.getPrototypeOf(proto) !== null) return { ok: false }; // realm 무관 평범 객체(utils 판독기와 같은 규칙)
+      const d = Object.getOwnPropertyDescriptor(container, key);
+      if (d === undefined) return { present: false, ok: true };
+      if (!('value' in d)) return { ok: false };
+      return { present: true, ok: true, value: d.value };
+    } catch (error) { return { ok: false }; }
+  }
   function recoverResult(draft, requestId) {
-    const done = draft?.done?.[requestId];
-    if (!done) return draft?.appliedOps?.includes(requestId) ? unverifiedResult(requestId) : null;
+    const U = globalThis.HelperUtils;
+    const doneBox = ownField(draft, 'done');
+    if (!doneBox.ok) return unverifiedResult(requestId);
+    const doneEntry = doneBox.present ? ownField(doneBox.value, requestId) : { present: false, ok: true };
+    if (!doneEntry.ok) return unverifiedResult(requestId);
+    if (!doneEntry.present) return Array.isArray(draft?.appliedOps) && draft.appliedOps.includes(requestId) ? unverifiedResult(requestId) : null;
     const info = submitted.get(requestId);
-    if (!done.h) {
-      // B①-R3(§14-7-7 R3-4, C4-5 단일 규칙): 내용 hash 없는 완료 기록 —
-      //  보낸 뒤 생긴 기록의 실패 종결만 그대로(그 requestId 로 대기 중인 내용은 이 요청뿐 — 다른 내용의 대기는 submit 이 거부).
-      //  보내기 전부터 있던 기록(구형)·이 페이지가 보내지 않은 요청·hash 없는 성공은 상태와 무관하게 검증 불가(옛 결과를 새 요청에 귀속하지 않음).
-      const stored = appliedResult(draft, requestId);
-      if (info && !info.priorDone && FAILED_TERMINAL.includes(stored.status)) return stored;
-      return unverifiedResult(requestId);
-    }
     if (!info) return unverifiedResult(requestId);
-    const same = !done.hv || done.hv === 1 ? done.h === info.hLegacy : done.h === info.h2;
-    if (same) {
-      const result = appliedResult(draft, requestId);
+    const terminal = U.strictDoneStatus(doneEntry.value, info.h2);
+    if (!terminal) return unverifiedResult(requestId);
+    const resultsBox = ownField(draft, 'opResults');
+    const cachedEntry = resultsBox.ok && resultsBox.present ? ownField(resultsBox.value, requestId) : { present: false, ok: true };
+    const cached = cachedEntry.ok && cachedEntry.present ? cachedEntry.value : undefined;
+    const projected = U.resultDetails(cached, { opType: info.type, status: terminal.status, e: terminal.code, k: terminal.k, requestId });
+    if (terminal.status === 'applied') {
+      if (!projected.ok && info.type === 'import') return unverifiedResult(requestId);
+      const base = { ...(projected.ok ? projected.details : {}), conflictKey: terminal.k ?? null, requestId, draft };
       // 재전송(보내기 전에 이미 완료 기록이 있었음)의 applied 는 조정자 직접 응답과 같게 duplicate(N6)
-      if (info.priorDone && result.status === 'applied') return { ...result, status: 'duplicate', original: 'applied' };
-      return result;
+      return info.priorDone ? { ...base, status: 'duplicate', original: 'applied' } : { ...base, status: 'applied' };
     }
-    if (done.x?.[info.h2]) return { status: 'rejected', kind: 'conflicting-duplicate', reason: VARIANT_REASON, requestId };
-    if (done.xs?.[info.h2]) return { status: 'rejected', kind: 'variant-limit', reason: VARIANT_REASON, requestId };
-    if (done.capped && (done.capped.rn || 0) > info.priorRn) return { status: 'rejected', kind: 'variant-capped', reason: VARIANT_REASON, requestId };
-    return null; // 다른 내용인데 아직 이 요청이 처리되지 않음
+    return { ...(projected.ok ? projected.details : {}), status: terminal.status, ...(terminal.code ? { code: terminal.code } : {}), requestId, draft };
   }
   // 저장 실패로 끝난 종결 결과(직접 응답·지연 수신 공통)
   const FAILED_TERMINAL = ['rejected', 'invalid', 'stale', 'missing-conflict'];

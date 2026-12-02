@@ -1750,7 +1750,10 @@ test('P2DE-B1R2-N3-VARIANT-LOST: 같은 requestId 로 다른 내용을 보냈는
   assert.equal((await DS0.submit(collideOp(requestId, 'A 내용'))).status, 'applied');
   const { DS } = await popupWithLostResponse(storage);
   const result = await DS.submit(collideOp(requestId, 'B 내용'));
-  assert.equal(result.status, 'rejected', `변형이 ${result.status} 로 회수됨`);
+  // HEAD N-2b RB-5(원자 설계 v3 §1, 사용자 결정): hashless·hv1·형식 손상·digest 불일치(variant 증거 포함)는 응답 유실 회수에서 귀속하지 않고 unverified — 이전 기대값 rejected(variant 증거 회수). 원본 applied 로 회수되지 않는다는 핵심 단언은 유지.
+  assert.ok(!['applied', 'duplicate'].includes(result.status), `변형이 ${result.status} 로 회수됨`);
+  assert.equal(result.status, 'error');
+  assert.equal(result.unverified, true);
   assert.equal(storage.data.draft.items.find(item => item.id === 'x')?.name, 'A 내용');
 });
 test('P2DE-B1R2-N6-EXACT-DUPLICATE-LOST: 이미 적용된 요청을 같은 내용으로 다시 보냈는데 응답이 유실되면 직접 응답과 같게 duplicate(original applied)', async () => {
@@ -1778,10 +1781,13 @@ test('P2DE-B1R2-N3-HVLESS-LOST: hv 없는 기존 완료 기록 — 같은 내용
   const storage = createStorage(fixture.storage);
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
   const { DS } = await popupWithLostResponse(storage);
+  // HEAD N-2b RB-5(원자 설계 v3 §1, 사용자 결정): hashless·hv1·형식 손상·digest 불일치(variant 증거 포함)는 응답 유실 회수에서 귀속하지 않고 unverified — 이전 기대값 duplicate·rejected(옛 hash 비교 회수)
   const same = await DS.submit(fixture.ops.dup);
-  assert.equal(same.status, 'duplicate', `같은 내용: ${same.status}`);
+  assert.equal(same.status, 'error', `같은 내용: ${same.status}`);
+  assert.equal(same.unverified, true);
   const changed = await DS.submit({ ...fixture.ops.dup, items: [{ ...fixture.ops.dup.items[0], name: '다른 내용' }] });
-  assert.equal(changed.status, 'rejected', `다른 내용: ${changed.status}`);
+  assert.equal(changed.status, 'error', `다른 내용: ${changed.status}`);
+  assert.equal(changed.unverified, true);
 });
 
 // ---- B1R-N2: watchApplied 감시 등록 전·중·후(C5) — 정확히 1회 ------------------------------------------------------
@@ -1861,7 +1867,8 @@ test('P2DE-B1R2-N4-POPUP-DELAYED-REJECTED: popup 가져오기가 대기 중일 �
   assert.match(popup.message(), /아직 처리되지 않았습니다/, '전제: 대기');
   assert.ok(await waitFor(() => !/아직 처리되지 않았습니다/.test(popup.message()), 3000), '지연 결과를 받지 못함');
   assert.ok(!/저장했습니다/.test(popup.message()), `거부를 저장 성공으로 표시: ${popup.message()}`);
-  assert.match(popup.message(), /저장되지 않음/);
+  // HEAD N-2b RB-5(원자 설계 v3 §1, 사용자 결정): hashless·hv1·형식 손상·digest 불일치(variant 증거 포함)는 응답 유실 회수에서 귀속하지 않고 unverified — 이전 기대값 "저장되지 않음"(variant rejected 회수). 저장 성공으로 표시하지 않는다는 핵심 단언(위)은 유지.
+  assert.match(popup.message(), /저장 결과를 확인하지 못했습니다/);
   popup.close();
 });
 test('P2DE-B1R2-N4-POPUP-DELAYED-UNVERIFIED: 지연 수신 결과의 내용 동일성을 검증할 수 없으면 popup 은 저장 성공으로 표시하지 않는다', async () => {
@@ -2231,7 +2238,7 @@ test('P2DE-B1R3-N7-SUBMITTED-BOUND-200: 보낸 요청 기억은 정확히 200건
   draft.opResults = draft.opResults || {};
   for (const op of [ops[0], ops[1]]) {
     draft.done[op.requestId] = { t: Date.now(), h: U.canonDigestSync('op:v1', U.opContent(op)), hv: 2, s: 'applied' };
-    draft.opResults[op.requestId] = { status: 'applied', requestId: op.requestId, added: 1, skipped: 0 };
+    draft.opResults[op.requestId] = { status: 'applied', requestId: op.requestId, conflictKey: null, conflicts: [], added: 1, skipped: 0 }; // HEAD N-2b RB-3: 실제 생성기(coordinator.js recordDone 결과)와 같은 필드 — 이전 fixture 는 conflicts 누락
   }
   await storage.set({ draft });
   const seen = {};
@@ -4084,7 +4091,11 @@ test('P2DE-B2-VARIANT-LOST-RESPONSE-CONTROL (D06): 같은 requestId 다른 내�
   const requestId = DS0.newRequestId();
   assert.equal((await DS0.submit(collideOp(requestId, 'A'))).status, 'applied');
   const { DS } = await popupWithLostResponse(storage);
-  assert.equal((await DS.submit(collideOp(requestId, 'B'))).status, 'rejected');
+  // HEAD N-2b RB-5(원자 설계 v3 §1, 사용자 결정): hashless·hv1·형식 손상·digest 불일치(variant 증거 포함)는 응답 유실 회수에서 귀속하지 않고 unverified — 이전 기대값 rejected
+  const variant = await DS.submit(collideOp(requestId, 'B'));
+  assert.ok(!['applied', 'duplicate'].includes(variant.status));
+  assert.equal(variant.status, 'error');
+  assert.equal(variant.unverified, true);
 });
 test('P2DE-B2-RESOLVE-LOST-RESPONSE-REOPEN (D11): 해결 응답 유실 뒤 다른 페이지는 결과를 성공으로 단정하지 않는다(검증 불가)', async () => {
   const { storage, conflictId, requestId } = await resolveCase();

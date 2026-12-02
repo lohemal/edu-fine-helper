@@ -145,7 +145,7 @@
   const hasIdentityMeta = item => U().isPlainObject(item.origin) || U().isPlainObject(item.extracted) || U().isPlainObject(item.shipping?.group);
   const sameIdentityAs = (item, tomb) => U().sameCanonical(item.origin ?? null, tomb.origin) && U().sameCanonical(item.extracted ?? null, tomb.extracted)
     && U().sameCanonical(item.shipping?.group ?? null, tomb.group);
-  const RESTORE_REASONS = { 'restore-base-missing': 'restore-base-missing', 'tombstone-generation-mismatch': 'tombstone-generation-mismatch' };
+  const RESTORE_REASONS = U().TERMINAL_TEXT.restoreReasons; // HEAD N-2b: K-1 공유 표(utils.js)
   // deleted-elsewhere 를 incoming 으로 되살리기 전 검증(§14-7-21 §6·§7·§12). 반환 { item } 또는 { code }.
   function restorationOf(draft, entry, op, seq) {
     const incoming = clone(entry.incoming);
@@ -318,7 +318,7 @@
     const value = get(item);
     return value && typeof value === 'object' ? JSON.stringify(value) : undefined;
   };
-  const RESOLVE_META_CONFLICT = '식별 메타데이터 충돌로 자동 해결할 수 없습니다(현재 값과 저장하려던 값의 식별 정보가 서로 다릅니다). 충돌은 그대로 열려 있습니다.';
+  const RESOLVE_META_CONFLICT = U().TERMINAL_TEXT.resolveMetaConflict; // HEAD N-2b: K-1 공유 표
   // 반환: 병합한 품목, 또는 양쪽 메타데이터가 서로 다르면 null
   function resolveIncomingMeta(current, incoming) {
     const merged = {};
@@ -370,7 +370,7 @@
     }
     for (const entry of record.items) {
       const choice = op.choices?.[entry.itemId];
-      if (choice !== 'incoming' && choice !== 'current') return { invalid: '모든 충돌 품목의 선택이 필요합니다.', code: 'choice-missing' };
+      if (choice !== 'incoming' && choice !== 'current') return { invalid: U().TERMINAL_TEXT.choiceMissing, code: 'choice-missing' };
     }
     // P2CR-C4B: 변경 전에 모든 incoming 선택 품목의 메타데이터를 확인한다 — 하나라도 서로 다르면 아무것도 바꾸지 않고 거부.
     const resolvedItems = new Map();
@@ -410,14 +410,7 @@
   // B②(§14-7-15 restore-backup): 해결 전 사용자 입력 필드만 되돌린다. 식별 메타데이터(origin·extracted·shipping.group 등)는 현재 값 유지.
   const RESTORE_FIELDS = ['name', 'option', 'optionText', 'quantity', 'quantityStatus', 'totalPrice'];
   const RESTORE_SHIPPING_FIELDS = ['status', 'confirmedByUser'];
-  const RESTORE_MESSAGES = {
-    'restore-request-invalid': '복구 요청 형식이 올바르지 않습니다(backupKey·itemIds·baseRevs·backupDigest 필요).',
-    'backup-key-invalid': '복구할 백업 키 형식이 올바르지 않습니다.',
-    'backup-missing': '복구할 백업이 없습니다.',
-    'backup-invalid': '백업 기록이 손상되었거나 복구할 수 있는 해결 백업이 아닙니다.',
-    'restore-item-missing': '복구할 품목이 백업이나 현재 목록에 없어 아무것도 복구하지 않았습니다.',
-    'restore-base-missing': '백업에 해결 전 값이 없는 품목이 있어 아무것도 복구하지 않았습니다.'
-  };
+  const RESTORE_MESSAGES = U().TERMINAL_TEXT.restoreMessages; // HEAD N-2b: K-1 공유 표
   const sameIdentity = (current, backed) => U().isShipping(current) === U().isShipping(backed)
     && ['origin', 'extracted'].every(field => U().sameCanonical(current[field] ?? null, backed[field] ?? null))
     && U().sameCanonical(current.shipping?.group ?? null, backed.shipping?.group ?? null);
@@ -471,8 +464,8 @@
   // P2-2 B①(정책 ②, §14-3-2): P1-R2 형식(base/local/remote 전체 버전) 충돌 기록은 자동 적용하지 않는다.
   //  B①-R4(§14-7-9 R4-1, 사용자 최종 정책): 구형 기록을 닫는 경로가 없다 — 어떤 해결(current·incoming·품목별)·legacy-apply·legacy-ack 도
   //  종결 invalid(legacy-unsupported, recoveryNeeded)로 거부하고 표식·원본·검토 사본·품목을 바꾸지 않는다(감사 기록도 만들지 않음).
-  const LEGACY_REVIEW_MESSAGE = '이전 버전에서 만들어진 충돌 기록이라 자동으로 적용하지 않고 검토 대상으로 보관했습니다.';
-  const LEGACY_UNSUPPORTED = { invalid: '이전 버전 충돌 기록은 값을 적용하거나 검토를 종결할 수 없습니다(복구 필요 상태 유지, Excel 생성 차단).', code: 'legacy-unsupported' };
+  const LEGACY_REVIEW_MESSAGE = U().TERMINAL_TEXT.legacyReviewRequired; // HEAD N-2b: K-1 공유 표
+  const LEGACY_UNSUPPORTED = { invalid: U().TERMINAL_TEXT.legacyUnsupported, code: 'legacy-unsupported' }; // HEAD N-2b: K-1 공유 표
 
   // ---- P1-R4 영속 멱등성 -------------------------------------------------------------------
   // 불변식
@@ -830,7 +823,7 @@
         if (!entry || index < 0) return invalid('restore-item-missing'); // 현재 목록에 없는 품목은 다시 추가하지 않는다(B④)
         if (!U().isPlainObject(entry.current)) return invalid('restore-base-missing');
         if (op.baseRevs[itemId] !== revOf(draft, itemId)) return stale('stale-version');
-        if (!sameIdentity(draft.items[index], entry.current)) return invalid('meta-conflict', { error: 'meta-conflict' });
+        if (!sameIdentity(draft.items[index], entry.current)) return invalid('meta-conflict', { error: U().TERMINAL_TEXT.restoreMetaConflict });
         plan.push({ index, itemId, backed: entry.current });
       }
       for (const { index, itemId, backed } of plan) {
@@ -910,9 +903,9 @@
             // HEAD N-2a: status·code 는 유효 종결 done 의 판독 스냅샷에서만. opResults 는 같은 status 일 때만 상세로 쓴다
             //  (상충 상세는 이 요청 결과로 귀속하지 않음, opResults 의 code 는 권위 아님).
             const { status, code } = terminalDone;
-            const cached = draft.opResults[id];
-            const { code: cachedCode, ...details } = U().isPlainObject(cached) && cached.status === status ? cached : {};
-            return { ...details, status, ...(code !== undefined ? { code } : {}), requestId: id, draft };
+            // HEAD N-2b: 상세는 (op type, status, e) 행의 정확 집합·K-1 문구 일치일 때만(utils.resultDetails)
+            const projected = U().resultDetails(draft.opResults[id], { opType: op.type, status, e: code, requestId: id });
+            return { ...(projected.ok ? projected.details : {}), status, ...(code !== undefined ? { code } : {}), requestId: id, draft };
           }
           // 유효 종결 done 이 아님(hash 없음·hv1·형식 손상) — V-HEAD-1/P0 범위. N-2a 에서 바꾸지 않는다(기존 동작 유지, 시험 todo 로 기록).
           return { ...(draft.opResults[id] || {}), status: draft.opResults[id]?.status || done.s, ...(done.e ? { code: done.e } : {}), requestId: id, draft };
@@ -925,7 +918,12 @@
           if (U().hasKey(left, leftKey) && U().isRegularConflictRecord(left[leftKey], done.c)) await safeRemove(leftKey);
         }
         await safeRemove(opKey);
-        return { ...(draft.opResults[id] || {}), status: 'duplicate', original: done.s, conflictKey: done.k || draft.opResults[id]?.conflictKey || null, requestId: id, draft };
+        // HEAD N-2b: S-3 상세도 S-1·store 와 같은 투영 규칙(utils.resultDetails). conflictKey 는 done.k 만 권위.
+        //  import 인데 검증된 상세가 없으면(prune·상충) 성공 문구를 만들 수 없으므로 missing 으로 내려 store 회수(unverified)에 맡긴다.
+        const doneKey = typeof done.k === 'string' && done.k ? done.k : undefined;
+        const projected = U().resultDetails(draft.opResults[id], { opType: op.type, status: 'applied', k: doneKey, requestId: id });
+        if (!projected.ok && op.type === 'import') return { status: 'missing', requestId: id };
+        return { ...(projected.ok ? projected.details : {}), status: 'duplicate', original: done.s, conflictKey: doneKey ?? null, requestId: id, draft };
       }
       if (draft.doneWatermark !== null && requestTime(op) <= draft.doneWatermark) {
         const reason = '처리 기록 보관 기간이 지난 오래된 요청이라 이미 적용됐는지 확인할 수 없어, 적용하지 않고 보관했습니다.';
@@ -987,7 +985,7 @@
           };
           identityPlan = planIdentityGeneration({ all, draft, op, h, reviewId: id, body });
           if (!identityPlan.ok) {
-            const reason = '같은 번호의 관측 확인 기록이 이미 있어 덮어쓰지 않고, 이 가져오기 요청을 적용하지 않고 보관했습니다. 장바구니를 다시 가져와 주세요.';
+            const reason = U().TERMINAL_TEXT.identityReject;
             await quarantineOnce(op, identityPlan.code, reason);
             const fresh = await readDraft(); // 메모리 draft 는 버린다(효과·clockMark 없음)
             recordTerminal(fresh, op, h, { status: 'rejected', kind: identityPlan.code, reason, code: identityPlan.code, requestId: id }, context);
@@ -1083,7 +1081,7 @@
         const occupiedByMarker = Boolean(draft.openLegacyReviews?.[id] || draft.openConflicts?.[id] || draft.resolved?.[id]);
         if (!occupiedByMarker && U().hasKey(got, conflictKey)) reuseExisting = await phase1Matches(op, h, got[conflictKey], created);
         if (occupiedByMarker || (U().hasKey(got, conflictKey) && !reuseExisting)) {
-          const reason = '같은 번호의 기존 충돌 기록이 있어 새 충돌 기록으로 덮어쓰지 않고, 이 저장 요청을 적용하지 않고 보관했습니다. 필요한 변경은 편집기에서 다시 입력해 주세요.';
+          const reason = U().TERMINAL_TEXT.conflictKeyOccupied;
           await quarantineOnce(op, 'conflict-key-occupied', reason);
           const fresh = await readDraft(); // 적용 계산으로 바뀐 메모리 draft 는 버린다(효과 없음)
           recordTerminal(fresh, op, h, { status: 'rejected', kind: 'conflict-key-occupied', reason, code: 'conflict-key-occupied', requestId: id }, context);
@@ -1110,7 +1108,7 @@
         if (U().hasKey(got, backupKey)) {
           const reuse = U().isRegularBackup(got[backupKey], op.conflictId, id) && U().sameCanonical(got[backupKey], outcome.backup) && await pendingPhase1Ok(op, h);
           if (!reuse) {
-            const reason = '같은 해결 요청 번호의 기존 백업이 있어 덮어쓰지 않고, 이 해결 요청을 적용하지 않고 보관했습니다. 충돌은 열린 채로 남아 있습니다.';
+            const reason = U().TERMINAL_TEXT.backupKeyOccupied;
             await quarantineOnce(op, 'backup-key-occupied', reason);
             const fresh = await readDraft(); // 적용 계산으로 바뀐 메모리 draft 는 버린다(효과 없음)
             recordTerminal(fresh, op, h, { status: 'rejected', kind: 'backup-key-occupied', reason, code: 'backup-key-occupied', requestId: id }, context);

@@ -80,8 +80,9 @@ test('N-1 #3 종단: 같은 requestId 로 다른 내용을 제출하고 처리 �
   armRestartBeforeApply(storage);
   const result = await DS.submit(patchOp(R, 'B'));
   assert.ok(!['applied', 'duplicate'].includes(result.status), `거짓 성공: ${result.status}`);
-  assert.equal(result.status, 'rejected');
-  assert.equal(result.kind, 'conflicting-duplicate');
+  // HEAD N-2b RB-5: digest 불일치(variant 증거 x[h2] 포함)는 응답 유실 회수에서 귀속하지 않고 unverified(원자 설계 v3 §1 동작 변경 — 이전 기대값 rejected·conflicting-duplicate)
+  assert.equal(result.status, 'error');
+  assert.equal(result.unverified, true);
   assert.equal(storage.data.draft.items.find(item => item.id === 'p1').name, P1_ITEMS()[0].name, '다른 내용이 적용되지 않음');
 });
 

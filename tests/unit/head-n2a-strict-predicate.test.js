@@ -252,6 +252,7 @@ test('N-2a strict T-a: 호출마다 descriptor 가 달라지는 Proxy — 키마
 });
 
 // ==== T-b: 실제 applyOne 경로 =================================================================
+const storageReason = () => vm.runInContext('HelperUtils.TERMINAL_TEXT.conflictKeyOccupied', createStorage(seedDraft(P1_ITEMS())).ensureWorker().context);
 async function storageWith({ done, opResult, pending = true }) {
   const storage = createStorage(seedDraft(P1_ITEMS()));
   await processAll(storage);
@@ -299,12 +300,12 @@ test('N-2a strict T-b: 실제 경로 유효 done + 상충 opResults(code 포함)
   assert.equal(response.result.observation, undefined);
 });
 test('N-2a strict T-b: 실제 경로 같은 status opResults 의 code 가 done.e 와 달라도 code 는 done 기준', async () => {
-  const storage = await storageWith({ done: h => ({ t: 1, hv: 2, h, s: 'rejected', e: 'conflict-key-occupied' }), opResult: { status: 'rejected', code: 'other', kind: 'conflict-key-occupied', reason: '사유' } });
+  const storage = await storageWith({ done: h => ({ t: 1, hv: 2, h, s: 'rejected', e: 'conflict-key-occupied' }), opResult: { status: 'rejected', code: 'other', kind: 'conflict-key-occupied', reason: storageReason() } }); // HEAD N-2b K-1: 실제 상수 문구
   const response = await apply(storage, R);
   assert.equal(response.result.status, 'rejected');
   assert.equal(response.result.code, 'conflict-key-occupied');
   assert.equal(response.result.kind, 'conflict-key-occupied');
-  assert.equal(response.result.reason, '사유');
+  assert.equal(response.result.reason, storageReason());
 });
 test('N-2a strict T-b: 유효 done 이면 대기 키 정리, done·opResults 원문 무변경', async () => {
   const storage = await storageWith({ done: h => ({ t: 1, hv: 2, h, s: 'stale', e: 'stale' }), opResult: { status: 'stale' } });

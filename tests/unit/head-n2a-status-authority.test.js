@@ -122,7 +122,8 @@ for (const [s, e] of [['stale', 'stale'], ['rejected', 'conflict-key-occupied'],
 }
 for (const [label, opResult, extra] of [
   ['opResults applied(상충)', { status: 'applied' }, {}],
-  ['opResults 같은 상태(상세 유지)', { status: 'missing-conflict', recoveryNeeded: true, legacyReview: true, legacyState: 'x', code: 'missing-conflict' }, { recoveryNeeded: true, legacyReview: true, legacyState: 'x' }],
+  // HEAD N-2b K-1: missing-conflict 상세 행은 resolve 전용이고 legacyState 는 enum(mismatch·duplicate·missing·damaged) — 이 patch fixture 는 행이 없어 상세 전체 폐기(이전 기대값 '유지' 는 N-2a 시점의 spread 규칙)
+  ['opResults 같은 상태(patch — K-1 행 없음, 상세 폐기)', { status: 'missing-conflict', recoveryNeeded: true, legacyReview: true, legacyState: 'x', code: 'missing-conflict' }, {}],
   ['opResults 없음(prune)', undefined, {}],
   ['opResults 다른 실패 상태(stale)', { status: 'stale' }, {}]
 ]) {
@@ -136,11 +137,13 @@ for (const [label, opResult, extra] of [
   });
 }
 test('N-2a Q4: S-1 — rejected+code 재전송은 rejected, kind·reason 상세 유지', async () => {
-  const storage = await storageWith({ done: validDone('rejected', 'conflict-key-occupied'), opResult: { status: 'rejected', kind: 'conflict-key-occupied', reason: '충돌 키 점유', code: 'conflict-key-occupied', requestId: R }, pending: true });
+  // HEAD N-2b K-1: reason 은 현재 HEAD 상수 문구와 정확히 일치할 때만 투영 — fixture 를 실제 생성 문구로(이전 임의 문구 '충돌 키 점유')
+  const reasonText = await (async () => { const probe = createStorage(seedDraft(P1_ITEMS())); return probe.ensureWorker().context.HelperUtils.TERMINAL_TEXT.conflictKeyOccupied; })();
+  const storage = await storageWith({ done: validDone('rejected', 'conflict-key-occupied'), opResult: { status: 'rejected', kind: 'conflict-key-occupied', reason: reasonText, code: 'conflict-key-occupied', requestId: R }, pending: true });
   const response = await apply(storage, R);
   assert.equal(response.result.status, 'rejected');
   assert.equal(response.result.kind, 'conflict-key-occupied');
-  assert.equal(response.result.reason, '충돌 키 점유');
+  assert.equal(response.result.reason, reasonText);
   assert.equal(response.result.code, 'conflict-key-occupied');
   assert.equal(response.result.requestId, R);
 });
@@ -185,14 +188,24 @@ test('N-2a Q7 잔여(V-HEAD-1/P0): S-1 — 허용 밖 done.s(duplicate, hv2 일�
 });
 
 // ==== Q8: 정상 applied/duplicate·import 상세 회귀 ========================================================
-test('N-2a Q8: S-3 — applied done 같은 내용 재전송은 duplicate·original applied, opResults 상세(importStatus·observation) 유지', async () => {
-  const storage = await storageWith({ done: validDone('applied'), opResult: { status: 'applied', importStatus: 'incomplete', observation: 'out-of-order', conflictKey: null }, pending: true });
+// HEAD N-2b K-1·RB-3: S-3 상세도 정확 schema 로만 투영 — 이전 fixture(patch 에 import 전용 importStatus·observation 동시)는
+//  실제 생성 경로에 없는 조합이라 상세 폐기 대상. 실제 patch applied 상세로 fixture 를 바꿔 "S-3 상세 유지" 를 검증하고, 부정합 조합은 폐기를 단언한다.
+test('N-2a Q8: S-3 — applied done 같은 내용 재전송은 duplicate·original applied, 검증된 opResults 상세 유지', async () => {
+  const storage = await storageWith({ done: validDone('applied'), opResult: { status: 'applied', requestId: R, conflictKey: null, conflicts: ['p1'], added: 1, skipped: 0 }, pending: true });
   const response = await apply(storage, R);
   assert.equal(response.result.status, 'duplicate');
   assert.equal(response.result.original, 'applied');
-  assert.equal(response.result.importStatus, 'incomplete');
-  assert.equal(response.result.observation, 'out-of-order');
+  assert.equal(response.result.added, 1);
+  assert.deepEqual([...response.result.conflicts], ['p1']);
+  assert.equal(response.result.conflictKey, null);
   assert.equal(storage.keys('draftOp:').length, 0);
+});
+test('N-2a Q8b (N-2b): S-3 — patch 에 import 전용 상세(importStatus·observation 동시)가 섞인 opResults 는 상세 전체 폐기', async () => {
+  const storage = await storageWith({ done: validDone('applied'), opResult: { status: 'applied', importStatus: 'incomplete', observation: 'out-of-order', conflictKey: null }, pending: true });
+  const response = await apply(storage, R);
+  assert.equal(response.result.status, 'duplicate');
+  assert.equal(response.result.importStatus, undefined);
+  assert.equal(response.result.observation, undefined);
 });
 test('N-2a Q8: 정상 신규 요청은 applied, 같은 worker 재조회도 recent 결과(missing 아님)', async () => {
   const storage = createStorage(seedDraft(P1_ITEMS()));
@@ -219,7 +232,8 @@ test('N-2a Q9 대조: 응답 유실 회수 — 유효 stale done·opResults stal
   const result = await DS.submit(OP());
   assert.equal(result.status, 'stale');
 });
-test('N-2a Q9/Q14 잔여(N-2b): 응답 유실 회수 — 유효 stale done·opResults applied 이면 store.appliedResult 가 opResults 로 거짓 성공을 만든다', { todo: 'N-2b 범위 — store.js appliedResult(cached.status || done.s) 는 N-2a 에서 고치지 않음' }, async () => {
+// HEAD N-2b 에서 실제 단언 통과 확인 후 todo → 정상 시험 전환(store 회수는 strict done 만 권위).
+test('N-2a Q9/Q14 (N-2b 해소): 응답 유실 회수 — 유효 stale done·opResults applied 여도 store 가 opResults 로 거짓 성공을 만들지 않는다', async () => {
   const storage = await storageWith({ done: validDone('stale', 'stale'), opResult: { status: 'applied' } });
   const DS = await popupStore(storage);
   armRestartBeforeApply(storage);
