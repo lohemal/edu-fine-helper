@@ -681,6 +681,68 @@
     },
     ERROR_CODES: SRV1_ERROR_CODES
   });
+  // ---- P0 ID 순수 함수(cond3:48·:54·:56) — 저장소 쓰기·blocker 생성·삭제 없음. SRV1 v1.0.0(srv1.digest)만 재사용 ----
+  //  sourceRequestDigest(rawOp): domain 은 rawOp.type(own data)으로 함수 안에서 결정(M-P0AP-1) — import → import-reject-source:v1,
+  //   비-import 5종 → request-unverifiable-source:v1. rawOp 는 저장소 원값 그대로(GAP-12: phase1 포함 여부가 digest 를 바꾼다 — writer 사용 전 결정).
+  //  blockerId({opType,sourceRequestId,sourceRequestDigest,reason}) / rejectionId({sourceRequestId,sourceRequestDigest,code}): 입력 exact-key·타입(M-P0AP-2).
+  //  결과(동결): 성공 {ok:true,digest} 또는 {ok:true,id}, 실패 {ok:false,code} — code 는 'invalid-input' 또는 SRV1 실패 code 그대로(fail-closed, 임의 ID 대체 금지).
+  //  입력 객체는 이 realm 의 평범한 객체만(P-A: SRV1 과 같은 realm), 값은 own data descriptor 로만 읽는다(getter 미실행).
+  //  key↔requestId 결속(draftOp:<R>)·done 판정·import 여부 이외 정책 판단은 호출자 책임.
+  const P0_PREFIXES = Object.freeze({ blocker: 'request-unverifiable:v1:', rejection: 'import-reject:v1:' });
+  const P0_DOMAINS = Object.freeze({ nonImportSource: 'request-unverifiable-source:v1', importSource: 'import-reject-source:v1', blockerId: 'request-unverifiable-id:v1', rejectionId: 'import-reject-id:v1' });
+  const P0_NON_IMPORT_TYPES = Object.freeze(['patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup']);
+  const P0_REJECT_CODES = Object.freeze(['request-unreadable', 'request-id-reused', 'request-expired', 'request-replay-unverifiable']);
+  const P0_DIGEST = /^s256:[A-Za-z0-9_-]{43}$/;
+  const p0Invalid = Object.freeze({ ok: false, code: 'invalid-input' });
+  const p0Internal = Object.freeze({ ok: false, code: 'internal-error' });
+  // 이 realm 의 평범한 객체(배열 아님)이고 own key 가 정확히 names 이며 모두 data descriptor 이면 값 묶음, 아니면 null.
+  function p0ExactInput(value, names) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return null;
+    const keys = Reflect.ownKeys(value);
+    if (keys.length !== names.length || !keys.every(key => typeof key === 'string' && names.includes(key))) return null;
+    const out = {};
+    for (const name of names) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, name);
+      if (!descriptor || !('value' in descriptor)) return null;
+      out[name] = descriptor.value;
+    }
+    return out;
+  }
+  const p0SourceId = value => typeof value === 'string' && value !== '' && !value.startsWith(P0_PREFIXES.blocker) && !value.startsWith(P0_PREFIXES.rejection);
+  const p0Id = (prefix, input) => { const r = srv1.digest(input); return r.ok ? Object.freeze({ ok: true, id: prefix + r.digest.slice(5) }) : r; };
+  const p0ids = Object.freeze({
+    sourceRequestDigest(rawOp) {
+      try {
+        if (rawOp === null || typeof rawOp !== 'object' || Array.isArray(rawOp)) return p0Invalid;
+        const descriptor = Object.getOwnPropertyDescriptor(rawOp, 'type');
+        if (!descriptor || !('value' in descriptor)) return p0Invalid;
+        const type = descriptor.value;
+        const domain = type === 'import' ? P0_DOMAINS.importSource : P0_NON_IMPORT_TYPES.includes(type) ? P0_DOMAINS.nonImportSource : null;
+        if (!domain) return p0Invalid;
+        const r = srv1.digest({ domain, op: rawOp });
+        return r.ok ? Object.freeze({ ok: true, digest: r.digest }) : r;
+      } catch (error) { return p0Internal; }
+    },
+    blockerId(input) {
+      try {
+        const v = p0ExactInput(input, ['opType', 'sourceRequestId', 'sourceRequestDigest', 'reason']);
+        if (!v || !P0_NON_IMPORT_TYPES.includes(v.opType) || !p0SourceId(v.sourceRequestId)
+          || typeof v.sourceRequestDigest !== 'string' || !P0_DIGEST.test(v.sourceRequestDigest) || v.reason !== 'request-replay-unverifiable') return p0Invalid;
+        return p0Id(P0_PREFIXES.blocker, { domain: P0_DOMAINS.blockerId, opType: v.opType, sourceRequestId: v.sourceRequestId, sourceRequestDigest: v.sourceRequestDigest, reason: v.reason });
+      } catch (error) { return p0Internal; }
+    },
+    rejectionId(input) {
+      try {
+        const v = p0ExactInput(input, ['sourceRequestId', 'sourceRequestDigest', 'code']);
+        if (!v || !p0SourceId(v.sourceRequestId) || typeof v.sourceRequestDigest !== 'string' || !P0_DIGEST.test(v.sourceRequestDigest) || !P0_REJECT_CODES.includes(v.code)) return p0Invalid;
+        return p0Id(P0_PREFIXES.rejection, { domain: P0_DOMAINS.rejectionId, sourceRequestId: v.sourceRequestId, sourceRequestDigest: v.sourceRequestDigest, code: v.code });
+      } catch (error) { return p0Internal; }
+    },
+    PREFIXES: P0_PREFIXES,
+    DOMAINS: P0_DOMAINS
+  });
   // hv 없음·hv:1 완료 기록 비교용 옛 요청 hash(7필드 32비트, P1). 조정자·store 공용.
   const legacyOpHash = op => {
     const text = JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
@@ -987,5 +1049,5 @@
   }
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1 };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids };
 })();

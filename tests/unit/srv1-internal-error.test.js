@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 
 const UTILS = path.join(__dirname, '..', '..', 'shared', 'utils.js');
 // 원본 utils.js 의 예상 SHA-256(LF 정규화). 의도된 utils.js 변경 시 이 값을 명시적으로 갱신하고 변경 근거를 커밋에 기록한다.
-const EXPECTED_UTILS_SHA256 = '0c9b8a5eb8c5d1b6d3cbe39cf48abdeb5ae8cff2d145654f2d042450dbd28052'; // P0-a SRV1 codec 추가 후 utils.js(LF) — 갱신 근거: P0-a 순수 codec 구현 커밋
+const EXPECTED_UTILS_SHA256 = 'b3aaf56f97e4235e51610cbc3702599b8b0cd0f50e7cc0922faa6f190e81d2f7'; // P0 ID 순수 함수(p0ids) 추가 후 utils.js(LF) — 갱신 근거: P0 ID 구현 커밋(이전 값 0c9b8a5e… = P0-a SRV1 codec 커밋 850fe4f). srv1 코드 자체는 변경 없음
 const MARKER = 'function srv1EncodeValue(value) {';
 const sha = text => crypto.createHash('sha256').update(text.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
 
