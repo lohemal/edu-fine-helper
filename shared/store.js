@@ -52,7 +52,8 @@
       priorDone: Boolean(done),
       priorH: done?.h || null,
       priorRn: done?.capped?.rn || 0,
-      type: request.type // HEAD N-2b: 회수 상세 투영의 (op type, status, e) 결속
+      type: request.type, // HEAD N-2b: 회수 상세 투영의 (op type, status, e) 결속
+      raw: JSON.stringify(request) // A2 §4: 판독 불가 격리 기록과의 원문 결속(이 페이지 메모리만, 저장하지 않음)
     };
     submitted.delete(request.requestId);
     while (submitted.size >= MAX_SUBMITTED) submitted.delete(submitted.keys().next().value);
@@ -228,10 +229,27 @@
       chrome.storage.onChanged?.removeListener?.(listener);
       callback(result);
     };
-    const listener = (changes, area) => { if (area === 'local' && changes[KEY]) deliver(changes[KEY].newValue); };
+    // A2 §4(2026-12-03): 판독 불가 요청은 조정자가 done 을 만들지 않고 고정 key 격리 기록만 남긴다 — 같은 requestId 의 그 기록이 생기면
+    //  기존 unverified 응답 형식으로 1회 통지(성공·적용 아님). 이 페이지가 보낸 요청이면 원문이 같을 때만. 통지를 놓쳐도 한 번 더 다시 읽는다.
+    const payloadKey = `draftOpRejected:${requestId}:invalid-payload`;
+    const deliverPayload = record => {
+      if (fired || cancelled || !record || typeof record !== 'object' || record.kind !== 'invalid-payload' || record.op?.requestId !== requestId) return;
+      const mine = submitted.get(requestId);
+      if (mine?.raw !== undefined && JSON.stringify(record.op) !== mine.raw) return;
+      fired = true;
+      chrome.storage.onChanged?.removeListener?.(listener);
+      callback(unverifiedResult(requestId));
+    };
+    const readAll = () => chrome.storage.local.get([KEY, payloadKey]).then(got => { deliver(got[KEY]); deliverPayload(got[payloadKey]); }, () => {});
+    const listener = (changes, area) => {
+      if (area !== 'local') return;
+      if (changes[KEY]) deliver(changes[KEY].newValue);
+      if (changes[payloadKey]) deliverPayload(changes[payloadKey].newValue);
+    };
     chrome.storage.onChanged?.addListener(listener);
-    readRaw().then(deliver, () => {});
-    return () => { cancelled = true; chrome.storage.onChanged?.removeListener?.(listener); };
+    readAll();
+    const recheck = setTimeout(() => { if (!fired && !cancelled) readAll(); }, 5000);
+    return () => { cancelled = true; clearTimeout(recheck); chrome.storage.onChanged?.removeListener?.(listener); };
   }
   // 저장소의 모든 미해결 충돌 기록(오래된 순). 메모리 상태가 아니라 항상 저장소에서 읽는다.
   //  P1-R5: 미해결 여부는 draft.openConflicts(충돌 생성·해결과 같은 쓰기로 관리)로만 판단한다.

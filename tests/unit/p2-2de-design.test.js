@@ -1054,35 +1054,46 @@ test('P2DE-N4-VARIANT-STRESS: 원문 상한(8) 뒤 A→B→A 재전송에서 A �
   const op = collideOp(requestId, '원본');
   assert.equal((await DS.submit(op)).status, 'applied');
   for (let n = 0; n < 8; n++) assert.equal((await DS.submit(collideOp(requestId, `변형-${n}`))).status, 'rejected');
-  for (const name of ['초과-A', '초과-B', '초과-A', '변형-0']) assert.equal((await DS.submit(collideOp(requestId, name))).status, 'rejected', name);
+  // A2 §7(사용자 승인 2026-12-03): import variant 는 원문 격리(<id>:<h>)가 확인된 경우에만 pending 을 정리하고, 원문 상한(8) 뒤 요약만 남는 변형(xs·capped)은
+  //  원문이 어디에도 없으므로 pending 을 보존한다(Excel variant-pending 차단). 그 뒤 같은 requestId 의 다른 내용은 store 의 덮어쓰기 방지로 거절된다.
+  //  이전 기대(요약 변형도 pending 정리 → 이후 변형의 xs·capped 계수 누적)는 조건 ② rejection writer(D) 전까지 도달하지 않는다.
+  assert.equal(storage.keys('draftOp:').length, 0, '원문 격리된 변형 8건은 pending 정리');
+  assert.equal((await DS.submit(collideOp(requestId, '초과-A'))).status, 'rejected', '초과-A');
+  assert.equal(storage.keys('draftOp:').length, 1, '요약만 남는 변형(초과-A)의 pending 이 삭제됨 — 원문 소실');
+  assert.equal(storage.data[`draftOp:${requestId}`].items[0].name, '초과-A');
+  await assert.rejects(DS.submit(collideOp(requestId, '초과-B')), /덮어쓰지 않았습니다/, '보존된 변형 pending 을 다른 내용이 덮어씀');
+  assert.equal(storage.data[`draftOp:${requestId}`].items[0].name, '초과-A');
   const done = storage.data.draft.done[requestId];
   assert.equal(done.s, 'applied', '원본 결과가 바뀜');
   assert.equal(storage.keys('draftOpRejected:').length, 8, `격리 원문 키가 상한(8)이 아님: ${storage.keys('draftOpRejected:').length}`);
   assert.equal(Object.keys(done.x || {}).length, 8, '원문 변형 증거 x 가 8 이 아님');
-  assert.equal(Object.keys(done.xs || {}).length, 2, '초과 변형 digest 집합이 2(A·B)가 아님 — A 재전송을 새 변형으로 셈');
-  assert.deepEqual(Object.values(done.xs).map(entry => entry.n).sort(), [1, 2], 'A 수신 2회·B 1회 계수가 아님');
-  assert.equal(Object.values(done.x).reduce((sum, entry) => sum + entry.n, 0), 9, '상한 안 변형(변형-0) 재전송 계수가 아님');
+  assert.equal(Object.keys(done.xs || {}).length, 1, '요약 변형 증거(xs) 1건이 아님');
   assert.equal(done.capped, undefined);
-  assert.equal((await DS.submit(op)).status, 'duplicate');
+  assert.ok(storage.ensureWorker().context.HelperUtils.a2.excelGate(clone(storage.data)).includes('variant-pending'), 'Excel 차단 없음');
 });
 test('P2DE-N4-VARIANT-CAPPED: 원문 8 + digest 64 가 모두 차면 requestId 를 변형 종결(capped)로 두고, 이후 새 변형은 variant-capped·수신 횟수만, 이미 본 digest 변형은 그대로 같은 변형', async () => {
   const storage = createStorage();
   const DS = await storeClient(storage);
   const requestId = DS.newRequestId();
   assert.equal((await DS.submit(collideOp(requestId, '원본'))).status, 'applied');
-  for (let n = 0; n < 72; n++) assert.equal((await DS.submit(collideOp(requestId, `v-${n}`))).status, 'rejected');
-  let done = storage.data.draft.done[requestId];
-  assert.equal(Object.keys(done.x || {}).length, 8);
-  assert.equal(Object.keys(done.xs || {}).length, 64, 'digest 집합 상한(64)이 아님');
+  // A2 §7(사용자 승인 2026-12-03): import variant 는 원문 격리(<id>:<h>)가 확인된 경우에만 pending 을 정리하고, 원문 상한(8) 뒤 요약만 남는 변형(xs·capped)은
+  //  원문이 어디에도 없으므로 pending 을 보존한다(Excel variant-pending 차단). 그 뒤 같은 requestId 의 다른 내용은 store 의 덮어쓰기 방지로 거절된다.
+  //  이전 기대(요약 변형도 pending 정리 → 이후 변형의 xs·capped 계수 누적)는 조건 ② rejection writer(D) 전까지 도달하지 않는다.
+  //  capped 단계(원문 8 + digest 64)는 store 경로로 도달하지 않으므로, 이미 capped 인 기록에서 새 변형이 pending 보존·무쓰기인지 직접 고정한다.
+  for (let n = 0; n < 8; n++) assert.equal((await DS.submit(collideOp(requestId, `v-${n}`))).status, 'rejected');
+  const draftNow = clone(storage.data.draft);
+  draftNow.done[requestId].capped = { at: 't', rn: 1 };
+  draftNow.done[requestId].xs = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`s256:${String(i).padStart(43, 'A')}`, { at: 't', n: 1 }]));
+  await storage.set({ draft: draftNow });
   const fresh = await DS.submit(collideOp(requestId, 'v-new-1'));
   assert.equal(fresh.status, 'rejected');
   assert.equal(fresh.kind, 'variant-capped', `종결 뒤 새 변형 kind: ${fresh.kind}`);
-  await DS.submit(collideOp(requestId, 'v-new-2'));
-  const seen = await DS.submit(collideOp(requestId, 'v-70')); // digest 집합에 있는 변형
-  assert.equal(seen.kind, 'variant-limit', '이미 본 변형이 같은 변형으로 인식되지 않음');
-  done = storage.data.draft.done[requestId];
-  assert.equal(done.capped?.rn, 2, '종결 뒤 수신 횟수(rn)');
-  assert.equal(Object.keys(done.xs).length, 64, '종결 뒤 digest 가 늘어남');
+  assert.equal(storage.keys('draftOp:').length, 1, 'capped 변형 pending 이 삭제됨 — 원문 소실');
+  const before = clone(storage.data.draft);
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  assert.deepEqual(clone(storage.data.draft), before, '보존 pending 재처리가 계수를 다시 씀');
+  const done = storage.data.draft.done[requestId];
+  assert.equal(done.capped?.rn, 1, '보존 pending 재처리로 rn 증가');
   assert.equal(storage.keys('draftOpRejected:').length, 8);
   assert.equal(done.s, 'applied');
 });
@@ -1575,10 +1586,10 @@ test('P2DE-B1R-N2-WATCH-TERMINAL-ONCE: watchApplied 는 저장소에만 남은 �
   await storage.set({ draft: { ...clone(storage.data.draft || {}), updatedAt: 'later' } });
   await sleep(50);
   // H-SP-1 잔여·사용자 §5(2026-12-03): 판독 불가 요청은 ID·done 을 만들지 않고 pending 원문 보존(status error 응답) — 저장소에 종결 결과가 없으므로
-  //  watchApplied 는 아무것도 전달하지 않는다(거짓 성공·임의 종결 없음). 이전 기대값: done rejected 영속·watchApplied ['error'] 1회.
+  //  A2 §4(2026-12-03): 대신 같은 requestId 의 판독 불가 격리 기록이 생기면 watchApplied 가 기존 unverified 형식(error)으로 1회 통지한다(성공 아님).
   assert.equal(storage.data.draft?.done?.[requestId], undefined, '판독 불가 요청에 done 을 만듦');
   assert.deepEqual(storage.keys('draftOp:'), [`draftOp:${requestId}`], 'pending 원문 삭제');
-  assert.deepEqual(calls, [], `watchApplied 전달: ${JSON.stringify(calls)}`);
+  assert.deepEqual(calls, ['error'], `watchApplied 전달: ${JSON.stringify(calls)}`);
 });
 test('P2DE-B1R-N2-EDITOR-INFLIGHT-TERMINAL: 편집기 저장 응답이 유실되고 나중에 종결(rejected) 결과만 저장되면 진행 중 상태가 정리되고(대기 표시 해제·오류 표시), 같은 편집을 새 요청으로 다시 보내지 않는다', async () => {
   const storage = createStorage(seedDraft([plain()]));

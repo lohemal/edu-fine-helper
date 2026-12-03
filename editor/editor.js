@@ -397,6 +397,97 @@ async function storageExcelBlock() {
   if (!reasons.length) return null;
   return `확인되지 않은 저장 요청 또는 손상된 저장 기록이 있어 Excel을 만들 수 없습니다(${reasons.join(', ')}). 확인 필요 요청을 다시 입력하거나 폐기해 해결한 뒤 다시 시도해 주세요.`;
 }
+// ---- A2 확인 필요 요청(blocker) 해제(cond3:48 (a)(b)·:50) — 상태 영역 안내 + 목록 창. 해제 B(폐기)는 모든 종류, 해제 A(다시 적용)는 patch 만.
+//  성공 표시는 응답 applied 이고 저장소를 다시 읽어 그 blocker 가 사라졌을 때만. 제출 직전 blockerId·recordDigest 재검증.
+let blockerView = { state: 'absent', entries: {} };
+const OP_LABEL = { patch: '품목 수정(patch)', resolve: '충돌 해결(resolve)', 'legacy-apply': '이전 버전 충돌 적용(legacy-apply)', 'legacy-ack': '이전 버전 충돌 확인(legacy-ack)', 'restore-backup': '백업 복구(restore-backup)' };
+async function readBlockers() {
+  const raw = (await chrome.storage.local.get('draft')).draft;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { state: 'absent', entries: {} };
+  return HelperUtils.a2.containerState(raw, 'unverifiableRequests');
+}
+function rawSummary(entry) {
+  const op = entry.rawOp || {};
+  if (entry.opType === 'patch' && Array.isArray(op.changes)) return op.changes.map(change => change?.item ? `${change.item.name || '이름 없음'} (${change.id})` : `삭제: ${change?.id}`).join(', ');
+  if (entry.opType === 'resolve') return `충돌 ${op.conflictId || '?'} 선택값`;
+  if (entry.opType === 'restore-backup') return `백업 ${op.backupKey || '?'}`;
+  return `충돌 ${op.conflictId || '?'}`;
+}
+async function refreshBlockers() {
+  try { blockerView = await readBlockers(); } catch (error) { blockerView = { state: 'corrupt' }; }
+  const notice = $('blockerNotice');
+  if (blockerView.state === 'corrupt') {
+    notice.querySelector('.text').textContent = '확인 필요 요청 기록이 손상되어 개발자 복구가 필요합니다. 복구 전에는 Excel을 만들 수 없습니다.';
+    $('blockerOpen').hidden = true;
+    notice.hidden = false;
+    return;
+  }
+  const count = Object.keys(blockerView.entries).length;
+  notice.hidden = count === 0;
+  $('blockerOpen').hidden = count === 0;
+  notice.querySelector('.text').textContent = count ? `확인 필요 요청 ${count}건이 있어 Excel을 만들 수 없습니다.` : '';
+  if ($('blockerDialog').open) renderBlockers();
+}
+function renderBlockers() {
+  const entries = Object.entries(blockerView.entries || {}).sort(([, a], [, b]) => a.createdAt - b.createdAt);
+  $('blockerBody').innerHTML = entries.length ? entries.map(([blockerId, entry]) => `<fieldset data-blocker="${escapeHtml(blockerId)}">
+      <legend>${escapeHtml(OP_LABEL[entry.opType] || entry.opType)}</legend>
+      <p>원 요청 번호 ${escapeHtml(entry.sourceRequestId)} · 보관 ${escapeHtml(new Date(entry.createdAt).toLocaleString())} · 기록 ${escapeHtml(entry.recordDigest.slice(5, 13))}</p>
+      <p>원문 요약: ${escapeHtml(rawSummary(entry))}</p>
+      <details><summary>원문 전체</summary><pre>${escapeHtml(JSON.stringify(entry.rawOp, null, 2))}</pre></details>
+      <div class="dialog-actions"><button type="button" class="secondary blocker-discard">적용하지 않고 폐기</button>${entry.opType === 'patch' ? '<button type="button" class="primary blocker-reapply">현재 목록 기준으로 다시 적용</button>' : ''}</div>
+    </fieldset>`).join('') : '<p>확인 필요 요청이 없습니다.</p>';
+}
+// 화면에 그린 token 이 저장소의 현재 blocker 와 정확히 같은지 제출 직전에 다시 확인한다.
+async function currentBlocker(blockerId, recordDigest) {
+  const view = await readBlockers();
+  if (view.state !== 'ok') return null;
+  const entry = view.entries[blockerId];
+  return entry && entry.recordDigest === recordDigest ? entry : null;
+}
+async function blockerGone(blockerId) {
+  try { const view = await readBlockers(); return view.state === 'ok' || view.state === 'absent' ? view.entries[blockerId] === undefined : false; } catch (error) { return false; }
+}
+async function releaseBlocker(blockerId, mode) {
+  const shown = blockerView.entries?.[blockerId];
+  if (!shown) return;
+  const message = text => { $('blockerMessage').textContent = text; };
+  message('');
+  const question = mode === 'discard'
+    ? `이 요청은 적용되지 않으며 되돌릴 수 없습니다. 폐기할까요?\n\n${OP_LABEL[shown.opType] || shown.opType} · ${rawSummary(shown)}`
+    : `현재 목록 기준으로 이 변경을 다시 적용할까요?\n\n${rawSummary(shown)}`;
+  if (!confirm(question)) return;
+  let entry;
+  try { entry = await currentBlocker(blockerId, shown.recordDigest); } catch (error) { entry = null; }
+  if (!entry) { message('그사이 이 기록이 바뀌었거나 이미 처리되어 요청을 보내지 않았습니다. 목록을 다시 불러왔습니다.'); return refreshBlockers(); }
+  let op;
+  if (mode === 'discard') op = { type: 'request-unverifiable-discard', source: 'editor', blockerId, recordDigest: entry.recordDigest };
+  else {
+    const raw = (await chrome.storage.local.get('draft')).draft || {};
+    const items = Array.isArray(raw.items) ? raw.items : [];
+    const changes = (entry.rawOp.changes || []).map(change => ({ ...change, baseRev: raw.revs?.[change.id] ?? 0 }));
+    if (!changes.length || changes.some(change => change.item && !items.some(item => item.id === change.id))) { message('현재 목록에 없는 품목이 있어 다시 적용할 수 없습니다. 폐기하거나 직접 다시 입력해 주세요.'); return; }
+    op = { type: 'patch', source: 'editor', baseSeq: Number.isInteger(raw.seq) ? raw.seq : 0, changes, replacesUnverifiable: { blockerId, recordDigest: entry.recordDigest } };
+  }
+  let result;
+  try { result = await DraftStore.submit(op); } catch (error) { result = { status: 'error', error: error?.message }; }
+  const gone = result?.status === 'applied' && await blockerGone(blockerId);
+  if (gone) message(mode === 'discard' ? '확인 필요 요청을 폐기했습니다(적용하지 않음).' : '현재 목록 기준으로 다시 적용했습니다. 확인 필요 요청이 해결되었습니다.');
+  else if (result?.status === 'applied') message('변경은 저장됐지만 확인 필요 기록이 아직 남아 있습니다. 목록을 다시 확인해 주세요.');
+  else if (result?.status === 'stale') message('그사이 기록이 바뀌어 처리하지 않았습니다. 목록을 다시 불러왔습니다.');
+  else message(`처리 결과를 확인하지 못했습니다(${result?.error || result?.status || '알 수 없음'}). 확인 필요 기록과 원문은 그대로 보존됩니다.`);
+  await refreshBlockers();
+}
+$('blockerOpen').addEventListener('click', async () => { $('blockerMessage').textContent = ''; await refreshBlockers(); renderBlockers(); if (!$('blockerDialog').open) $('blockerDialog').showModal(); });
+$('blockerClose').addEventListener('click', () => $('blockerDialog').close());
+$('blockerBody').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  const id = event.target.closest('[data-blocker]')?.dataset.blocker;
+  if (!button || !id) return;
+  if (button.classList.contains('blocker-discard')) releaseBlocker(id, 'discard');
+  else if (button.classList.contains('blocker-reapply')) releaseBlocker(id, 'reapply');
+});
+chrome.storage.onChanged?.addListener((changes, area) => { if (area === 'local' && changes.draft) refreshBlockers(); });
 async function exportExcel() {
   // R10-2 / P1-R6: 내보내기 직전에 저장소의 충돌 상태를 다시 조회한다(메모리 상태만으로 판단하지 않음).
   // 조회 실패, 정상 미해결 충돌, 상세 기록 누락 충돌 중 하나라도 있으면 내보내지 않는다.
@@ -446,4 +537,5 @@ $('clearBtn').addEventListener('click', () => { if (!confirm('모든 품목을 �
   // 남아 있는 충돌 기록(새로고침·탭 재시작)은 저장소에서 모두 다시 읽어 표시한다.
   await sync.initialize(raw);
   showSaveState(sync.state());
+  await refreshBlockers();
 })();

@@ -722,8 +722,9 @@
       if (x[h]) kind = 'conflicting-duplicate';
       else if (done.xs?.[h]) kind = 'variant-limit';
       else if (done.capped) kind = 'variant-capped';
-      //  import variant 는 조건 ② request-id-reused rejection writer(D) 전까지 기존 동작(계수 증가·격리 후 pending 정리) — 잔여 경로.
-      const keepPending = op.type !== 'import';
+      //  import variant(조건 ② rejection writer 전, 사용자 §7 2026-12-03): 원문이 격리 기록(<id>:<h>)으로 보존됐음을 readback 으로 확인한 경우에만
+      //  pending 정리(기존 계수 동작 유지), 요약만 남는 경우(xs·capped·예산)는 비-import 와 같이 pending 보존·재처리 무쓰기.
+      const keepPending = op.type !== 'import' || ((kind === 'variant-limit' || kind === 'variant-capped'));
       if (kind && keepPending) return { status: 'rejected', kind, reason, requestId: id, draft };
       if (kind === 'conflicting-duplicate') x[h].n = (x[h].n || 1) + 1;
       else if (kind === 'variant-limit') done.xs[h].n = (done.xs[h].n || 1) + 1;
@@ -751,7 +752,17 @@
       }
       if (Object.keys(x).length) done.x = x;
       await S.set({ [KEY]: draft });
-      if (!keepPending) await safeRemove(OP_PREFIX + id); // import 만(잔여 — D 에서 rejection writer 로 대체)
+      if (op.type === 'import') {
+        // 이 변형 내용(hv2 h)의 원문 격리 기록(<id>:<h>)이 있고 그 기록의 내용 digest 가 h 와 같음을 다시 읽어 확인한 뒤에만 pending 정리.
+        //  (재전송은 createdAt 등 비내용 필드만 다를 수 있어 내용 digest 로 결속 — 요약만 기록된 xs·capped 는 원문이 없어 보존.)
+        //  삭제 자체는 removePendingIfSame(현재 pending 이 처리한 원문과 byte 동일할 때만).
+        const rawKey = `${REJECTED_PREFIX}${id}:${h}`;
+        let record;
+        try { record = (await S.get(rawKey))[rawKey]; } catch (error) { record = undefined; }
+        let recordH = null;
+        try { recordH = U().isPlainObject(record) && record.h === h ? await hashOpV2(record.op) : null; } catch (error) { recordH = null; }
+        if (recordH === h) await removePendingIfSame(op);
+      }
       return { status: 'rejected', kind, reason, requestId: id, draft }; // 비-import 는 pending 보존
     }
     // 저장소에서 읽은 요청이 canonical 입력 도메인 밖(구버전·외부 기록) → rejected(invalid-payload), 1회 격리(§14-3-10-1).
