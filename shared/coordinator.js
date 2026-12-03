@@ -1032,6 +1032,230 @@
       await removePendingIfSame(op);
       return response;
     }
+    // ---- P-8 조건 ② D-β3: import-ack·복구 op·격리 이동(사용자 승인 2026-12-03, d-restore §3 D-5~D-8) ----
+    //  근거: V24 §1-1(ack W2)·§4-3(U-1~U-4), cond2 문구 1·2·3·4·6·7·보완 A·B·domain 분리, cond3:73(dispatcher 허용 op).
+    //  E4(import-quarantine-source-discard)는 미승인 — 구현하지 않는다(16KB 초과·SRV1 불가 원소는 원위치에 남고 import gate 유지).
+    //  복구 op 는 applyOne 의 일반 done·variant 검사(hv2 정확 중복 멱등) 뒤에서 처리하고, 효과 W2 → readback 확인 → 보호 삭제(removePendingIfSame).
+    //  token·세대·조건 불일치 = 종결 stale(stale-version, 효과 0). 대상 컨테이너 손상·W2 재확인 실패 = requestOnly error(쓰기·pending 삭제 없음).
+    //  한계(보고 대상): cond3:73 의 "정상 gate 보다 먼저, migrate 없이 raw copy-on-write" dispatcher 는 이번 범위에서 applyOne 안 처리로 대신한다 —
+    //   openConflicts 등 무관 컨테이너 손상으로 processPending 회차 전체가 멈추면 복구 op 도 처리되지 않는다(기존 D-2 동작 유지).
+    const P8_RECOVERY_OPS = ['import-ack', 'import-discard', 'import-recover', 'import-quarantine-discard', 'import-quarantine-rebuild'];
+    const P8_QUARANTINE_CAP = 20; // cond2 문구 4
+    const P8_VALUE_MAX_BYTES = 16384; // 보완 B: <= 16,384 이동 후보, 초과는 원위치
+    const P8_BACKUP_PREFIX = 'draftQuarantineBackup:'; // D-6(a)
+    const P8_UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/; // 보완 A canonical lowercase UUID v4
+    const P8_FAIL_ERROR = '가져오기 상태 복구 기록을 저장·확인하지 못했습니다. 기존 기록과 대기 중인 요청은 그대로 보존됩니다(복구 필요).';
+    const IMPORT_GATE_ERROR = '격리하지 못한 가져오기 상태 기록(또는 손상된 격리 저장소)이 있어 새 가져오기를 적용하지 않고 보관했습니다. 복구를 마친 뒤 자동으로 다시 처리합니다.';
+    const P8_TEXT = {
+      'ack-digest-mismatch': '확인한 목록과 저장된 목록이 달라 확인을 기록하지 않았습니다. 목록을 다시 확인해 주세요.',
+      'import-discard-mall': '알려진 쇼핑몰의 가져오기 실패 기록은 폐기할 수 없습니다. 장바구니를 다시 가져오거나 확인해 주세요.',
+      'import-recover-mall': '알려진 쇼핑몰(G마켓·11번가)의 실패 기록만 다시 만들 수 있습니다.',
+      'import-recover-rejection': '거절된 가져오기 기록은 다시 만들 수 없습니다. 장바구니를 다시 가져오거나 확인해 주세요.'
+    };
+    // 문구 1: 원소마다 crypto.randomUUID() — 형식(lowercase v4)이 아니거나 발급 실패면 null(호출자 fail-closed).
+    const newUuid = () => {
+      try { const id = root.crypto && typeof root.crypto.randomUUID === 'function' ? root.crypto.randomUUID() : null; return typeof id === 'string' && P8_UUID4.test(id) ? id : null; }
+      catch (error) { return null; }
+    };
+    const plainOwn = (value, key) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.prototype.hasOwnProperty.call(value, key);
+    // import gate(cond2 문구 4 "가져오기·적용 회차만 차단"의 이번 해석): 형식 위반·미지 key 원소가 importStatus 에 남아 있거나(이동 못 함 — 상한·16KB·SRV1 불가·UUID 충돌·저장 실패)
+    //  격리 컨테이너가 손상이면 새 import 요청만 적용하지 않는다(requestOnly error·pending 보존 → 복구 뒤 다음 회차에 다시 처리).
+    //  복구 op·patch·resolve 등 다른 요청은 계속 처리한다(문구 6 의 "patch·resolve 도 차단"보다 좁은 범위 — 사용자 지시 2026-12-03, 보고 대상).
+    function importGateBlocked(draft) {
+      const st = U().p8.importStatusState(draft);
+      if (st.state === 'ok' && st.invalid.length) return true;
+      return U().p8.quarantineState(draft).state === 'corrupt';
+    }
+    // 격리 이동(cond2 문구 1·2·4, 보완 A·B, D-5): 회차 시작(그리고 복구 op 성공 뒤)에 최신 raw draft 를 copy-on-write.
+    //  importStatus·격리 컨테이너가 손상이면 아무것도 하지 않는다. 무효 원소를 key 의 UTF-16 code-unit 사전순(기본 sort, locale 미사용)으로
+    //  남은 칸(20 − 현재 entry 수)만큼 entry 로 만들고, 같은 draft set 에서 source key 를 지운다. 16KB 초과·SRV1 불가 원소는 원위치.
+    //  발급 UUID 가 이미 있으면(같은 회차 중복 포함) 다시 고르지 않고 이번 이동 전체를 쓰지 않는다(fail-closed). 쓰기·재확인 실패도 원위치 유지(gate).
+    async function moveInvalidStatus() {
+      try {
+        const raw = await a2Readback();
+        if (!U().isPlainObject(raw)) return;
+        const st = U().p8.importStatusState(raw);
+        if (st.state !== 'ok' || !st.invalid.length) return;
+        const qs = U().p8.quarantineState(raw);
+        if (qs.state === 'corrupt') return;
+        const free = P8_QUARANTINE_CAP - Object.keys(qs.entries).length;
+        if (free <= 0) return;
+        const statusCopy = U().a2.realmCopy(raw.importStatus);
+        if (!statusCopy.ok || !statusCopy.value || typeof statusCopy.value !== 'object' || Array.isArray(statusCopy.value)) return;
+        const status = statusCopy.value;
+        let nextSeq = 1;
+        if (qs.state === 'ok') {
+          const container = U().a2.realmCopy(raw.importStatusQuarantine);
+          if (!container.ok) return;
+          nextSeq = container.value.nextSeq;
+        }
+        const invalid = new Map(st.invalid.map(entry => [entry.key, entry]));
+        const added = {};
+        const moved = [];
+        for (const key of Object.keys(status).sort()) {
+          if (moved.length >= free) break;
+          const bad = invalid.get(key);
+          if (!bad) continue;
+          const value = status[key];
+          const encoded = U().srv1.encode(value);
+          if (!encoded.ok) continue; // SRV1 불가 — 원위치(E4 미승인)
+          // 보완 B 측정식: new TextEncoder().encode(storageRecordV1(value)).byteLength. TextEncoder 가 없는 실행 환경(시험 vm)에서는
+          //  srv1.encode 의 UTF-8 byte 수(escape 뒤 짝 없는 surrogate 없음 → 같은 값)를 쓴다.
+          const bytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(encoded.text).byteLength : encoded.byteLength;
+          if (bytes > P8_VALUE_MAX_BYTES) continue;
+          const origin = {};
+          if (plainOwn(value, 'requestId') && typeof value.requestId === 'string' && value.requestId) origin.requestId = value.requestId;
+          if (plainOwn(value, 'seq') && Number.isSafeInteger(value.seq)) origin.seq = value.seq;
+          if (plainOwn(value, 'state') && U().p8.STATES.includes(value.state)) origin.state = value.state;
+          const digest = U().srv1.digest({ domain: U().p8.DOMAINS.entry, sourceKey: key, kind: bad.kind, reason: bad.reason, origin, value });
+          if (!digest.ok) continue;
+          const entryId = newUuid();
+          if (!entryId || U().hasKey(qs.entries, entryId) || U().hasKey(added, entryId)) {
+            safeLog('warn', '격리 원소 ID 충돌·발급 실패 — 이동하지 않고 가져오기 차단 유지');
+            return;
+          }
+          added[entryId] = { entryId, seq: nextSeq++, at: Date.now(), sourceKey: key, kind: bad.kind, reason: bad.reason, origin, recordDigest: digest.digest, digestVersion: U().p8.RECORD_VERSION, value };
+          moved.push(key);
+        }
+        if (!moved.length) return;
+        const nextStatus = { ...status };
+        for (const key of moved) delete nextStatus[key];
+        const container = { schemaVersion: 1, nextSeq, entries: { ...qs.entries, ...added } };
+        await S.set({ [KEY]: { ...raw, importStatus: nextStatus, importStatusQuarantine: container } });
+        const back = await a2Readback();
+        const ok = U().isPlainObject(back) && U().p8.quarantineState(back).state === 'ok'
+          && Object.keys(added).every(entryId => a2Same(back.importStatusQuarantine?.entries?.[entryId], added[entryId]))
+          && U().isPlainObject(back.importStatus) && moved.every(key => !U().hasKey(back.importStatus, key));
+        if (!ok) safeLog('warn', '격리 이동 재확인 실패 — 가져오기 차단 유지');
+      } catch (error) {
+        safeLog('warn', '격리 이동 실패 — 원위치 유지·가져오기 차단', error);
+      }
+    }
+    // 복구 op 처리(V24 §1-1·§4-3, cond2 문구 3·7). terminal 은 applyOne 의 종결 기록(효과 0) 함수.
+    async function applyP8Recovery(draft, op, h, context, terminal) {
+      const id = op.requestId;
+      const stale = () => terminal({ status: 'stale', code: 'stale-version', requestId: id });
+      const invalid = code => terminal({ status: 'invalid', error: P8_TEXT[code], code, requestId: id });
+      const fail = () => ({ status: 'error', requestOnly: true, error: P8_FAIL_ERROR, requestId: id });
+      const result = { status: 'applied', requestId: id, conflictKey: null, conflicts: [], added: 0, skipped: 0 };
+      const at = now();
+      const warn = (target, entry) => { target.importWarnings = [...(Array.isArray(target.importWarnings) ? target.importWarnings : []), entry].slice(-20); };
+      // 효과·done 을 한 W2 → readback(done strict applied + 효과 확인) → 보호 삭제. 재확인 실패면 pending 보존(requestOnly error).
+      const commit = async (target, extra, verify) => {
+        target.updatedAt = now();
+        recordDone(target, op, result, extra, h);
+        prune(target, protectedOpsOf(context), context.conflictIds);
+        await S.set({ [KEY]: target });
+        const back = await a2Readback();
+        const done = U().isPlainObject(back) && U().isPlainObject(back.done) ? U().strictDoneStatus(back.done[id], h) : null;
+        if (!done || done.status !== 'applied' || !verify(back)) return fail();
+        await removePendingIfSame(op);
+        return { ...result, draft: target };
+      };
+      const st = U().p8.importStatusState(draft);
+      const validOf = mall => (st.state === 'ok' && typeof mall === 'string' && U().hasKey(st.valid, mall) ? st.valid[mall] : null);
+      if (op.type === 'import-ack') {
+        // V24 §1-1: 허용 쇼핑몰의 현재 유효 incomplete·unsupported 원소 세대(statusRequestId)에 결속, 조정자가 다시 계산한 ack-items:v3 digest 일치일 때만.
+        const mall = op.mall;
+        const el = U().p8.ACK_MALLS.includes(mall) ? validOf(mall) : null;
+        if (!el || (el.state !== 'incomplete' && el.state !== 'unsupported') || typeof op.statusRequestId !== 'string' || el.requestId !== op.statusRequestId) return stale();
+        const digest = U().p8.ackItemsDigest(draft, mall);
+        if (op.digestVersion !== U().p8.ACK_VERSION || typeof op.itemsDigest !== 'string' || !digest.ok || digest.digest !== op.itemsDigest) return invalid('ack-digest-mismatch');
+        const current = draft.importStatus[mall];
+        // 반복 확인(V24:52): 같은 세대·같은 digest 의 유효 ack 가 있으면 done 만(새 seq·이력 없음), 원래 ack 유지
+        if (U().p8.ackValidity(draft, mall).valid && current.ack.itemsDigest === op.itemsDigest) {
+          return commit(draft, {}, back => a2Same(back.importStatus?.[mall], current));
+        }
+        const nextSeq = draft.seq + 1;
+        const element = { ...current, ack: { requestId: id, at, seq: nextSeq, digestVersion: op.digestVersion, itemsDigest: op.itemsDigest } };
+        draft.seq = nextSeq;
+        draft.importStatus = { ...draft.importStatus, [mall]: element };
+        warn(draft, { event: 'ack', mall, requestId: op.statusRequestId, ackRequestId: id, at }); // U-4 손상·무효 ack 교체도 같은 event
+        return commit(draft, { q: nextSeq, a: { m: mall, r: op.statusRequestId, d: op.itemsDigest, v: op.digestVersion } },
+          back => back.seq === nextSeq && a2Same(back.importStatus?.[mall], element) && U().p8.ackValidity(back, mall).valid);
+      }
+      if (op.type === 'import-discard') {
+        // U-1(V24 §4-3): '(unknown)' 실패만. 세대 일치·효과 0·K3(실패 done f/q) 성립·원문(draftOpRejected) 또는 요약(request) 존재.
+        if (op.mall !== '(unknown)') return invalid('import-discard-mall');
+        const el = validOf('(unknown)');
+        if (!el || typeof op.statusRequestId !== 'string' || el.requestId !== op.statusRequestId || el.itemEffect !== 0) return stale();
+        const failure = U().hasKey(draft.done, el.requestId) ? draft.done[el.requestId] : null;
+        if (!U().isPlainObject(failure) || failure.s !== 'applied' || failure.q !== el.seq || !U().isPlainObject(failure.f) || failure.f.m !== '(unknown)' || failure.f.k !== el.state) return stale();
+        const rejection = typeof el.sourceRequestId === 'string';
+        const sourceId = rejection ? el.sourceRequestId : el.requestId;
+        const all = (await S.get(null)) || {};
+        const held = Object.entries(all).some(([key, value]) => key.startsWith(REJECTED_PREFIX) && U().isPlainObject(value) && U().isPlainObject(value.op) && value.op.requestId === sourceId);
+        if (!held && !(!rejection && U().isPlainObject(el.request))) return stale();
+        const { ['(unknown)']: removed, ...rest } = draft.importStatus;
+        draft.importStatus = rest;
+        warn(draft, { event: 'discarded', mall: '(unknown)', requestId: op.statusRequestId, discardRequestId: id, at });
+        return commit(draft, { x: { m: '(unknown)', r: op.statusRequestId } }, back => U().isPlainObject(back.importStatus) && !U().hasKey(back.importStatus, '(unknown)'));
+      }
+      if (op.type === 'import-recover') {
+        // U-3(V24 §4-3): 허용 쇼핑몰 실패를 새 세대로 재기록(ack 없음 — 이 단계로 차단이 풀리지 않음). D-7(b): rejection 원소는 거부.
+        const mall = op.mall;
+        if (!U().p8.ACK_MALLS.includes(mall)) return invalid('import-recover-mall');
+        const el = validOf(mall);
+        if (!el || typeof op.statusRequestId !== 'string' || el.requestId !== op.statusRequestId) return stale();
+        if (U().hasKey(el, 'sourceRequestId')) return invalid('import-recover-rejection');
+        const nextSeq = draft.seq + 1;
+        // legacy(unsupported + request-format-legacy) 형식에는 recoveredFrom 자리가 없어(D-1 exact-key) 이력(recovered)에만 남긴다.
+        const legacy = el.state === 'unsupported';
+        const element = {
+          state: el.state, ...(el.code !== undefined ? { code: el.code } : {}), ...(el.reason !== undefined ? { reason: el.reason } : {}),
+          ...(el.coverage !== undefined ? { coverage: clone(el.coverage) } : {}), requestId: id, seq: nextSeq, itemEffect: 0,
+          ...(legacy ? {} : { recoveredFrom: op.statusRequestId }), at
+        };
+        if (!U().p8.elementCheck(mall, element).ok) return fail();
+        draft.seq = nextSeq;
+        draft.importStatus = { ...draft.importStatus, [mall]: element };
+        warn(draft, { event: 'recovered', mall, requestId: id, recoveredFrom: op.statusRequestId, at });
+        return commit(draft, { q: nextSeq, f: { m: mall, k: el.state } }, back => back.seq === nextSeq && a2Same(back.importStatus?.[mall], element));
+      }
+      if (op.type === 'import-quarantine-discard') {
+        // 문구 3: {entryId, recordDigest} 정확 일치. 컨테이너 손상(entry digest 계산 불가·불일치 포함) → 폐기 없음(requestOnly error).
+        const qs = U().p8.quarantineState(draft);
+        if (qs.state === 'corrupt') return fail();
+        const entry = qs.state === 'ok' && typeof op.entryId === 'string' && U().hasKey(qs.entries, op.entryId) ? qs.entries[op.entryId] : null;
+        if (!entry || typeof op.recordDigest !== 'string' || entry.recordDigest !== op.recordDigest) return stale();
+        const container = draft.importStatusQuarantine;
+        const { [op.entryId]: removed, ...rest } = container.entries;
+        draft.importStatusQuarantine = { schemaVersion: container.schemaVersion, nextSeq: container.nextSeq, entries: rest }; // nextSeq 유지
+        warn(draft, { event: 'quarantine-discarded', entryId: op.entryId, recordDigest: op.recordDigest, kind: entry.kind, at });
+        return commit(draft, {}, back => U().p8.quarantineState(back).state === 'ok' && !U().hasKey(back.importStatusQuarantine.entries, op.entryId));
+      }
+      // import-quarantine-rebuild(문구 7·보완 A·D-6): 손상 컨테이너에서만. 원문 전체를 무작위 backup key 에 쓰고 재읽기 digest 확인,
+      //  교체 직전 최신 draft 의 컨테이너 digest 가 여전히 sourceDigest 인지(CAS) 확인한 뒤 재구성 원소 1개 컨테이너로 한 draft set 교체.
+      //  어느 단계든 실패(quota 포함)면 old container 유지·requestOnly error. backup 은 어떤 경우에도 지우지 않는다(D-6 (a)).
+      if (U().p8.quarantineState(draft).state !== 'corrupt') return stale();
+      try {
+        const raw = await a2Readback();
+        if (!U().isPlainObject(raw)) return fail();
+        const sourceDigest = rawDigest(raw.importStatusQuarantine);
+        if (!sourceDigest) return fail(); // digest 계산 불가 — 차단 유지
+        if (typeof op.sourceDigest !== 'string' || op.sourceDigest !== sourceDigest) return stale();
+        const uuid = newUuid();
+        if (!uuid) return fail();
+        const backupKey = P8_BACKUP_PREFIX + uuid;
+        if (U().hasKey(await S.get(backupKey), backupKey)) return fail(); // 덮어쓰지 않음
+        await S.set({ [backupKey]: raw.importStatusQuarantine });
+        const backupDigest = rawDigest((await S.get(backupKey))[backupKey]);
+        if (backupDigest !== sourceDigest) return fail();
+        const latest = await a2Readback();
+        if (!U().isPlainObject(latest) || rawDigest(latest.importStatusQuarantine) !== sourceDigest) return fail(); // CAS
+        const next = migrate(latest);
+        const base = { kind: 'container-rebuild', reason: 'corrupt-container', sourceDigest, backupKey, backupDigest };
+        const recordDigest = U().srv1.digest({ domain: U().p8.DOMAINS.rebuild, ...base });
+        if (!recordDigest.ok) return fail();
+        const entry = { entryId: uuid, seq: 1, at: Date.now(), ...base, recordDigest: recordDigest.digest, digestVersion: U().p8.RECORD_VERSION };
+        next.importStatusQuarantine = { schemaVersion: 1, nextSeq: 2, entries: { [uuid]: entry } };
+        warn(next, { event: 'quarantine-rebuilt', entryId: uuid, backupKey, at });
+        return await commit(next, {}, back => U().p8.quarantineState(back).state === 'ok' && a2Same(back.importStatusQuarantine?.entries?.[uuid], entry));
+      } catch (error) {
+        safeLog('warn', '격리 저장소 재구성 실패 — 원 컨테이너 유지', error, id);
+        return fail();
+      }
+    }
     // 비-import 요청의 완료 여부를 검증할 수 없을 때(무효 done·appliedOps-only·만료): blocker + E1 audit 를 한 W2 로 쓰고 readback 확인 뒤에만 pending 삭제.
     //  container·같은 blockerId entry·audit 손상, codec 실패, W2·readback 실패 → 쓰기·삭제 없이 error(pending·raw·기존 기록 보존). 원 done 은 수정하지 않는다.
     async function writeUnverifiableBlocker(draft, op, status) {
@@ -1139,7 +1363,7 @@
         if (!kept.ok) return { status: 'error', requestOnly: true, error: QUARANTINE_FAIL, requestId: id };
         return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
       }
-      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup', 'request-unverifiable-discard'].includes(op.type)) {
+      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup', 'request-unverifiable-discard', ...P8_RECOVERY_OPS].includes(op.type)) {
         const reason = `알 수 없는 요청 종류: ${op.type}`;
         // H-SP-1 잔여: 알 수 없는 종류는 멱등 격리 + pending 보존(권위 있는 종결 기록 형식이 없음 — developer recovery)
         const kept = await quarantineIdempotent(op, 'invalid', reason);
@@ -1183,6 +1407,10 @@
         await removePendingIfSame(op);
         return { ...result, draft };
       }
+      // P-8 조건 ② D-β3: import-ack·복구 op(import gate 와 무관하게 처리)
+      if (P8_RECOVERY_OPS.includes(op.type)) return applyP8Recovery(draft, op, h, context, terminal);
+      // import gate: 이동하지 못한 무효 원소·손상 격리 컨테이너가 있으면 새 import 는 적용하지 않고 pending 보존(requestOnly — 회차는 계속)
+      if (op.type === 'import' && importGateBlocked(draft)) return { status: 'error', requestOnly: true, error: IMPORT_GATE_ERROR, requestId: id };
       let observation = null;
       let clockMarkNext = null;
       let identityPlan = null;
@@ -1594,12 +1822,16 @@
         } catch (error) {
           if (!error?.storageError) throw error;
         }
+        // P-8 조건 ② D-β3: 요청 적용 전 격리 이동(위 이관 쓰기 뒤 — 최신 raw draft 기준). 실패해도 회차는 계속(import 만 gate).
+        await moveInvalidStatus();
         const results = {};
         let blocked = null;
         for (const [index, op] of ops.entries()) {
           const result = await applyWithRetry(op, context);
           results[op.requestId] = result;
           rememberResult(op.requestId, result);
+          // 문구 6: 복구 op 성공 뒤 최신 snapshot 에서 빈 slot 을 다시 계산해 승인된 이동만 수행
+          if (P8_RECOVERY_OPS.includes(op.type) && result.status === 'applied') await moveInvalidStatus();
           // A2·H-SP-1: requestOnly 오류(그 요청만 효과 0 — 판독 불가·확인 필요 요청·격리 확인 실패)는 회차를 막지 않고 다음 요청을 계속 처리한다(cond3:48).
           //  저장소 오류만 회차 blocked·재시도 예약.
           if (result.status === 'error' && !result.requestOnly) {

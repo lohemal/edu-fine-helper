@@ -53,7 +53,7 @@ const digestOf = (storage, mall = MALL) => U(storage).p8.ackItemsDigest(snapshot
 const ackOp = (storage, requestId, extra = {}) => recoveryOp('import-ack', requestId, {
   mall: MALL, statusRequestId: storage.data.draft.importStatus[MALL].requestId, digestVersion: 'ack-items:v3', itemsDigest: digestOf(storage), ...extra
 });
-const blocker = storage => U(storage).p8.importActiveBlocker(snapshot(storage.data.draft));
+const blocker = storage => snapshot(U(storage).p8.importActiveBlocker(snapshot(storage.data.draft))); // vm realm 배열 → 이 realm
 // 저장소의 draft 쓰기를 계속 실패시킨 채로 요청 하나를 보내고, pending·draft 가 그대로인지 확인한다(재시도 소진 → storage error).
 async function expectW2FailurePreserves(storage, op) {
   storage.data[opKey(op.requestId)] = op;
@@ -98,7 +98,7 @@ test('ack 성공: 한 W2 로 ack·done[A]{q,a}·seq·이력 기록 → ackValidi
   assert.equal(warning.event, 'ack');
   assert.equal(warning.requestId, element.requestId);
   assert.equal(warning.ackRequestId, op.requestId);
-  assert.deepEqual(U(storage).p8.ackValidity(snapshot(draft), MALL), { valid: true, reason: 'none' });
+  assert.deepEqual(snapshot(U(storage).p8.ackValidity(snapshot(draft), MALL)), { valid: true, reason: 'none' });
   assert.deepEqual(blocker(storage), []);
   assert.deepEqual(storage.keys('draftOp:'), []);
 });
