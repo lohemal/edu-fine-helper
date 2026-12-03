@@ -976,7 +976,8 @@
     // 실제 Chrome 실측(2026-12-03 M6): 일반 적용·종결·중복·격리 경로의 pending 삭제도 A2 보호 원칙(처리한 원문과 현재 pending 이 같을 때만)으로.
     //  processed = 회차에서 처리를 시작할 때의 원문 SRV1 digest(처리 중 메모리 변형과 무관). 현재 pending 이 다르면(다른 창이 같은 번호로 다른 내용을 씀)
     //  지우지 않는다 — 다음 회차가 그 원문을 변형(같은 번호·다른 내용)으로 처리해 보존한다. 조회 실패도 지우지 않는다(다음 회차 중복 경로가 다시 정리).
-    //  processed 를 계산할 수 없는 원문(SRV1 불가)은 기존 동작(무조건 삭제)을 유지한다 — 남겨 두면 매 회차 다시 처리되어 정리할 수 없다.
+    //  processed 를 계산할 수 없는 원문(SRV1 불가 — 예: 내용 필드 밖 64단 초과 중첩)은 회차 시작 때의 원문 사본과 현재 pending 을 깊이 제한 없는
+    //  구조 비교(key 순서 무관)로 확인해 같을 때만 삭제한다(2026-12-04 §3 — 원문 보존, 같으면 정리되므로 무한 재처리 없음). 사본도 만들 수 없으면 지우지 않는다.
     //  남는 한계: chrome.storage 에 조건부 삭제가 없어 이 조회와 삭제 사이(한 번의 IPC)의 경쟁은 남는다.
     //  비교에서 phase1 만 뺀다 — 조정자 자신이 처리 중 대기 원문에 쓰는 1단계 표지(B①-R6·B②, hv2 입력 밖)이며 요청 내용이 아니다.
     const pendingDigest = value => {
@@ -984,12 +985,31 @@
       const { phase1, ...rest } = value;
       return rawDigest(rest);
     };
-    async function removeProcessedPending(op, processed) {
+    const withoutPhase1 = value => { if (!U().isPlainObject(value) || !Object.prototype.hasOwnProperty.call(value, 'phase1')) return value; const { phase1, ...rest } = value; return rest; };
+    // 깊이 제한 없는 구조 동일성(반복 — 재귀 깊이 없음). 평범한 객체는 key 순서 무관, 배열은 순서대로, 원시값은 Object.is.
+    function sameStructure(a, b) {
+      const stack = [[a, b]];
+      while (stack.length) {
+        const [x, y] = stack.pop();
+        if (x === null || y === null || typeof x !== 'object' || typeof y !== 'object') { if (!Object.is(x, y)) return false; continue; }
+        if (Array.isArray(x) !== Array.isArray(y)) return false;
+        const kx = Object.keys(x), ky = Object.keys(y);
+        if (kx.length !== ky.length) return false;
+        for (const k of kx) { if (!Object.prototype.hasOwnProperty.call(y, k)) return false; stack.push([x[k], y[k]]); }
+      }
+      return true;
+    }
+    async function removeProcessedPending(op, processed, processedCopy) {
       const key = OP_PREFIX + op.requestId;
-      if (!processed) { await safeRemove(key); return true; }
       let got;
       try { got = await S.get(key); } catch (error) { return false; }
       if (!U().isPlainObject(got) || !U().hasKey(got, key)) return true;
+      if (!processed) {
+        if (processedCopy === undefined) return false; // 처리 원문 사본도 없음 — 지우지 않는다
+        if (!sameStructure(withoutPhase1(got[key]), processedCopy)) return false;
+        await safeRemove(key);
+        return true;
+      }
       const current = pendingDigest(got[key]);
       if (!current || current !== processed) return false;
       await safeRemove(key);
@@ -1489,6 +1509,8 @@
       const id = op.requestId;
       const opKey = OP_PREFIX + id;
       const processedDigest = pendingDigest(op); // 실측 M6: 이 회차가 처리하는 원문(pending 삭제 보호 기준)
+      let processedCopy; // digest 불가 원문의 비교 사본(§3) — 처리 중 메모리 변형과 무관하게 회차 시작 시점 값
+      if (!processedDigest) { try { processedCopy = clone(withoutPhase1(op)); } catch (error) { processedCopy = undefined; } }
       const draft = await readDraft();
       let h;
       try { h = await hashOpV2(op); }
@@ -1512,7 +1534,7 @@
         if (!sameAsOriginal(done, op, h)) return recordVariant(draft, op, h);
         if (done.s && done.s !== 'applied') {
           // 종결 결과(invalid·stale·rejected·missing-conflict) 재전송 → 저장 결과(재평가 없음).
-          await removeProcessedPending(op, processedDigest);
+          await removeProcessedPending(op, processedDigest, processedCopy);
           const terminalDone = terminalDoneOf(done, h);
           if (terminalDone) {
             // HEAD N-2a: status·code 는 유효 종결 done 의 판독 스냅샷에서만. opResults 는 같은 status 일 때만 상세로 쓴다
@@ -1532,7 +1554,7 @@
           const left = await S.get(leftKey);
           if (U().hasKey(left, leftKey) && U().isRegularConflictRecord(left[leftKey], done.c)) await safeRemove(leftKey);
         }
-        await removeProcessedPending(op, processedDigest);
+        await removeProcessedPending(op, processedDigest, processedCopy);
         // HEAD N-2b: S-3 상세도 S-1·store 와 같은 투영 규칙(utils.resultDetails). conflictKey 는 done.k 만 권위.
         //  import 인데 검증된 상세가 없으면(prune·상충) 성공 문구를 만들 수 없으므로 missing 으로 내려 store 회수(unverified)에 맡긴다.
         const doneKey = typeof done.k === 'string' && done.k ? done.k : undefined;
@@ -1565,7 +1587,7 @@
       const terminal = async (result, doneStatus, extraKeys = {}) => {
         recordTerminal(draft, op, h, result, context, doneStatus);
         await S.set({ ...extraKeys, [KEY]: draft });
-        await removeProcessedPending(op, processedDigest);
+        await removeProcessedPending(op, processedDigest, processedCopy);
         return { ...result, draft };
       };
       if (op.type === 'request-unverifiable-discard') {
@@ -1644,7 +1666,7 @@
             const fresh = await readDraft(); // 메모리 draft 는 버린다(효과·clockMark 없음)
             recordTerminal(fresh, op, h, { status: 'rejected', kind: identityPlan.code, reason, code: identityPlan.code, requestId: id }, context);
             await S.set({ [KEY]: fresh });
-            await removeProcessedPending(op, processedDigest);
+            await removeProcessedPending(op, processedDigest, processedCopy);
             return { ...fresh.opResults[id], draft: fresh };
           }
           outcome = { conflicts: [], added: 0, skipped: 0 };
@@ -1691,7 +1713,7 @@
             const notOpenTerminal = async () => {
               recordTerminal(draft, op, h, { status: 'missing-conflict', code: 'missing-conflict', requestId: id }, context, 'invalid');
               await S.set({ [KEY]: draft });
-              await removeProcessedPending(op, processedDigest);
+              await removeProcessedPending(op, processedDigest, processedCopy);
             };
             if (resolvedEvidence(draft, op.conflictId)) {
               await notOpenTerminal();
@@ -1752,7 +1774,7 @@
           const fresh = await readDraft(); // 적용 계산으로 바뀐 메모리 draft 는 버린다(효과 없음)
           recordTerminal(fresh, op, h, { status: 'rejected', kind: 'conflict-key-occupied', reason, code: 'conflict-key-occupied', requestId: id }, context);
           await S.set({ [KEY]: fresh });
-          await removeProcessedPending(op, processedDigest);
+          await removeProcessedPending(op, processedDigest, processedCopy);
           return { ...fresh.opResults[id], draft: fresh };
         }
       }
@@ -1779,7 +1801,7 @@
             const fresh = await readDraft(); // 적용 계산으로 바뀐 메모리 draft 는 버린다(효과 없음)
             recordTerminal(fresh, op, h, { status: 'rejected', kind: 'backup-key-occupied', reason, code: 'backup-key-occupied', requestId: id }, context);
             await S.set({ [KEY]: fresh });
-            await removeProcessedPending(op, processedDigest);
+            await removeProcessedPending(op, processedDigest, processedCopy);
             return { ...fresh.opResults[id], draft: fresh };
           }
         } else {
@@ -1823,7 +1845,7 @@
       await S.set({ [KEY]: draft });
       // 3) 정리 (실패해도 다음 처리 때 다시 정리, 완료 기록은 I2 로 보호)
       if (op.type === 'resolve') await safeRemove(CONFLICT_PREFIX + op.conflictId);
-      await removeProcessedPending(op, processedDigest);
+      await removeProcessedPending(op, processedDigest, processedCopy);
       return { ...result, draft };
     }
     async function applyWithRetry(op, context) {
