@@ -127,3 +127,28 @@ for (const [label, extraDraft, extra, response] of [
     storage.worker.kill();
   });
 }
+
+// ==== requeue(사용자 복구) — 보존된 pending 과 공존 ===================================================
+test('H-SP-1 잔여 requeue: 같은 requestId 의 다른 원문 pending 이 있으면 격리 사본으로 덮어쓰지 않는다', async () => {
+  // 살아 있는 worker 에서 바로 requeue(재기동 시 startup 처리가 먼저 돌지 않게)
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  await processAll(storage);
+  storage.data[opKey(R)] = brokenPatch({ note: '대기 중인 다른 원문' });
+  storage.data[`draftOpRejected:${R}`] = { op: brokenPatch(), kind: 'error', reason: '이전 오류', at: 't' };
+  await storage.ensureWorker().deliver({ type: 'DRAFT_REQUEUE' });
+  assert.equal(storage.data[opKey(R)].note, '대기 중인 다른 원문', '보존 pending 을 격리 사본으로 덮어씀');
+  storage.worker.kill();
+});
+
+// ==== 요청 단위 오류는 회차를 막지 않는다(cond3:48 "다른 정상 요청의 처리는 계속") =============================
+test('H-SP-1 잔여: 판독 불가 요청이 대기열 앞에 있어도 뒤의 정상 요청은 같은 회차에 적용되고 재시도 예약·blocked 상태가 없다', async () => {
+  const bad = importOp({ createdAt: '2026-11-27T00:00:00.000Z', items: [{ name: 'x', quantity: 1, totalPrice: 1000, ['\uD800k']: 1 }] });
+  const storage = await storageWithOp(bad);
+  const R2 = 'r1-hspres-0002';
+  storage.data[opKey(R2)] = { type: 'patch', source: 'editor', requestId: R2, createdAt: '2026-11-28T00:00:00.000Z', baseSeq: 0, changes: [{ id: 'p1', item: { ...P1_ITEMS()[0], name: '뒤 요청' }, baseRev: 0 }] };
+  await processAll(storage);
+  assert.equal(storage.data.draft.items.find(item => item.id === 'p1').name, '뒤 요청', '뒤 요청이 처리되지 않음(회차 차단)');
+  assert.deepEqual(storage.keys('draftOp:'), [opKey(R)], '판독 불가 원문만 보존');
+  assert.notEqual(storage.data.draftQueueStatus?.state, 'blocked');
+  storage.worker.kill();
+});

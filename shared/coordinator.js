@@ -657,6 +657,27 @@
       }
       return quarantine(op, kind, reason);
     }
+    // H-SP-1 잔여(사용자 승인 2026-12-03 §3-2): 같은 요청·같은 원문(SRV1 digest)·같은 오류 종류의 유효 격리 기록이 있으면 재사용, 없으면 1건 기록.
+    //  후보 = draftOpRejected:<id> 와 숫자 접미 키(:2, :3 …). requestId 만으로 판정하지 않는다. 후보가 손상(평범한 객체·op·kind 아님)이거나
+    //  원문 digest 를 계산할 수 없으면 쓰지 않고 { ok:false }(fail-closed). 격리는 pending 삭제 근거가 아니다(호출자는 pending 을 지우지 않음).
+    const rawDigest = value => { const copy = U().a2.realmCopy(value); if (!copy.ok) return null; const r = U().srv1.digest(copy.value); return r.ok ? r.digest : null; };
+    async function quarantineIdempotent(op, kind, reason) {
+      const want = rawDigest(op);
+      if (!want) return { ok: false };
+      const all = (await S.get(null)) || {};
+      const base = REJECTED_PREFIX + op.requestId;
+      const candidates = Object.keys(all).filter(key => key === base || (key.startsWith(base + ':') && /^[0-9]+$/.test(key.slice(base.length + 1))));
+      for (const key of candidates) {
+        const record = all[key];
+        if (!U().isPlainObject(record) || !U().hasKey(record, 'op') || typeof record.kind !== 'string') return { ok: false };
+        if (record.kind === kind && rawDigest(record.op) === want) return { ok: true, key, reused: true };
+      }
+      let key = base;
+      for (let n = 2; U().hasKey(all, key); n++) key = `${base}:${n}`;
+      await S.set({ [key]: { op, kind, reason, at: now() } });
+      return { ok: true, key };
+    }
+    const QUARANTINE_FAIL = '요청 원문 보관 기록을 확인하지 못해 처리를 멈췄습니다. 대기 중인 요청은 그대로 보존됩니다(복구 필요).';
     async function quarantine(op, kind, reason) {
       const all = (await S.get(null)) || {};
       let key = REJECTED_PREFIX + op.requestId;
@@ -730,14 +751,12 @@
       const id = op.requestId;
       const reason = `요청 내용에 저장할 수 없는 값이 있어 적용하지 않고 보관했습니다(${code}).`;
       const key = `${REJECTED_PREFIX}${id}:invalid-payload`;
-      if (!draft.done[id]) {
-        const existing = (await S.get(key))[key];
-        if (!existing) await S.set({ [key]: { op, kind: 'invalid-payload', reason, at: now() } });
-        recordTerminal(draft, op, null, { status: 'rejected', kind: 'invalid-payload', code: `invalid-payload:${code}`, reason, requestId: id }, context);
-        await S.set({ [KEY]: draft });
-      }
-      await safeRemove(OP_PREFIX + id);
-      return { status: 'rejected', kind: 'invalid-payload', code: `invalid-payload:${code}`, reason, requestId: id, draft };
+      // H-SP-1 잔여·사용자 §5(2026-12-03): 판독 불가 원문은 ID·done 을 만들지 않고 pending 원문 보존, status 'error', developer recovery·Excel 차단.
+      //  원문 격리 사본은 고정 key 1건만(같은 원문·같은 종류면 재사용, 다른 값이 있으면 덮어쓰지 않고 fail-closed). 새 오류 code 없음.
+      const existing = (await S.get(key))[key];
+      if (existing === undefined) await S.set({ [key]: { op, kind: 'invalid-payload', reason, at: now() } });
+      else if (!U().isPlainObject(existing) || existing.kind !== 'invalid-payload' || JSON.stringify(existing.op) !== JSON.stringify(op)) return { status: 'error', requestOnly: true, error: QUARANTINE_FAIL, requestId: id };
+      return { status: 'error', requestOnly: true, error: `invalid-payload:${code}`, reason, requestId: id };
     }
     // 기존 itemized 충돌 기록 이관(§14-3-13): v:2·gen, 갱신 이력(refreshedAt)이 있으면 gen0 = null(최초 세대 불명).
     //  세대를 계산할 수 없는 기록(canonical 도메인 밖)은 그대로 두고 P1 규칙으로 처리한다(데이터 무변경).
@@ -908,29 +927,29 @@
     async function writeUnverifiableBlocker(draft, op, status) {
       const id = op.requestId;
       const built = U().a2.buildBlocker(op, id, Date.now());
-      if (!built.ok) return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+      if (!built.ok) return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
       // 효과 0: 정규화된 draft 가 아니라 최신 원본 draft 에 두 container 만 더해 쓴다(다른 필드는 byte 그대로).
       const raw = await a2Readback();
-      if (!U().isPlainObject(raw)) return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+      if (!U().isPlainObject(raw)) return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
       const blockersState = U().a2.containerState(raw, 'unverifiableRequests');
       const auditState = U().a2.containerState(raw, 'auditWarnings');
-      if (blockersState.state === 'corrupt' || auditState.state === 'corrupt') return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+      if (blockersState.state === 'corrupt' || auditState.state === 'corrupt') return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
       const blockerId = built.entry.blockerId;
       if (blockersState.entries[blockerId] !== undefined) {
         // R0: 같은 요청(phase1 무관)의 유효 blocker 가 이미 있음 — 새 blocker·audit 없이 남은 pending 만 정리
         await safeRemove(OP_PREFIX + id);
-        return { status, ...(status === 'error' ? { error: A2_BLOCKED_ERROR } : {}), requestId: id };
+        return { status, ...(status === 'error' ? { error: A2_BLOCKED_ERROR, requestOnly: true } : {}), requestId: id };
       }
       const audit = a2AuditFor(auditState, U().a2.EVENTS.blocked, blockerId, built.entry.recordDigest);
-      if (!audit) return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+      if (!audit) return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
       const next = { ...raw, unverifiableRequests: { ...blockersState.entries, [blockerId]: built.entry }, auditWarnings: { ...auditState.entries, [audit.auditId]: audit.entry } };
       await S.set({ [KEY]: next });
       const back = await a2Readback();
       if (!U().isPlainObject(back) || !a2Same(back.unverifiableRequests?.[blockerId], built.entry) || !a2Same(back.auditWarnings?.[audit.auditId], audit.entry)) {
-        return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+        return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
       }
       await safeRemove(OP_PREFIX + id);
-      return { status, ...(status === 'error' ? { error: A2_BLOCKED_ERROR } : {}), requestId: id };
+      return { status, ...(status === 'error' ? { error: A2_BLOCKED_ERROR, requestOnly: true } : {}), requestId: id };
     }
     // 해제 A(cond3:48 (a)·:50): 같은 op type 새 요청의 replacesUnverifiable {blockerId,recordDigest} 가 유효 blocker 와 정확히 맞을 때만,
     //  그 요청이 applied 되는 같은 draft set 에서 blocker 를 뺀다. 맞지 않으면 아무것도 지우지 않는다(거짓 해제 없음).
@@ -1003,14 +1022,16 @@
       }
       if (draft.doneWatermark !== null && requestTime(op) <= draft.doneWatermark) {
         const reason = '처리 기록 보관 기간이 지난 오래된 요청이라 이미 적용됐는지 확인할 수 없어, 적용하지 않고 보관했습니다.';
-        await quarantine(op, 'expired', reason);
-        await safeRemove(opKey);
+        // H-SP-1 잔여: import 만료는 조건 ② rejection writer 전까지 멱등 격리 + pending 보존(Excel quarantined-pending 차단)
+        const kept = await quarantineIdempotent(op, 'expired', reason);
+        if (!kept.ok) return { status: 'error', requestOnly: true, error: QUARANTINE_FAIL, requestId: id };
         return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
       }
       if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup', 'request-unverifiable-discard'].includes(op.type)) {
         const reason = `알 수 없는 요청 종류: ${op.type}`;
-        await quarantine(op, 'invalid', reason);
-        await safeRemove(opKey);
+        // H-SP-1 잔여: 알 수 없는 종류는 멱등 격리 + pending 보존(권위 있는 종결 기록 형식이 없음 — developer recovery)
+        const kept = await quarantineIdempotent(op, 'invalid', reason);
+        if (!kept.ok) return { status: 'error', requestOnly: true, error: QUARANTINE_FAIL, requestId: id };
         return { status: 'rejected', kind: 'invalid', reason, requestId: id, draft };
       }
       const seq = draft.seq + 1;
@@ -1027,13 +1048,13 @@
         //  done[requestId] applied 를 한 W2 로 쓰고 readback 확인 뒤 pending 삭제. 원 done[sourceRequestId] 는 수정하지 않는다.
         const blockersState = U().a2.containerState(draft, 'unverifiableRequests');
         const auditState = U().a2.containerState(draft, 'auditWarnings');
-        if (blockersState.state === 'corrupt' || auditState.state === 'corrupt') return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+        if (blockersState.state === 'corrupt' || auditState.state === 'corrupt') return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
         const entry = typeof op.blockerId === 'string' ? blockersState.entries[op.blockerId] : undefined;
         if (entry === undefined || typeof op.recordDigest !== 'string' || entry.recordDigest !== op.recordDigest) {
           return terminal({ status: 'stale', code: 'stale-version', requestId: id }); // 대상 blocker 없음·token 불일치 — 아무것도 지우지 않음
         }
         const audit = a2AuditFor(auditState, U().a2.EVENTS.discarded, op.blockerId, op.recordDigest);
-        if (!audit) return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+        if (!audit) return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
         const { [op.blockerId]: removed, ...rest } = blockersState.entries;
         draft.unverifiableRequests = rest;
         draft.auditWarnings = { ...auditState.entries, [audit.auditId]: audit.entry };
@@ -1045,7 +1066,7 @@
         const back = await a2Readback();
         if (!U().isPlainObject(back) || U().hasKey(back.unverifiableRequests || {}, op.blockerId) || !a2Same(back.auditWarnings?.[audit.auditId], audit.entry)
           || !U().strictDoneStatus(back.done?.[id], h) || U().strictDoneStatus(back.done?.[id], h).status !== 'applied') {
-          return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+          return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
         }
         await safeRemove(opKey);
         return { ...result, draft };
@@ -1136,14 +1157,21 @@
             //  해결 증거가 있으면 이미 해결된 것, 없으면 해결 여부 불명 → 기록은 검토 대상으로 격리(데이터 변경 없음).
             // HEAD H-SP-1(M-HSP1-1): 기록이 없으면 종결 기록(terminal — draft set 성공 뒤 pending 정리)만 권위 — 그 전에 pending 을 지우지 않는다.
             //  해결 증거 있음·기록 있음(격리) 분기는 이 요청의 완료 기록이 없어 A2 writer(blocker)·DEL 후속 범위 — 기존 동작(선삭제) 유지, 잔여로 기록.
-            if (resolvedEvidence(draft, op.conflictId)) {
+            // H-SP-1 잔여: 이 요청의 권위 있는 종결 기록(invalid + missing-conflict, 기존 코드)을 draft set 으로 먼저 쓰고 그 뒤에만 pending 정리.
+            //  응답(already-resolved·rejected not-open)은 기존과 같다. 응답 유실 회수는 종결 기록(missing-conflict) 기준.
+            const notOpenTerminal = async () => {
+              recordTerminal(draft, op, h, { status: 'missing-conflict', code: 'missing-conflict', requestId: id }, context, 'invalid');
+              await S.set({ [KEY]: draft });
               await safeRemove(opKey);
+            };
+            if (resolvedEvidence(draft, op.conflictId)) {
+              await notOpenTerminal();
               if (present) await safeRemove(recordKey); // 여기 오는 기록은 정상 일반 충돌 기록뿐(위 분기)
               return { status: 'already-resolved', requestId: id, draft };
             }
             if (present) {
-              await safeRemove(opKey);
               await isolateForReview(op.conflictId, record, '해결 여부를 확인할 수 없는 과거 충돌 기록에 대한 해결 요청');
+              await notOpenTerminal();
               return { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft };
             }
             return terminal({ status: 'missing-conflict', code: 'missing-conflict', requestId: id }, 'invalid');
@@ -1279,8 +1307,9 @@
             const reason = `요청을 적용하는 중 오류가 발생해 적용하지 않고 보관했습니다: ${String(error?.message || error)}`;
             safeLog('error', '요청 격리', error, op.requestId); // M1-B LG-2
             try {
-              await quarantine(op, 'error', reason);
-              await safeRemove(OP_PREFIX + op.requestId);
+              // H-SP-1 잔여: 멱등 격리 + pending 보존(회차마다 새 격리 기록 없음)
+              const kept = await quarantineIdempotent(op, 'error', reason);
+              if (!kept.ok) return { status: 'error', requestOnly: true, error: QUARANTINE_FAIL, requestId: op.requestId };
               return { status: 'rejected', kind: 'error', reason, requestId: op.requestId };
             } catch (quarantineError) {
               error = quarantineError;
@@ -1459,7 +1488,9 @@
           const result = await applyWithRetry(op, context);
           results[op.requestId] = result;
           rememberResult(op.requestId, result);
-          if (result.status === 'error') {
+          // A2·H-SP-1: requestOnly 오류(그 요청만 효과 0 — 판독 불가·확인 필요 요청·격리 확인 실패)는 회차를 막지 않고 다음 요청을 계속 처리한다(cond3:48).
+          //  저장소 오류만 회차 blocked·재시도 예약.
+          if (result.status === 'error' && !result.requestOnly) {
             blocked = { result, pending: ops.length - index };
             break;
           }
@@ -1489,7 +1520,13 @@
         let count = 0;
         for (const [key, entry] of Object.entries(all)) {
           if (!key.startsWith(REJECTED_PREFIX) || entry?.kind !== 'error' || !entry.op?.requestId) continue;
-          await S.set({ [OP_PREFIX + entry.op.requestId]: entry.op });
+          // H-SP-1 잔여: pending 이 보존되므로 같은 requestId 의 pending 이 이미 있으면 덮어쓰지 않는다 — 같은 원문이면 격리 사본만 정리(재시도),
+          //  다른 원문이거나 비교할 수 없으면 둘 다 그대로 둔다(보존 pending 손실 금지).
+          const pendingKey = OP_PREFIX + entry.op.requestId;
+          if (U().hasKey(all, pendingKey)) {
+            const current = rawDigest(all[pendingKey]);
+            if (!current || current !== rawDigest(entry.op)) continue;
+          } else await S.set({ [pendingKey]: entry.op });
           await safeRemove(key);
           count++;
         }

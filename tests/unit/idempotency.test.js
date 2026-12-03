@@ -18,6 +18,12 @@ function addFillers(storage, n, startMs) {
     storage.data[`draftOp:${id}`] = { type: 'patch', source: 'test', requestId: id, createdAt: new Date(startMs + i).toISOString(), baseSeq: 0, changes: [] };
   }
 }
+// H-SP-1 잔여(2026-12-03): 격리된 요청의 원문 pending 은 남는다 — keep 에 든 key 만 남을 때까지 기다린다.
+async function drainExcept(storage, keep, timeout = 60000) {
+  await process(storage);
+  const expected = [...keep].sort();
+  assert.ok(await waitFor(() => JSON.stringify([...opKeys(storage)].sort()) === JSON.stringify(expected), timeout), `대기 요청 ${JSON.stringify(opKeys(storage))}`);
+}
 async function drain(storage, timeout = 60000) {
   await process(storage);
   assert.ok(await waitFor(() => opKeys(storage).length === 0, timeout), `처리되지 않은 요청 ${opKeys(storage).length}건`);
@@ -134,7 +140,8 @@ test('R10-3: 오래된(만료 경계 이전) 요청과 신규 요청이 함께 �
   const newId = DS.newRequestId();
   storage.data[`draftOp:${oldId}`] = { type: 'import', source: 'popup', requestId: oldId, createdAt: new Date(watermark - 5).toISOString(), mall: '직접 추가', baseSeq: 0, items: [product('o1', '오래된 요청 상품', '직접 추가')] };
   storage.data[`draftOp:${newId}`] = { type: 'import', source: 'popup', requestId: newId, createdAt: new Date().toISOString(), mall: '11번가', baseSeq: storage.data.draft.seq, items: [product('n1', '신규 요청 상품', '11번가')] };
-  await drain(storage);
+  // H-SP-1 잔여(2026-12-03): 만료 import 는 조건 ② rejection writer 전까지 멱등 격리 + 원문 pending 보존 — 이전 기대(pending 0건)
+  await drainExcept(storage, [`draftOp:${oldId}`]);
   assert.ok(names(storage).includes('신규 요청 상품'));
   assert.ok(!names(storage).includes('오래된 요청 상품'), '처리 여부를 증명할 수 없는 오래된 요청을 신규로 추정해 적용');
   const quarantined = rejectedKeys(storage).map(key => storage.data[key]).find(entry => entry.op.requestId === oldId);
@@ -275,7 +282,8 @@ test('큐: 요청 자체의 영구 오류는 그 요청만 격리(보관)하고 
   const t = Date.now() + 1000;
   storage.data[`draftOp:${rid(t, 'bad')}`] = { type: 'patch', source: 'editor', requestId: rid(t, 'bad'), createdAt: new Date(t).toISOString(), changes: [null] };
   storage.data[`draftOp:${rid(t + 1, 'good')}`] = { type: 'import', source: 'popup', requestId: rid(t + 1, 'good'), createdAt: new Date(t + 1).toISOString(), mall: '직접 추가', baseSeq: 0, items: [product('g', '뒤 요청 상품', '직접 추가')] };
-  await drain(storage);
+  // H-SP-1 잔여(2026-12-03): 영구 오류 요청은 멱등 격리 + pending 보존(격리가 pending 보존을 대체하지 않음) — 이전 기대(pending 0건)
+  await drainExcept(storage, [`draftOp:${rid(t, 'bad')}`]);
   assert.ok(names(storage).includes('뒤 요청 상품'), '영구 오류 요청이 뒤 요청을 막음');
   const quarantined = rejectedKeys(storage).map(key => storage.data[key]);
   assert.equal(quarantined.length, 1);

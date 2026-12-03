@@ -1572,11 +1572,13 @@ test('P2DE-B1R-N2-WATCH-TERMINAL-ONCE: watchApplied 는 저장소에만 남은 �
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
   await settle(storage);
   await storage.set({ unrelated: 1 });
-  await storage.set({ draft: { ...clone(storage.data.draft), updatedAt: 'later' } });
+  await storage.set({ draft: { ...clone(storage.data.draft || {}), updatedAt: 'later' } });
   await sleep(50);
-  assert.equal(storage.data.draft.done?.[requestId]?.s, 'rejected', '전제: 조정자가 rejected 를 영속(객체 키 검사)');
-  // B①-R3(§14-7-7 R3-4, 사용자 결정 B1R2-N3·N4): 이 페이지가 보내지 않은 hash 없는 종결은 상태와 무관하게 검증 불가(unverified)로 1회 전달
-  assert.deepEqual(calls, ['error'], `watchApplied 전달: ${JSON.stringify(calls)}`);
+  // H-SP-1 잔여·사용자 §5(2026-12-03): 판독 불가 요청은 ID·done 을 만들지 않고 pending 원문 보존(status error 응답) — 저장소에 종결 결과가 없으므로
+  //  watchApplied 는 아무것도 전달하지 않는다(거짓 성공·임의 종결 없음). 이전 기대값: done rejected 영속·watchApplied ['error'] 1회.
+  assert.equal(storage.data.draft?.done?.[requestId], undefined, '판독 불가 요청에 done 을 만듦');
+  assert.deepEqual(storage.keys('draftOp:'), [`draftOp:${requestId}`], 'pending 원문 삭제');
+  assert.deepEqual(calls, [], `watchApplied 전달: ${JSON.stringify(calls)}`);
 });
 test('P2DE-B1R-N2-EDITOR-INFLIGHT-TERMINAL: 편집기 저장 응답이 유실되고 나중에 종결(rejected) 결과만 저장되면 진행 중 상태가 정리되고(대기 표시 해제·오류 표시), 같은 편집을 새 요청으로 다시 보내지 않는다', async () => {
   const storage = createStorage(seedDraft([plain()]));

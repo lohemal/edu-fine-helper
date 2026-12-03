@@ -109,7 +109,10 @@ test('M1-B LG-2(a): 비-storage 오류 격리 직전 logger.error 가 throw 해�
   const response = await processOnce(storage);
   assert.equal(response.ok, true);
   assert.equal(storage.data[`draftOpRejected:${R}`]?.kind, 'error', '기존과 같은 error 격리');
-  assert.equal(storage.keys('draftOp:').length, 0, '두 요청 모두 이 회차에 처리됨');
+  // H-SP-1 잔여(2026-12-03): 영구 오류 요청은 멱등 격리 + pending 보존(격리가 pending 보존을 대체하지 않음) — 이전 기대(pending 0건). 뒤 요청은 같은 회차에 처리됨.
+  // 주입(opContent throw)은 두 요청 모두에 걸리므로 두 요청 모두 이 회차에 error 격리되고(회차 계속) 원문 pending 은 둘 다 보존된다.
+  assert.equal(storage.data['draftOpRejected:r1-m1b-0002']?.kind, 'error', '두 번째 요청이 이 회차에 처리되지 않음');
+  assert.deepEqual(storage.keys('draftOp:').sort(), [`draftOp:${R}`, 'draftOp:r1-m1b-0002'].sort(), '격리 요청 원문 보존');
 });
 test('M1-B LG-2(b): 정상 logger — error 1회(요청당), (문구, requestId, message) 순서, 모두 문자열', async () => {
   const storage = await setup();
@@ -225,7 +228,9 @@ for (const [label, makeConsole] of Object.entries(hostileConsoles)) {
     const response = await processOnce(storage);
     assert.equal(response.ok, true);
     assert.equal(storage.data[`draftOpRejected:${R}`]?.kind, 'error');
-    assert.equal(storage.keys('draftOp:').length, 0);
+    // H-SP-1 잔여(2026-12-03): 영구 오류 요청은 멱등 격리 + pending 보존(격리가 pending 보존을 대체하지 않음) — 이전 기대(pending 0건)
+    assert.equal(storage.data['draftOpRejected:r1-m1b-0002']?.kind, 'error'); // 주입이 두 요청 모두에 걸림 — 둘 다 이 회차에 격리
+    assert.deepEqual(storage.keys('draftOp:').sort(), [`draftOp:${R}`, 'draftOp:r1-m1b-0002'].sort());
   });
 }
 
