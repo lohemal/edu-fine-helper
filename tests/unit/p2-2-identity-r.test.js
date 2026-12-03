@@ -427,17 +427,24 @@ test('MISS-8/NEW-M3: 같은 requestId 로 complete·seen 만 다른 가져오기
   assert.deepEqual(added.map(item => ({ name: item.name, option: item.option, totalPrice: item.totalPrice, product: item.origin?.product })), [{ name: '[테스트] 상품', option: 'EA', totalPrice: 1000, product: 'goodscode:1' }], '품목이 draft 에 반영되지 않음');
   const done = JSON.parse(JSON.stringify(storage.data.draft.done[op.requestId]));
   const items = JSON.parse(JSON.stringify(storage.data.draft.items));
-  assert.equal((await DS.submit({ ...op, complete: false })).status, 'rejected', 'complete 차이를 같은 내용으로 봄');
-  assert.equal((await DS.submit({ ...op, seen: [] })).status, 'rejected', 'seen 차이를 같은 내용으로 봄');
-  // 두 변형: 같은 requestId·다른 내용(다른 해시) → 변형 격리(conflicting-duplicate), 원래 완료 기록·해시·품목·사용자 입력 불변
+  const v1 = await DS.submit({ ...op, complete: false });
+  const v2 = await DS.submit({ ...op, seen: [] });
+  assert.equal(v1.status, 'rejected', 'complete 차이를 같은 내용으로 봄');
+  assert.equal(v2.status, 'rejected', 'seen 차이를 같은 내용으로 봄');
+  // P-8 조건 ② rejection writer(cond3:54 P2, 2026-12-03): 이전 기대 두 변형이 done.x 에 각각 다른 해시로 격리(conflicting-duplicate)
+  //  → import 변형은 request-id-reused rejection. 내용마다 다른 rejectionId·원문 격리(kind request-id-reused) 1건씩, 원래 완료 기록 전체·품목 불변.
   const after = JSON.parse(JSON.stringify(storage.data.draft.done[op.requestId]));
-  const { x, ...kept } = after;
-  assert.deepEqual(kept, done, '원래 완료 기록(t·h·hv·s)이 바뀜');
-  assert.equal(Object.keys(x || {}).length, 2, '두 변형이 각각 다른 해시로 격리되지 않음');
-  for (const [h, variant] of Object.entries(x || {})) {
-    assert.notEqual(h, done.h, '변형 해시가 원래 해시와 같음');
-    assert.equal(variant.kind, 'conflicting-duplicate', `변형 거부 사유 ${variant.kind}`);
+  assert.deepEqual(after, done, '원래 완료 기록(t·h·hv·s)이 바뀜(변형 증거 기록 포함)');
+  for (const v of [v1, v2]) {
+    assert.equal(v.code, 'request-id-reused', `변형 거부 사유 ${v.code}`);
+    assert.equal(v.sourceRequestId, op.requestId);
+    assert.equal(storage.data.draft.done[v.rejectionId]?.rv, 'import-reject:v1', 'rejection 완료 기록 없음');
   }
+  assert.notEqual(v1.rejectionId, v2.rejectionId, '두 변형이 각각 다른 rejection 으로 기록되지 않음');
+  const quarantined = storage.keys('draftOpRejected:').map(key => storage.data[key]).filter(record => record.op?.requestId === op.requestId);
+  assert.equal(quarantined.length, 2, '두 변형 원문이 각각 격리 보존되지 않음');
+  assert.ok(quarantined.every(record => record.kind === 'request-id-reused'));
+  assert.deepEqual(storage.keys('draftOp:'), [], 'rejection 확인 뒤 pending 정리 안 됨');
   assert.deepEqual(JSON.parse(JSON.stringify(storage.data.draft.items)), items, '변형 요청으로 품목·사용자 입력이 바뀜');
 });
 

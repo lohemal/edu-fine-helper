@@ -343,9 +343,16 @@ test('P2DE-D3-1-HASH-MISMATCH 대조 (B①): 적용된 신규 형식 요청과 �
   delete disguised.seen; delete disguised.complete;
   const result = await submit(storage, DS, disguised);
   assert.equal(result.status, 'rejected', `위장 재전송: ${result.status}`);
-  const { x, ...kept } = clone(storage.data.draft.done[op.requestId]); // x = B① 변형 격리 기록(추가만 허용)
-  assert.deepEqual(kept, done, '원본 완료 기록(t·h·hv·s)이 바뀜');
-  assert.ok(x && Object.keys(x).length === 1, '위장 재전송이 변형으로 기록되지 않음');
+  // P-8 조건 ② rejection writer(cond3:54 P2, 2026-12-03): 이전 기대 done.x 에 변형 격리 1건 추가 → import 변형은 request-id-reused rejection.
+  //  원본 완료 기록은 전체가 불변(x 추가도 없음), 위장 원문은 격리(kind request-id-reused)로 보존, rejection 완료 기록은 별도 rejectionId.
+  assert.equal(result.code, 'request-id-reused', '위장 재전송이 같은 ID·다른 내용 rejection 으로 기록되지 않음');
+  assert.equal(result.sourceRequestId, op.requestId);
+  assert.deepEqual(clone(storage.data.draft.done[op.requestId]), done, '원본 완료 기록(t·h·hv·s)이 바뀜');
+  assert.equal(storage.data.draft.done[result.rejectionId]?.rv, 'import-reject:v1', 'rejection 완료 기록 없음');
+  const kept = storage.keys('draftOpRejected:').map(key => storage.data[key]).filter(record => record.op?.requestId === op.requestId);
+  assert.equal(kept.length, 1, '위장 원문 격리 보존 1건이 아님');
+  assert.equal(kept[0].kind, 'request-id-reused');
+  assert.equal(kept[0].op.seen, undefined, '격리 원문이 위장 재전송 원문이 아님');
   assert.deepEqual(clone(storage.data.draft.items), items, '품목이 바뀜');
 });
 test('P2DE-D3-1-POPUP-COMPLETE-PRODUCER (Q3·Q4): 완전 판독 근거가 있으면 팝업 요청은 seen(배열)·complete:true 를 담고 partial 은 없다(생산자는 항상 신규 형식)', async () => {

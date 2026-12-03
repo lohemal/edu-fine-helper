@@ -416,10 +416,25 @@ test('P2DE-REJECTED-NO-DUP-QUARANTINE: 같은 requestId 로 다른 내용을 두
   const DS = await storeClient(storage);
   const op = { type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 0, requestId: DS.newRequestId(), items: [plain({ id: 'x', source: '직접 추가' })] };
   assert.ok(['applied', 'duplicate'].includes((await DS.submit(op)).status));
-  const changed = { ...op, items: [plain({ id: 'y', name: '다른 내용', source: '직접 추가' })] };
-  assert.equal((await DS.submit(changed)).status, 'rejected');
-  assert.equal((await DS.submit(changed)).status, 'rejected');
+  // P-8 조건 ② rejection writer(cond3:54 P2, 2026-12-03): 이전 기대 done.x 변형 증거로 두 번째도 저장된 rejected(격리 1건) → request-id-reused rejection.
+  //  rejection 은 raw 원문 지문(createdAt 포함)에 결속되므로, "같은 원문 재전송"이 되도록 createdAt 을 고정한다(미지정이면 store 가 제출마다 새 시각을 넣어
+  //  다른 원문 = 별도 rejection). 같은 원문 재전송은 같은 rejectionId·새 쓰기 없음, 원문 격리 1건, done[sourceRequestId]·품목 불변.
+  const changed = { ...op, createdAt: '2026-11-28T00:00:00.000Z', items: [plain({ id: 'y', name: '다른 내용', source: '직접 추가' })] };
+  const doneBefore = clone(storage.data.draft.done[op.requestId]);
+  const itemsBefore = clone(storage.data.draft.items);
+  const first = await DS.submit(changed);
+  assert.equal(first.status, 'rejected');
+  assert.equal(first.code, 'request-id-reused');
+  const draftAfterFirst = clone(storage.data.draft);
+  const second = await DS.submit(changed);
+  assert.equal(second.status, 'rejected');
+  assert.equal(second.rejectionId, first.rejectionId, '같은 원문 재전송이 새 rejection 을 만듦');
+  assert.deepEqual(clone(storage.data.draft), draftAfterFirst, '같은 원문 재전송이 draft 를 다시 씀');
   assert.equal(storage.keys('draftOpRejected:').length, 1, `같은 거부 요청이 중복 격리됨: ${storage.keys('draftOpRejected:').join(', ')}`);
+  assert.equal(storage.data[storage.keys('draftOpRejected:')[0]].kind, 'request-id-reused');
+  assert.deepEqual(clone(storage.data.draft.done[op.requestId]), doneBefore, 'done[sourceRequestId] 변경');
+  assert.deepEqual(clone(storage.data.draft.items), itemsBefore, '품목 변경');
+  assert.deepEqual(storage.keys('draftOp:'), []);
 });
 
 // ---- 14-3-1 정책 ①: 신뢰 기록 없는 무메타 복원 거부, 세대 검증 ---------------------------------------------------------
@@ -626,18 +641,28 @@ test('P2DE-M2-APPLIED-THEN-VARIANTS: applied 원본 뒤 같은 requestId 의 다
   const DS = await storeClient(storage);
   const op = { type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 0, requestId: DS.newRequestId(), items: [plain({ id: 'x', source: '직접 추가' })] };
   assert.equal((await DS.submit(op)).status, 'applied');
-  const v1 = { ...op, items: [plain({ id: 'y', name: '변형1', source: '직접 추가' })] };
-  const v2 = { ...op, items: [plain({ id: 'z', name: '변형2', source: '직접 추가' })] };
-  assert.equal((await DS.submit(v1)).status, 'rejected');
-  assert.equal((await DS.submit(v1)).status, 'rejected');
-  assert.equal((await DS.submit(v2)).status, 'rejected');
+  // P-8 조건 ② rejection writer(cond3:54 P2, 2026-12-03): 이전 기대 변형별 격리 1회 + done.x 변형 증거 2건 → 변형마다 request-id-reused rejection
+  //  (원문 격리 1건·rejectionId 1개), 같은 원문 재전송은 같은 rejectionId·무쓰기, done[sourceRequestId] 는 전체 불변(x 없음).
+  //  rejection 은 raw 원문(createdAt 포함)에 결속되므로 변형 재전송이 "같은 원문"이 되도록 createdAt 을 고정한다.
+  const doneBefore = clone(storage.data.draft.done[op.requestId]);
+  const v1 = { ...op, createdAt: '2026-11-28T00:00:01.000Z', items: [plain({ id: 'y', name: '변형1', source: '직접 추가' })] };
+  const v2 = { ...op, createdAt: '2026-11-28T00:00:02.000Z', items: [plain({ id: 'z', name: '변형2', source: '직접 추가' })] };
+  const r1 = await DS.submit(v1);
+  const r1again = await DS.submit(v1);
+  const r2 = await DS.submit(v2);
+  for (const r of [r1, r1again, r2]) { assert.equal(r.status, 'rejected'); assert.equal(r.code, 'request-id-reused'); }
+  assert.equal(r1again.rejectionId, r1.rejectionId, '같은 변형 재전송이 새 rejection 을 만듦');
+  assert.notEqual(r2.rejectionId, r1.rejectionId, '다른 변형이 같은 rejection 으로 기록됨');
   const original = await DS.submit(op);
   assert.equal(original.status, 'duplicate');
   assert.equal(original.original, 'applied');
   assert.equal(storage.keys('draftOpRejected:').length, 2, `변형별 1회 격리가 아님: ${storage.keys('draftOpRejected:').join(', ')}`);
+  assert.ok(storage.keys('draftOpRejected:').every(key => storage.data[key].kind === 'request-id-reused'));
   const done = storage.data.draft.done[op.requestId];
   assert.equal(done.s, 'applied', '원본 결과가 바뀜');
-  assert.equal(Object.keys(done.x || {}).length, 2, '변형 거부 증거(done.x)가 없음');
+  assert.deepEqual(clone(done), doneBefore, '원본 완료 기록이 바뀜(변형 증거 기록 포함)');
+  for (const r of [r1, r2]) assert.equal(storage.data.draft.done[r.rejectionId]?.rv, 'import-reject:v1', 'rejection 완료 기록 없음');
+  assert.ok(!storage.data.draft.items.some(item => item.name === '변형1' || item.name === '변형2'), '변형이 적용됨');
 });
 
 // ---- DER-M3: 업그레이드 fixture ---------------------------------------------------------------------------------------
@@ -665,12 +690,19 @@ test('P2DE-UPG-DONE-NO-HV 대조(P1): hv 없는 기존 완료 기록의 같은 �
   // HEAD H-SP-1(2026-12-03, 사용자 확인 필요 — A7e(c) 승인은 HVLESS-LOST 한정): hv 없는 done 은 유효 완료 증거가 아니므로 duplicate 성공으로
   //  보지 않고(unverified) pending 원문을 보존한다. 이전 기대값 'duplicate'(P1 호환 대조). 재적용·격리 없음·done 불변 단언은 그대로 유지.
   assert.ok(!['applied', 'duplicate'].includes(result.status), result.status);
-  assert.equal(result.status, 'error');
-  assert.equal(result.unverified, true);
+  // P-8 조건 ② rejection writer(cond3:48·54, 2026-12-03): 이전 기대 error·unverified·pending 보존·격리 없음 → hashless done 의 import 는
+  //  request-replay-unverifiable rejection(원문 격리 kind = code 1건 선보존 뒤 pending 정리). 재적용 없음·done 불변 단언은 그대로.
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.code, 'request-replay-unverifiable');
   const dupId = fixture.ops.dup.requestId;
-  assert.deepEqual(storage.keys('draftOp:'), [`draftOp:${dupId}`], 'pending 원문 보존');
+  assert.equal(result.sourceRequestId, dupId);
+  assert.equal(result.itemEffect, 0);
+  assert.deepEqual(storage.keys('draftOp:'), [], 'rejection 확인 뒤 pending 정리 안 됨');
   assert.deepEqual(clone(storage.data.draft.done[dupId]), fixture.storage.draft.done[dupId], 'hv 없는 기존 완료 기록이 다시 쓰임(hv 추가·h 재계산)');
-  assert.deepEqual(storage.keys('draftOpRejected:'), []);
+  const kept = storage.keys('draftOpRejected:').map(key => storage.data[key]);
+  assert.equal(kept.length, 1, '원문 격리 보존 1건이 아님');
+  assert.equal(kept[0].kind, 'request-replay-unverifiable');
+  assert.deepEqual(clone(kept[0].op), clone(fixture.ops.dup), '격리 원문 불일치');
   assert.equal(storage.data.draft.items.filter(item => item.id === 'b').length, 1);
 });
 test('P2DE-UPG-QUEUED-RESOLVE-UNREFRESHED 대조(P1): 갱신 이력 없는 이관 기록은 세대 정보 없는 resolve 도 기존처럼 적용된다', async () => {
@@ -1053,23 +1085,33 @@ test('P2DE-N4-VARIANT-STRESS: 원문 상한(8) 뒤 A→B→A 재전송에서 A �
   const requestId = DS.newRequestId();
   const op = collideOp(requestId, '원본');
   assert.equal((await DS.submit(op)).status, 'applied');
+  const doneBefore = clone(storage.data.draft.done[requestId]);
+  const itemsBefore = clone(storage.data.draft.items);
   for (let n = 0; n < 8; n++) assert.equal((await DS.submit(collideOp(requestId, `변형-${n}`))).status, 'rejected');
   // A2 §7(사용자 승인 2026-12-03): import variant 는 원문 격리(<id>:<h>)가 확인된 경우에만 pending 을 정리하고, 원문 상한(8) 뒤 요약만 남는 변형(xs·capped)은
   //  원문이 어디에도 없으므로 pending 을 보존한다(Excel variant-pending 차단). 그 뒤 같은 requestId 의 다른 내용은 store 의 덮어쓰기 방지로 거절된다.
   //  이전 기대(요약 변형도 pending 정리 → 이후 변형의 xs·capped 계수 누적)는 조건 ② rejection writer(D) 전까지 도달하지 않는다.
+  // P-8 조건 ② rejection writer(cond3:54 P2, 2026-12-03): 이전 기대 원문 상한(8) 뒤 초과-A 는 xs 요약·pending 보존, 초과-B 는 store 덮어쓰기 거절,
+  //  done.x 8·xs 1, variant-pending 차단 → import 변형에는 x·xs·capped 계수가 없고 변형(raw 원문)마다 request-id-reused rejection(원문 격리 1건 선보존 뒤
+  //  pending 정리). A→B→A 에서 A 재전송(같은 raw — createdAt 고정)은 같은 rejectionId·새 쓰기 없음. done[requestId]·품목 불변.
   assert.equal(storage.keys('draftOp:').length, 0, '원문 격리된 변형 8건은 pending 정리');
-  assert.equal((await DS.submit(collideOp(requestId, '초과-A'))).status, 'rejected', '초과-A');
-  assert.equal(storage.keys('draftOp:').length, 1, '요약만 남는 변형(초과-A)의 pending 이 삭제됨 — 원문 소실');
-  assert.equal(storage.data[`draftOp:${requestId}`].items[0].name, '초과-A');
-  await assert.rejects(DS.submit(collideOp(requestId, '초과-B')), /덮어쓰지 않았습니다/, '보존된 변형 pending 을 다른 내용이 덮어씀');
-  assert.equal(storage.data[`draftOp:${requestId}`].items[0].name, '초과-A');
+  const fixedA = { ...collideOp(requestId, '초과-A'), createdAt: '2026-11-28T00:00:01.000Z' };
+  const fixedB = { ...collideOp(requestId, '초과-B'), createdAt: '2026-11-28T00:00:02.000Z' };
+  const rA = await DS.submit(fixedA);
+  const rB = await DS.submit(fixedB);
+  const draftAfterB = clone(storage.data.draft);
+  const rA2 = await DS.submit(fixedA);
+  for (const r of [rA, rB, rA2]) { assert.equal(r.status, 'rejected'); assert.equal(r.code, 'request-id-reused'); }
+  assert.notEqual(rA.rejectionId, rB.rejectionId, '서로 다른 변형이 같은 rejection');
+  assert.equal(rA2.rejectionId, rA.rejectionId, 'A 재전송이 새 rejection 을 만듦');
+  assert.deepEqual(clone(storage.data.draft), draftAfterB, 'A 재전송이 draft 를 다시 씀');
+  assert.equal(storage.keys('draftOp:').length, 0);
   const done = storage.data.draft.done[requestId];
   assert.equal(done.s, 'applied', '원본 결과가 바뀜');
-  assert.equal(storage.keys('draftOpRejected:').length, 8, `격리 원문 키가 상한(8)이 아님: ${storage.keys('draftOpRejected:').length}`);
-  assert.equal(Object.keys(done.x || {}).length, 8, '원문 변형 증거 x 가 8 이 아님');
-  assert.equal(Object.keys(done.xs || {}).length, 1, '요약 변형 증거(xs) 1건이 아님');
-  assert.equal(done.capped, undefined);
-  assert.ok(storage.ensureWorker().context.HelperUtils.a2.excelGate(clone(storage.data)).includes('variant-pending'), 'Excel 차단 없음');
+  assert.deepEqual(clone(done), doneBefore, '원본 완료 기록이 바뀜(x·xs·capped 계수 포함)');
+  assert.equal(storage.keys('draftOpRejected:').length, 10, `변형 원문 격리 수가 10(서로 다른 raw 수)이 아님: ${storage.keys('draftOpRejected:').length}`);
+  assert.ok(storage.keys('draftOpRejected:').every(key => storage.data[key].kind === 'request-id-reused'));
+  assert.deepEqual(clone(storage.data.draft.items), itemsBefore, '변형이 품목을 바꿈');
 });
 test('P2DE-N4-VARIANT-CAPPED: 원문 8 + digest 64 가 모두 차면 requestId 를 변형 종결(capped)로 두고, 이후 새 변형은 variant-capped·수신 횟수만, 이미 본 digest 변형은 그대로 같은 변형', async () => {
   const storage = createStorage();
@@ -1085,16 +1127,22 @@ test('P2DE-N4-VARIANT-CAPPED: 원문 8 + digest 64 가 모두 차면 requestId �
   draftNow.done[requestId].capped = { at: 't', rn: 1 };
   draftNow.done[requestId].xs = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`s256:${String(i).padStart(43, 'A')}`, { at: 't', n: 1 }]));
   await storage.set({ draft: draftNow });
+  const doneCapped = clone(storage.data.draft.done[requestId]);
   const fresh = await DS.submit(collideOp(requestId, 'v-new-1'));
   assert.equal(fresh.status, 'rejected');
-  assert.equal(fresh.kind, 'variant-capped', `종결 뒤 새 변형 kind: ${fresh.kind}`);
-  assert.equal(storage.keys('draftOp:').length, 1, 'capped 변형 pending 이 삭제됨 — 원문 소실');
+  // P-8 조건 ② rejection writer(cond3:54 P2, 2026-12-03): 이전 기대 kind variant-capped·pending 보존(원문 없음) → capped·xs 와 무관하게
+  //  request-id-reused rejection: 새 변형 원문을 격리(1건 추가)로 먼저 보존한 뒤 pending 정리, capped·xs 를 포함한 done[requestId] 는 불변, 재처리 무쓰기.
+  assert.equal(fresh.code, 'request-id-reused', `종결 뒤 새 변형 code: ${fresh.code}`);
+  assert.equal(fresh.kind, undefined);
+  assert.equal(storage.keys('draftOp:').length, 0, 'rejection 확인 뒤 pending 정리 안 됨');
   const before = clone(storage.data.draft);
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
-  assert.deepEqual(clone(storage.data.draft), before, '보존 pending 재처리가 계수를 다시 씀');
+  assert.deepEqual(clone(storage.data.draft), before, '재처리가 draft 를 다시 씀');
   const done = storage.data.draft.done[requestId];
-  assert.equal(done.capped?.rn, 1, '보존 pending 재처리로 rn 증가');
-  assert.equal(storage.keys('draftOpRejected:').length, 8);
+  assert.deepEqual(clone(done), doneCapped, 'capped 완료 기록이 바뀜');
+  assert.equal(done.capped?.rn, 1, '재처리로 rn 증가');
+  assert.equal(storage.keys('draftOpRejected:').length, 9, '새 변형 원문 격리 1건 추가가 아님');
+  assert.ok(storage.keys('draftOpRejected:').some(key => storage.data[key].kind === 'request-id-reused' && storage.data[key].op.items[0].name === 'v-new-1'), '새 변형 원문 격리 없음');
   assert.equal(done.s, 'applied');
 });
 
@@ -1582,7 +1630,11 @@ test('P2DE-B1R-N2-WATCH-TERMINAL-ONCE: watchApplied 는 저장소에만 남은 �
   const calls = [];
   DS.watchApplied(requestId, result => calls.push(result.status));
   // 요청자 검사를 거치지 않은(구버전·외부) 요청 기록 → 조정자가 invalid-payload 로 종결(객체 키 lone surrogate — B1-N3)
-  await storage.set({ [`draftOp:${requestId}`]: { type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 0, requestId, items: [{ id: 'x', name: 'x', ['\uD800k']: 1 }] } });
+  // P-8 조건 ② rejection writer(cond3:54, 2026-12-03): 이전 기대 lone surrogate 원문(SRV1 부호화 가능) → §5 경로였으나 이제 request-unreadable rejection 으로
+  //  종결된다. §5(done 없음·pending 보존·unverified 1회 통지) watcher 검증을 유지하려고 SRV1 부호화도 실패하는 원문(items 안 깊이 64 초과 중첩)으로 바꾼다.
+  let tooDeep = 1;
+  for (let i = 0; i < 70; i++) tooDeep = { d: tooDeep };
+  await storage.set({ [`draftOp:${requestId}`]: { type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 0, requestId, items: [{ id: 'x', name: 'x', extra: tooDeep }] } });
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
   await settle(storage);
   await storage.set({ unrelated: 1 });
@@ -1811,10 +1863,24 @@ test('P2DE-B1R2-N3-HVLESS-LOST: hv 없는 기존 완료 기록 — 같은 내용
   assert.equal(same.unverified, true);
   // HEAD H-SP-1(2026-12-03): 무효 done 이면 SAME 의 pending 원문이 보존된다 — 같은 requestId·다른 내용 제출은 store 의 기존
   //  덮어쓰기 방지로 거절되고(성공·데이터 변경 없음) pending 은 SAME 원문 그대로. 이전 기대값(N-2b): CHANGED 도 error·unverified 응답.
+  // P-8 조건 ② rejection writer(cond3:48·54, 2026-12-03): 이전 기대 SAME pending 보존·CHANGED 는 store 덮어쓰기 방지로 거절
+  //  → hashless done 의 import 는 request-replay-unverifiable rejection(원문 격리 선보존 뒤 pending 정리). 그래서 CHANGED 도 제출되어
+  //  내용별로 다른 rejectionId 의 rejection 이 되고(응답 유실 → unverified, 거짓 성공 없음), done[dupId]·품목은 불변.
   const dupId = fixture.ops.dup.requestId;
-  await assert.rejects(DS.submit({ ...fixture.ops.dup, items: [{ ...fixture.ops.dup.items[0], name: '다른 내용' }] }), /덮어쓰지 않았습니다/);
-  assert.deepEqual(storage.keys('draftOp:'), [`draftOp:${dupId}`], 'SAME pending 보존');
-  assert.equal(storage.data[`draftOp:${dupId}`].items[0].name, fixture.ops.dup.items[0].name, 'pending 이 다른 내용으로 덮어써짐');
+  const doneBefore = clone(storage.data.draft.done[dupId]);
+  const itemsBefore = clone(storage.data.draft.items);
+  const changedOp = { ...fixture.ops.dup, items: [{ ...fixture.ops.dup.items[0], name: '다른 내용' }] };
+  const changed = await DS.submit(changedOp);
+  assert.equal(changed.status, 'error', `다른 내용: ${changed.status}`);
+  assert.equal(changed.unverified, true);
+  assert.deepEqual(storage.keys('draftOp:'), [], 'rejection 확인 뒤 pending 정리 안 됨');
+  const kept = storage.keys('draftOpRejected:').map(key => storage.data[key]).filter(record => record.op?.requestId === dupId);
+  assert.deepEqual(kept.map(record => record.kind), ['request-replay-unverifiable', 'request-replay-unverifiable'], 'SAME·CHANGED 원문 격리 보존');
+  assert.deepEqual(kept.map(record => record.op.items[0].name).sort(), [fixture.ops.dup.items[0].name, '다른 내용'].sort());
+  const rejections = Object.values(storage.data.draft.done).filter(entry => entry?.rv === 'import-reject:v1');
+  assert.equal(new Set(rejections.map(entry => entry.rd)).size, 2, '내용별 rejection 이 각각 기록되지 않음');
+  assert.deepEqual(clone(storage.data.draft.done[dupId]), doneBefore, 'done[sourceRequestId] 변경');
+  assert.deepEqual(clone(storage.data.draft.items), itemsBefore, '품목 변경');
 });
 
 // ---- B1R-N2: watchApplied 감시 등록 전·중·후(C5) — 정확히 1회 ------------------------------------------------------

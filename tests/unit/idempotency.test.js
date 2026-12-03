@@ -79,7 +79,19 @@ for (const n of [300, 301, 1000, 1200]) {
     assert.equal(storage.data.draft.items.find(item => item.id === 'p2').name, '풀 Y');
     if (again.status === 'rejected') assert.ok(rejectedKeys(storage).length >= 1, '보관(격리) 기록 없음');
     const doneCount = Object.keys(storage.data.draft.done || {}).length;
-    assert.ok(doneCount <= 1000, `완료 기록이 무한히 늘어남 (${doneCount})`);
+    // P-8 조건 ② rejection writer(cond3:48·54 P3, 2026-12-03): 이전 기대 만료 import 는 격리 rejected(kind expired)·완료 기록 ≤ 1000
+    //  → request-expired rejection 이 done[rejectionId] 1건을 계약대로 더 쓴다(K1~K5 prune 보호 대상). 그 1건을 뺀 완료 기록은 여전히 ≤ 1000,
+    //  done[sourceRequestId](prune 됨)는 되살리지 않는다.
+    let rejectionEntries = 0;
+    if (n >= 1000) {
+      assert.equal(again.code, 'request-expired');
+      assert.equal(again.sourceRequestId, opA.requestId);
+      assert.equal(storage.data.draft.done[again.rejectionId]?.rv, 'import-reject:v1', 'rejection 완료 기록 없음');
+      assert.equal(storage.data.draft.done[opA.requestId], undefined, 'prune 된 원 요청 완료 기록을 되살림');
+      assert.deepEqual(opKeys(storage), [], 'rejection 확인 뒤 pending 정리 안 됨');
+      rejectionEntries = 1;
+    }
+    assert.ok(doneCount - rejectionEntries <= 1000, `완료 기록이 무한히 늘어남 (${doneCount})`);
   });
 }
 
@@ -143,12 +155,20 @@ test('R10-3: 오래된(만료 경계 이전) 요청과 신규 요청이 함께 �
   storage.data[`draftOp:${oldId}`] = { type: 'import', source: 'popup', requestId: oldId, createdAt: new Date(watermark - 5).toISOString(), mall: '직접 추가', baseSeq: 0, items: [product('o1', '오래된 요청 상품', '직접 추가')] };
   storage.data[`draftOp:${newId}`] = { type: 'import', source: 'popup', requestId: newId, createdAt: new Date().toISOString(), mall: '11번가', baseSeq: storage.data.draft.seq, items: [product('n1', '신규 요청 상품', '11번가')] };
   // H-SP-1 잔여(2026-12-03): 만료 import 는 조건 ② rejection writer 전까지 멱등 격리 + 원문 pending 보존 — 이전 기대(pending 0건)
-  await drainExcept(storage, [`draftOp:${oldId}`]);
+  // P-8 조건 ② rejection writer(cond3:54 P3, 2026-12-03): 이전 기대 oldId pending 보존·격리 kind expired → request-expired rejection:
+  //  원문을 격리(kind request-expired)로 먼저 보존하고 rejection W2 readback 뒤에만 pending 정리(대기 0건), done[oldId] 는 만들지 않는다.
+  const oldRaw = JSON.parse(JSON.stringify(storage.data[`draftOp:${oldId}`]));
+  await drainExcept(storage, []);
   assert.ok(names(storage).includes('신규 요청 상품'));
   assert.ok(!names(storage).includes('오래된 요청 상품'), '처리 여부를 증명할 수 없는 오래된 요청을 신규로 추정해 적용');
-  const quarantined = rejectedKeys(storage).map(key => storage.data[key]).find(entry => entry.op.requestId === oldId);
-  assert.ok(quarantined, '오래된 요청을 보관하지 않음');
-  assert.equal(quarantined.kind, 'expired');
+  const quarantined = rejectedKeys(storage).map(key => storage.data[key]).filter(entry => entry.op.requestId === oldId);
+  assert.equal(quarantined.length, 1, '오래된 요청 원문 보관 1건이 아님');
+  assert.equal(quarantined[0].kind, 'request-expired');
+  assert.deepEqual(JSON.parse(JSON.stringify(quarantined[0].op)), oldRaw, '보관 원문 불일치');
+  assert.equal(storage.data.draft.done[oldId], undefined, '만료 요청의 done[sourceRequestId] 생성');
+  const status = storage.data.draft.importStatus['(unknown)'];
+  assert.equal(status?.code, 'request-expired');
+  assert.equal(status.sourceRequestId, oldId);
   assert.equal((await DS.queueStatus()).quarantined >= 1, true, '보관 요청 건수 안내 없음');
 });
 

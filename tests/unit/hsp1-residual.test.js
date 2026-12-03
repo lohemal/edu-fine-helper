@@ -27,6 +27,8 @@ const U = storage => storage.ensureWorker().context.HelperUtils;
 const unknownOp = (extra = {}) => ({ type: 'mystery', source: 'editor', requestId: R, createdAt: '2026-11-28T00:00:00.000Z', ...extra });
 const brokenPatch = (extra = {}) => ({ type: 'patch', source: 'editor', requestId: R, createdAt: '2026-11-28T00:00:00.000Z', baseSeq: 0, changes: 5, ...extra });
 const importOp = (extra = {}) => ({ type: 'import', source: 'popup', requestId: R, createdAt: '2026-11-28T00:00:00.000Z', mall: '11번가', baseSeq: 0, items: [{ name: '합성', quantity: 1, totalPrice: 1000 }], ...extra });
+// canon·SRV1 모두 부호화할 수 없는 원문(items 안 깊이 64 초과 중첩 — too-deep): 조건 ② rejection ID 를 만들 수 없어 §5 경로(done 없음·pending 보존·status error)
+const tooDeep = n => { let value = 1; for (let i = 0; i < n; i++) value = { d: value }; return value; };
 
 // ==== quarantine 멱등화 + pending 보존 =================================================================
 for (const [label, make, kind, extraDraft] of [
@@ -34,6 +36,43 @@ for (const [label, make, kind, extraDraft] of [
   ['비-storage 영구 오류', brokenPatch, 'error', {}],
   ['만료 import(watermark)', importOp, 'expired', { doneWatermark: Date.parse('2030-01-01T00:00:00.000Z') }]
 ]) {
+  // P-8 조건 ② rejection writer(cond3:48·54 P3, 2026-12-03): 이전 기대 만료 import 도 격리(kind expired) + pending 보존 → request-expired rejection
+  //  (원문 멱등 격리 kind request-expired 선보존 → rejection W2 readback 뒤 pending 정리, 같은 원문 재도착은 같은 rejected·무쓰기). 비-import 두 경로는 그대로.
+  if (make === importOp) {
+    test(`H-SP-1 잔여 ${label}: 격리 기록 1건(멱등) + pending 원문 보존, 여러 회차에도 격리 기록이 늘지 않음, 성공 아님, Excel 차단`, async () => {
+      const storage = await storageWithOp(make(), extraDraft);
+      const before = snapshot(storage.data[opKey(R)]);
+      const itemsBefore = snapshot(storage.data.draft.items);
+      const seqBefore = storage.data.draft.seq ?? 0; // 원본 draft 에 seq 가 없으면 0 으로 본다(writer 와 같은 규칙)
+      const response = await apply(storage, R);
+      assert.ok(!['applied', 'duplicate'].includes(response.result.status), response.result.status);
+      assert.equal(response.result.status, 'rejected');
+      assert.equal(response.result.code, 'request-expired');
+      assert.equal(response.result.sourceRequestId, R);
+      assert.equal(response.result.itemEffect, 0);
+      for (let i = 0; i < 3; i++) await processAll(storage);
+      const keys = rejectedKeys(storage);
+      assert.equal(keys.length, 1, `격리 기록 수 ${keys.length}`);
+      assert.equal(storage.data[keys[0]].kind, 'request-expired');
+      assert.deepEqual(snapshot(storage.data[keys[0]].op), before, '격리 원문 불일치');
+      assert.deepEqual(storage.keys('draftOp:'), [], 'rejection 확인 뒤 pending 정리 안 됨');
+      assert.deepEqual(snapshot(storage.data.draft.items), itemsBefore);
+      assert.equal(storage.data.draft.done[R], undefined, 'done[sourceRequestId] 생성');
+      assert.equal(storage.data.draft.seq, seqBefore + 1, '여러 회차에 seq 가 다시 증가');
+      assert.equal(storage.data.draft.done[response.result.rejectionId]?.rv, 'import-reject:v1');
+      assert.equal(storage.data.draft.importStatus['11번가'].requestId, response.result.rejectionId);
+      const draftBefore = snapshot(storage.data.draft);
+      storage.data[opKey(R)] = before;
+      storage.worker.kill();
+      const again = await apply(storage, R);
+      assert.equal(again.result.status, 'rejected');
+      assert.equal(again.result.rejectionId, response.result.rejectionId);
+      assert.deepEqual(snapshot(storage.data.draft), draftBefore, '재도착에 새 쓰기');
+      assert.deepEqual(rejectedKeys(storage), keys, '재도착에 격리 기록 증가');
+      storage.worker.kill();
+    });
+    continue;
+  }
   test(`H-SP-1 잔여 ${label}: 격리 기록 1건(멱등) + pending 원문 보존, 여러 회차에도 격리 기록이 늘지 않음, 성공 아님, Excel 차단`, async () => {
     const storage = await storageWithOp(make(), extraDraft);
     const before = snapshot(storage.data[opKey(R)]);
@@ -82,17 +121,48 @@ test('H-SP-1 quarantine 멱등화: 같은 요청의 기존 격리 후보가 손�
 });
 
 // ==== 판독 불가(canonical 실패) — §5 ===================================================================
+// P-8 조건 ② rejection writer(cond3:54 P1, 2026-12-03): 이전 기대 짝 없는 서로게이트 키 원문 → §5(error·pending 보존). 이 원문은 SRV1 로 부호화되므로
+//  이제 request-unreadable rejection(아래 별도 시험). §5 경로 검증은 SRV1 부호화도 실패하는 원문(too-deep)으로 바꿔 같은 단언을 유지한다.
 test('H-SP-1 잔여 판독 불가(객체 키 짝 없는 서로게이트): ID·done 생성 없이 pending 보존, status error, 원문 격리 사본 1건(멱등), Excel 차단', async () => {
-  const op = importOp({ items: [{ name: 'x', quantity: 1, totalPrice: 1000, ['\uD800k']: 1 }] });
+  const op = importOp({ items: [{ name: 'x', quantity: 1, totalPrice: 1000, extra: tooDeep(70) }] });
   const storage = await storageWithOp(op);
   const response = await apply(storage, R);
   assert.equal(response.result.status, 'error');
+  assert.equal(storage.data[`draftOpRejected:${R}:invalid-payload`]?.kind, 'invalid-payload', '§5 고정 key 격리 사본 없음');
   for (let i = 0; i < 2; i++) await processAll(storage);
   assert.equal(storage.data.draft.done?.[R], undefined, 'done 생성(임의 종결)');
   assert.deepEqual(storage.keys('draftOp:'), [opKey(R)]);
   assert.equal(rejectedKeys(storage).length, 1);
   assert.equal(Object.keys(storage.data.draft.unverifiableRequests || {}).length, 0, '임의 ID 생성');
   assert.ok(U(storage).a2.excelGate(snapshot(storage.data)).includes('quarantined-pending'));
+  storage.worker.kill();
+});
+
+test('H-SP-1 잔여 판독 불가(짝 없는 서로게이트, SRV1 부호화 가능) — P-8 조건 ② request-unreadable rejection: 원문 격리 선보존 뒤 pending 정리, done[sourceRequestId] 없음, 재도착 무쓰기', async () => {
+  const op = importOp({ items: [{ name: 'x', quantity: 1, totalPrice: 1000, ['\uD800k']: 1 }] });
+  const storage = await storageWithOp(op);
+  const itemsBefore = snapshot(storage.data.draft.items);
+  const response = await apply(storage, R);
+  assert.equal(response.result.status, 'rejected');
+  assert.equal(response.result.code, 'request-unreadable');
+  assert.equal(response.result.sourceRequestId, R);
+  assert.equal(response.result.itemEffect, 0);
+  assert.equal(response.result.kind, undefined);
+  const keys = rejectedKeys(storage);
+  assert.equal(keys.length, 1);
+  assert.equal(storage.data[keys[0]].kind, 'request-unreadable');
+  assert.equal(JSON.stringify(storage.data[keys[0]].op), JSON.stringify(op), '격리 원문 불일치');
+  assert.deepEqual(storage.keys('draftOp:'), []);
+  assert.equal(storage.data.draft.done?.[R], undefined, 'done[sourceRequestId] 생성');
+  assert.deepEqual(snapshot(storage.data.draft.items), itemsBefore);
+  assert.equal(storage.data.draft.importStatus['11번가'].code, 'request-unreadable');
+  const draftBefore = snapshot(storage.data.draft);
+  storage.data[opKey(R)] = op;
+  storage.worker.kill();
+  const again = await apply(storage, R);
+  assert.equal(again.result.rejectionId, response.result.rejectionId);
+  assert.deepEqual(snapshot(storage.data.draft), draftBefore, '재도착에 새 쓰기');
+  assert.deepEqual(rejectedKeys(storage), keys);
   storage.worker.kill();
 });
 
@@ -142,7 +212,9 @@ test('H-SP-1 잔여 requeue: 같은 requestId 의 다른 원문 pending 이 있�
 
 // ==== 요청 단위 오류는 회차를 막지 않는다(cond3:48 "다른 정상 요청의 처리는 계속") =============================
 test('H-SP-1 잔여: 판독 불가 요청이 대기열 앞에 있어도 뒤의 정상 요청은 같은 회차에 적용되고 재시도 예약·blocked 상태가 없다', async () => {
-  const bad = importOp({ createdAt: '2026-11-27T00:00:00.000Z', items: [{ name: 'x', quantity: 1, totalPrice: 1000, ['\uD800k']: 1 }] });
+  // P-8 조건 ② rejection writer(cond3:54, 2026-12-03): 이전 기대 짝 없는 서로게이트 원문(이제 request-unreadable 로 종결·pending 정리) → §5 error 경로를
+  //  유지하는 SRV1 부호화 불가 원문(too-deep)으로 바꿔 "요청 단위 오류가 회차를 막지 않음"을 그대로 검증한다.
+  const bad = importOp({ createdAt: '2026-11-27T00:00:00.000Z', items: [{ name: 'x', quantity: 1, totalPrice: 1000, extra: tooDeep(70) }] });
   const storage = await storageWithOp(bad);
   const R2 = 'r1-hspres-0002';
   storage.data[opKey(R2)] = { type: 'patch', source: 'editor', requestId: R2, createdAt: '2026-11-28T00:00:00.000Z', baseSeq: 0, changes: [{ id: 'p1', item: { ...P1_ITEMS()[0], name: '뒤 요청' }, baseRev: 0 }] };

@@ -22,7 +22,11 @@ async function storeClient(storage) {
   const popup = await openPopup(storage, { ok: true, mall: 'G마켓', items: [] });
   return popup.window.DraftStore;
 }
-const unreadable = id => ({ type: 'import', source: 'popup', mall: '11번가', baseSeq: 0, requestId: id, createdAt: '2026-11-28T00:00:00.000Z', items: [{ id: 'x', name: 'x', ['\uD800k']: 1 }] });
+// P-8 조건 ② rejection writer(cond3:54, 2026-12-03): 이전 기대 짝 없는 서로게이트 키 원문(SRV1 로는 부호화 가능) → §5 격리 경로였으나 이제 그 원문은
+//  request-unreadable rejection 으로 종결된다. §4 watcher(§5 경로: done 없음·pending 보존·고정 key 격리)를 계속 검증하려고 SRV1 부호화도 실패하는
+//  원문(items 안 깊이 64 초과 중첩 — canon·SRV1 모두 too-deep)으로 바꾼다.
+const tooDeep = n => { let value = 1; for (let i = 0; i < n; i++) value = { d: value }; return value; };
+const unreadable = id => ({ type: 'import', source: 'popup', mall: '11번가', baseSeq: 0, requestId: id, createdAt: '2026-11-28T00:00:00.000Z', items: [{ id: 'x', name: 'x', extra: tooDeep(70) }] });
 test('§4 watcher: 외부에서 기록된 판독 불가 요청을 기다리면 격리 기록이 생길 때 unverified 오류 1회 통지, 성공 아님, pending 보존', async () => {
   const storage = createStorage(seedDraft(P1_ITEMS()));
   const DS = await storeClient(storage);
@@ -39,6 +43,8 @@ test('§4 watcher: 외부에서 기록된 판독 불가 요청을 기다리면 �
   assert.equal(calls[0].unverified, true);
   assert.equal(calls[0].requestId, requestId);
   assert.deepEqual(storage.keys('draftOp:'), [opKey(requestId)]);
+  assert.ok(!storage.data.draft.done?.[requestId], '판독 불가 요청에 done 생성');
+  assert.ok(storage.data[`draftOpRejected:${requestId}:invalid-payload`], '§5 고정 key 격리 사본 없음');
 });
 test('§4 watcher: 다른 requestId 의 판독 불가 격리 기록에는 통지하지 않는다', async () => {
   const storage = createStorage(seedDraft(P1_ITEMS()));
@@ -131,9 +137,21 @@ test('§7 import variant: 원문이 격리 기록으로 보존(readback 확인)�
 test('§7 import variant: 요약만 남는 경우(capped)에는 원문이 어디에도 없으므로 pending 보존·Excel 차단', async () => {
   const storage = await importVariantStorage('요약만', done => { done.capped = { at: 't', rn: 1 }; });
   const before = snapshot(storage.data[opKey(R)]);
-  await apply(storage, R);
-  assert.deepEqual(snapshot(storage.data[opKey(R)]), before, 'capped import variant pending 삭제(원문 소실)');
-  assert.ok(U(storage).a2.excelGate(snapshot(storage.data)).includes('variant-pending'));
+  const doneBefore = snapshot(storage.data.draft.done[R]);
+  const itemsBefore = snapshot(storage.data.draft.items);
+  const response = await apply(storage, R);
+  // P-8 조건 ② rejection writer(cond3:54, 2026-12-03): 이전 기대 capped 요약만·pending 보존·variant-pending 차단 → import 변형은 done.capped 와 무관하게
+  //  request-id-reused rejection. 원문은 격리 기록(kind request-id-reused)으로 먼저 보존된 뒤에만 pending 정리, done[R](capped 포함)·품목 불변, 성공 아님.
+  assert.equal(response.result.status, 'rejected');
+  assert.equal(response.result.code, 'request-id-reused');
+  assert.equal(response.result.sourceRequestId, R);
+  const kept = storage.keys('draftOpRejected:').map(key => storage.data[key]).filter(record => JSON.stringify(record.op) === JSON.stringify(before));
+  assert.equal(kept.length, 1, '격리 원문 1건이어야 함');
+  assert.equal(kept[0].kind, 'request-id-reused');
+  assert.equal(storage.keys('draftOp:').length, 0);
+  assert.deepEqual(snapshot(storage.data.draft.done[R]), doneBefore, 'done[sourceRequestId] 변경');
+  assert.deepEqual(snapshot(storage.data.draft.items), itemsBefore, '품목 변경');
+  assert.ok(storage.data.draft.done[response.result.rejectionId], 'rejection 완료 기록 없음');
   storage.worker.kill();
 });
 test('§7 import variant: 원문 격리 쓰기가 실패하면 pending 보존', async () => {

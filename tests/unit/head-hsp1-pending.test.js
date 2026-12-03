@@ -178,15 +178,28 @@ for (const [label, mutate] of [['SAME(같은 내용)', op => op], ['CHANGED(다�
     const DS = await lostResponsePopup(storage);
     const op = mutate(fixture.ops.dup);
     const result = await DS.submit(op);
+    // 응답 유실 — store 는 sourceRequestId 로 rejection 을 회수하지 않으므로 성공이 아닌 unverified 그대로(거짓 성공 없음)
     assert.equal(result.status, 'error');
     assert.equal(result.unverified, true);
-    assert.deepEqual(storage.keys('draftOp:'), [opKey(id)], 'pending 삭제');
-    assert.equal(storage.data[opKey(id)].requestId, id);
-    assert.deepEqual(snapshot(storage.data[opKey(id)].items), snapshot(op.items), 'pending 원문 내용 불일치');
+    // P-8 조건 ② rejection writer(cond3:48·54, 2026-12-03): 이전 기대 pending 원문 유지·격리 기록 없음·seq 불변(writer 전 보존)
+    //  → hashless done 의 import 는 request-replay-unverifiable rejection: 원문을 멱등 격리(kind = code)로 먼저 보존한 뒤 pending 정리,
+    //  importStatus['(unknown)']·done[rejectionId] 한 W2(seq +1), done[sourceRequestId]·품목 불변.
+    assert.deepEqual(storage.keys('draftOp:'), [], 'rejection 확인 뒤 pending 정리 안 됨');
+    const added = storage.keys('draftOpRejected:').filter(key => !rejectedBefore.includes(key));
+    assert.equal(added.length, 1, `원문 격리 기록 ${added.length}건`);
+    assert.equal(storage.data[added[0]].kind, 'request-replay-unverifiable');
+    assert.equal(storage.data[added[0]].op.requestId, id);
+    assert.deepEqual(snapshot(storage.data[added[0]].op.items), snapshot(op.items), '격리 원문 내용 불일치');
     assert.deepEqual(snapshot(storage.data.draft.done[id]), doneBefore, 'done 변경');
     assert.deepEqual(snapshot(storage.data.draft.items), itemsBefore, '품목 변경');
-    assert.equal(storage.data.draft.seq, seqBefore);
-    assert.deepEqual(storage.keys('draftOpRejected:'), rejectedBefore, '격리 기록으로 대체');
+    assert.equal(storage.data.draft.seq, seqBefore + 1);
+    const status = storage.data.draft.importStatus['(unknown)'];
+    assert.equal(status.state, 'unsupported');
+    assert.equal(status.code, 'request-replay-unverifiable');
+    assert.equal(status.itemEffect, 0);
+    assert.equal(status.sourceRequestId, id);
+    assert.equal(status.seq, seqBefore + 1);
+    assert.equal(storage.data.draft.done[status.requestId]?.s, 'applied', 'rejection 완료 기록 없음');
   });
 }
 
