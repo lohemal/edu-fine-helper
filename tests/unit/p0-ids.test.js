@@ -30,7 +30,8 @@ const RAW_PATCH_PHASE1 = { ...RAW_PATCH, phase1: { hv: 2, h: 's256:' + 'A'.repea
 const RAW_IMPORT = { type: 'import', source: 'popup', mall: 'G마켓', baseSeq: 0, items: [{ name: '테스트', quantity: 1, totalPrice: 1000 }], requestId: 'r1-mih3k2a0-1b2c3d4e-0000-4000-8000-000000000002', createdAt: '2026-11-29T00:00:00.000Z' };
 const V = {
   srdNonImport: 's256:GkYL20fElnsy5mlsein7PNhOi7FuWSzmA4U5iMfyouI',
-  srdNonImportWithPhase1: 's256:ggynInPkGDjeSpKf6PmvuTkh-S_9Owc666MAu884HKk',
+  // CR-GAP12(사용자 결정 2026-12-03, 선택지 (b)): rawOp own key phase1 제외 → phase1 포함 vector 는 srdNonImport 와 같다(이전 후보값 s256:ggynInPk…HKk 는 rawOp 그대로 기준).
+  srdNonImportWithPhase1: 's256:GkYL20fElnsy5mlsein7PNhOi7FuWSzmA4U5iMfyouI',
   srdImport: 's256:Jm1c3u7jVBTxHqkLRqcxRs6h7M9C9DNsljv1tvWZQvE',
   blockerId: 'request-unverifiable:v1:GHdfxRkejOMz1bjyxE9eC5R0LNGb1vCDXSf6ys0Ngok',
   rejection: {
@@ -98,14 +99,107 @@ test('P0-ID sourceRequestDigest: SRV1 수용 밖 rawOp(NaN·undefined 값·교�
   assert.equal(r.ok, false);
   assert.ok(U.srv1.ERROR_CODES.includes(r.code) || r.code === 'invalid-input', r.code);
 });
-test('P0-ID GAP-12 결정성: 같은 rawOp 반복·키 삽입 순서 무관 동일, phase1 유무는 digest 를 바꾼다(계약 문언 rawOp 그대로 — writer 사용 전 결정 필요)', () => {
+// CR-GAP12: 이전 기대(phase1 유무가 digest 를 바꿈)는 계약 문언 rawOp 그대로 기준 — 사용자 결정 (b)로 phase1 제외, 기대 반전.
+test('P0-ID GAP-12 결정성: 같은 rawOp 반복·키 삽입 순서 무관 동일, phase1 유무와 무관(CR-GAP12 — own key phase1 제외)', () => {
   const first = P().sourceRequestDigest(inRealm(RAW_PATCH)).digest;
   for (let i = 0; i < 5; i++) assert.equal(P().sourceRequestDigest(inRealm(RAW_PATCH)).digest, first);
   const reordered = Object.fromEntries(Object.entries(RAW_PATCH).reverse());
   assert.equal(P().sourceRequestDigest(inRealm(reordered)).digest, first);
   const withPhase1 = P().sourceRequestDigest(inRealm(RAW_PATCH_PHASE1)).digest;
   assert.equal(withPhase1, V.srdNonImportWithPhase1);
-  assert.notEqual(withPhase1, first);
+  assert.equal(withPhase1, first);
+});
+// ---- CR-GAP12 필수 시험 1~6 ----
+const RAW_IMPORT_PHASE1 = { ...RAW_IMPORT, phase1: { hv: 2, h: 's256:' + 'B'.repeat(43) } };
+test('CR-GAP12 #1: R0 와 phase1 이 추가된 R1 의 sourceRequestDigest·blockerId·rejectionId 가 일치(비-import·import 양쪽)', () => {
+  for (const type of NON_IMPORT) {
+    const r0 = P().sourceRequestDigest(inRealm({ ...RAW_PATCH, type })).digest;
+    const r1 = P().sourceRequestDigest(inRealm({ ...RAW_PATCH_PHASE1, type })).digest;
+    assert.match(r0, DIGEST_RE); assert.equal(r1, r0, type);
+    assert.equal(P().blockerId(blockerInput({ opType: type, sourceRequestDigest: r1 })).id, P().blockerId(blockerInput({ opType: type, sourceRequestDigest: r0 })).id, type);
+  }
+  const i0 = P().sourceRequestDigest(inRealm(RAW_IMPORT)).digest;
+  const i1 = P().sourceRequestDigest(inRealm(RAW_IMPORT_PHASE1)).digest;
+  assert.equal(i0, V.srdImport); assert.equal(i1, i0);
+  for (const code of REJECT_CODES) assert.equal(P().rejectionId(rejectionInput({ code, sourceRequestDigest: i1 })).id, V.rejection[code], code);
+});
+test('CR-GAP12 #2: phase1 값만 달라도(다른 h·hv·형식 밖 값·null·배열·중첩) ID 동일', () => {
+  const base = P().sourceRequestDigest(inRealm(RAW_PATCH)).digest;
+  for (const phase1 of [{ hv: 2, h: 's256:' + 'Z'.repeat(43) }, { hv: 1, h: 'abc' }, null, 0, 'x', [], [1, 2], { nested: { deep: [1, { a: 'b' }] } }, {}])
+    assert.equal(P().sourceRequestDigest(inRealm({ ...RAW_PATCH, phase1 })).digest, base, JSON.stringify(phase1));
+  // SRV1 이 원래 거부할 값(NaN·undefined)도 phase1 안이면 무시
+  const nanPhase1 = inRealm(RAW_PATCH); nanPhase1.phase1 = { hv: NaN, h: undefined };
+  assert.equal(P().sourceRequestDigest(nanPhase1).digest, base);
+});
+test('CR-GAP12 #3: 다른 실제 요청 필드가 다르면 ID 구별(phase1 외 필드는 원문 그대로 — createdAt·requestId·source·baseSeq·changes·미지 필드·이름이 비슷한 키)', () => {
+  const base = P().sourceRequestDigest(inRealm(RAW_PATCH_PHASE1)).digest;
+  const variants = [
+    { ...RAW_PATCH_PHASE1, createdAt: '2026-11-29T00:00:00.001Z' },
+    { ...RAW_PATCH_PHASE1, requestId: RAW_PATCH.requestId.replace(/1$/, '2') },
+    { ...RAW_PATCH_PHASE1, source: 'popup' },
+    { ...RAW_PATCH_PHASE1, baseSeq: 4 },
+    { ...RAW_PATCH_PHASE1, changes: [{ ...RAW_PATCH.changes[0], baseRev: 2 }] },
+    { ...RAW_PATCH_PHASE1, extra: 1 },
+    { ...RAW_PATCH_PHASE1, phase2: { hv: 2 } },
+    { ...RAW_PATCH_PHASE1, Phase1: { hv: 2 } },
+    { ...RAW_PATCH_PHASE1, phase1_: 1 }
+  ];
+  const seen = new Set([base]);
+  for (const [index, op] of variants.entries()) {
+    const d = P().sourceRequestDigest(inRealm(op)).digest;
+    assert.match(d, DIGEST_RE, 'variant ' + index);
+    assert.ok(!seen.has(d), 'variant ' + index + ' 가 구별되지 않음');
+    seen.add(d);
+  }
+  // 중첩된 phase1(최상위 own key 아님)은 제외하지 않는다
+  const nested = { ...RAW_PATCH, changes: [{ ...RAW_PATCH.changes[0], phase1: { hv: 2 } }] };
+  assert.notEqual(P().sourceRequestDigest(inRealm(nested)).digest, P().sourceRequestDigest(inRealm(RAW_PATCH)).digest);
+});
+test('CR-GAP12 #4: 같은 비-import 요청은 R0·R1(phase1 전후)·phase1 값 변화 어디서 계산해도 blockerId 가 하나(중복 blocker 키 생성 불가)', () => {
+  const ids = new Set();
+  for (const op of [RAW_PATCH, RAW_PATCH_PHASE1, { ...RAW_PATCH, phase1: { hv: 2, h: 's256:' + 'C'.repeat(43) } }]) {
+    const srd = P().sourceRequestDigest(inRealm(op));
+    assert.equal(srd.ok, true);
+    ids.add(P().blockerId(blockerInput({ sourceRequestDigest: srd.digest })).id);
+  }
+  assert.deepEqual([...ids], [V.blockerId]);
+});
+test('CR-GAP12 #5: 같은 import 요청은 R0·R1 어디서 계산해도 code 별 rejectionId 가 하나(중복 rejection 키 생성 불가)', () => {
+  for (const code of REJECT_CODES) {
+    const ids = new Set();
+    for (const op of [RAW_IMPORT, RAW_IMPORT_PHASE1, { ...RAW_IMPORT, phase1: null }])
+      ids.add(P().rejectionId(rejectionInput({ code, sourceRequestDigest: P().sourceRequestDigest(inRealm(op)).digest })).id);
+    assert.deepEqual([...ids], [V.rejection[code]], code);
+  }
+});
+test('CR-GAP12 #6: phase1 이 accessor 면 getter 미실행 invalid-input, 그 밖 손상 입력은 phase1 제외 뒤에도 fail-closed·입력 원문 불변', () => {
+  for (const base of [RAW_PATCH, RAW_IMPORT]) {
+    let calls = 0;
+    const acc = inRealm(base);
+    vm.runInContext('(o, f) => Object.defineProperty(o, "phase1", { get: f, enumerable: true })', realm)(acc, () => { calls++; return { hv: 2 }; });
+    assert.deepEqual(plain(P().sourceRequestDigest(acc)), { ok: false, code: 'invalid-input' });
+    assert.equal(calls, 0);
+  }
+  // phase1 이외 필드의 accessor·NaN·심볼 키·비열거는 SRV1 code 그대로(phase1 제외 사본이 이를 가리지 않음)
+  let otherCalls = 0;
+  const otherAcc = inRealm(RAW_PATCH_PHASE1);
+  vm.runInContext('(o, f) => Object.defineProperty(o, "baseSeq", { get: f, enumerable: true })', realm)(otherAcc, () => { otherCalls++; return 3; });
+  assert.deepEqual(plain(P().sourceRequestDigest(otherAcc)), { ok: false, code: 'accessor' });
+  assert.equal(otherCalls, 0);
+  const nan = inRealm(RAW_PATCH_PHASE1); nan.baseSeq = NaN;
+  assert.deepEqual(plain(P().sourceRequestDigest(nan)), { ok: false, code: 'non-finite-number' });
+  const sym = inRealm(RAW_PATCH_PHASE1); vm.runInContext('o => { o[Symbol("s")] = 1; }', realm)(sym);
+  assert.deepEqual(plain(P().sourceRequestDigest(sym)), { ok: false, code: 'symbol-key' });
+  const hidden = inRealm(RAW_PATCH_PHASE1); vm.runInContext('o => Object.defineProperty(o, "secret", { value: 1, enumerable: false })', realm)(hidden);
+  assert.deepEqual(plain(P().sourceRequestDigest(hidden)), { ok: false, code: 'non-enumerable' });
+  const foreign = { ...RAW_PATCH_PHASE1 }; // codec realm 밖 평범 객체 — phase1 제외 사본도 같은 prototype 유지
+  const r = P().sourceRequestDigest(foreign);
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'non-plain-object');
+  const op = inRealm(RAW_PATCH_PHASE1); const before = JSON.stringify(op);
+  P().sourceRequestDigest(op);
+  assert.equal(JSON.stringify(op), before);
+  assert.ok(Object.prototype.hasOwnProperty.call(op, 'phase1'), '입력 원문의 phase1 이 지워짐');
 });
 
 // ==== blockerId ====================================================================================
@@ -190,10 +284,12 @@ test('P0-ID 충돌 분리: blockerId·rejectionId·digest 는 접두가 서로 �
   const sameSrc = P().rejectionId(rejectionInput({ sourceRequestId: RAW_PATCH.requestId, sourceRequestDigest: V.srdNonImport })).id;
   assert.notEqual(sameSrc.slice('import-reject:v1:'.length), b.slice('request-unverifiable:v1:'.length));
 });
-test('P0-ID GAP-12 전파: phase1 유무로 sourceRequestDigest 가 다르면 blockerId 도 달라진다(같은 논리 요청의 중복 ID 위험 — writer 사용 경계 필요)', () => {
+// CR-GAP12: 이전 기대(phase1 유무로 blockerId 가 달라짐)를 반전 — 같은 논리 요청은 하나의 blockerId.
+test('P0-ID GAP-12 전파: phase1 유무와 무관하게 blockerId 가 같다(CR-GAP12)', () => {
   const withoutPhase1 = P().blockerId(blockerInput({ sourceRequestDigest: P().sourceRequestDigest(inRealm(RAW_PATCH)).digest })).id;
   const withPhase1 = P().blockerId(blockerInput({ sourceRequestDigest: P().sourceRequestDigest(inRealm(RAW_PATCH_PHASE1)).digest })).id;
-  assert.notEqual(withoutPhase1, withPhase1);
+  assert.equal(withoutPhase1, withPhase1);
+  assert.equal(withPhase1, V.blockerId);
 });
 test('P0-ID 순수성: 함수 호출이 입력 객체를 바꾸지 않는다', () => {
   const op = inRealm(RAW_PATCH); const before = JSON.stringify(op);
