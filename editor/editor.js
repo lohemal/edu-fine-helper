@@ -353,7 +353,7 @@ let exportPending = false; // 확인 창이 열려 있고 사용자의 명시적
 let exportC1Key = null; // 확인 창을 띄운 C1 snapshot 품목 목록(canonical)
 let exportC1Q3 = null; // 확인 창을 띄운 C1 snapshot 의 Q3 승인 대상(incomplete-confirmed 세대 + draft seq) — 그 시도에만 쓰고 소비
 function writeExcel(items) {
-  if (exportLocked) return;
+  if (exportLocked) return false;
   exportLocked = true;
   $('exportBtn').disabled = true;
   setTimeout(() => { exportLocked = false; $('exportBtn').disabled = false; }, 1500);
@@ -366,6 +366,28 @@ function writeExcel(items) {
   }
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '품목내역');
   XLSX.writeFile(wb, `에듀파인_품의업로드_${new Date().toISOString().slice(0,10)}.xlsx`);
+  return true;
+}
+// ---- P2-2e2 Excel 재확인(사용자 결정 ② 2026-11-17, §14-3-9; 2026-12-04 승인 C) ----
+//  C2: 파일을 만들기 직전 저장소를 다시 읽어 C1(행을 만든 snapshot)과 품목·일부 미확인 세대가 같을 때만 그 C2 snapshot 으로 만든다.
+//  다르면 파일 없이 "바뀌었습니다 — 다시 확인할까요?"를 묻고, 승인하면 처음(C1)부터 다시 확인한다. 재확인은 최대 3회 — 그 뒤에도 바뀌면 중단·안내.
+//  C3: 파일을 만든 직후 한 번 더 읽어 바뀌었으면 "변경 전 목록으로 만든 파일" 경고(제공 뒤 변경은 막을 수 없음 — W1 을 보장하지 않는다).
+const EXPORT_RECHECK_MAX = 3;
+const sameExportSnapshot = (a, b) => !a.blocked && !b.blocked && (a.q3 || null) === (b.q3 || null) && itemsKey(a.items) !== null && itemsKey(a.items) === itemsKey(b.items);
+async function recheckOrStop(recheck) {
+  if (recheck >= EXPORT_RECHECK_MAX) return alert('Excel을 만드는 동안 저장된 목록이 계속 바뀌어 Excel 생성을 중단했습니다. 다른 창의 편집·가져오기가 끝난 뒤 다시 시도해 주세요.');
+  if (!confirm('Excel을 만드는 동안 저장된 목록이 바뀌었습니다. 바뀌기 전 목록으로는 파일을 만들지 않았습니다. 바뀐 목록으로 다시 확인할까요?')) return;
+  return exportExcel(recheck + 1);
+}
+async function excelAfterProvide(provided) {
+  const c3 = await excelSnapshot();
+  if (!sameExportSnapshot(provided, c3)) alert('Excel 파일을 만든 직후 저장된 목록이 바뀌었습니다. 받은 파일은 변경 전 목록입니다. 최신 목록이 필요하면 Excel 만들기를 다시 눌러 주세요.');
+}
+async function provideExcel(c1, recheck) {
+  const c2 = await excelSnapshot(); // C2 — 제공 직전
+  if (c2.blocked) return alert(c2.blocked);
+  if (!sameExportSnapshot(c1, c2)) return recheckOrStop(recheck);
+  if (writeExcel(c2.items)) await excelAfterProvide(c2);
 }
 // 미확인 배송비·단가 반올림 차이가 남아 있으면 내보내기 직전에 확인 창을 띄운다.
 // 창을 닫는 것만으로는 내보내지 않으며, "그대로 내보내기"를 명시적으로 눌러야 진행한다.
@@ -398,6 +420,15 @@ async function excelSnapshot() {
   let all;
   try { all = await chrome.storage.local.get(null); } catch (error) {
     return { blocked: `저장 상태를 확인하지 못해 Excel 생성을 중단했습니다(${error?.message || '저장소 조회 실패'}). 잠시 후 다시 시도해 주세요.` };
+  }
+  // 2026-12-04(승인 C): 열린 저장 충돌·S1 등 충돌 목록 판정도 같은 snapshot 에서(Excel 직전 별도 조회 없이)
+  let conflicts;
+  try { conflicts = await DraftStore.listConflicts(all); } catch (error) {
+    return { blocked: `저장 충돌 상태를 확인하지 못해 Excel 생성을 중단했습니다(${error?.message || '저장소 조회 실패'}). 잠시 후 다시 시도해 주세요.` };
+  }
+  if (conflicts.length) {
+    const missing = conflicts.filter(entry => entry.missing).length;
+    return { conflicts, blocked: `미해결 저장 충돌 ${conflicts.length}건이 있습니다${missing ? ` (그중 ${missing}건은 상세 기록이 누락되어 복구가 필요합니다)` : ''}. 충돌을 모두 해결한 뒤 Excel을 만들어 주세요.` };
   }
   const blocked = excelBlockOf(all);
   if (blocked) return { blocked };
@@ -792,26 +823,20 @@ $('importBody').addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
   if (button) runImportAction(button);
 });
-async function exportExcel() {
-  // R10-2 / P1-R6: 내보내기 직전에 저장소의 충돌 상태를 다시 조회한다(메모리 상태만으로 판단하지 않음).
+async function exportExcel(recheck = 0) {
+  // R10-2 / P1-R6: 내보내기 직전에 저장소의 충돌 상태를 다시 조회한다(메모리 상태만으로 판단하지 않음) — 2026-12-04 부터 C1 snapshot(excelSnapshot) 안에서.
   // 조회 실패, 정상 미해결 충돌, 상세 기록 누락 충돌 중 하나라도 있으면 내보내지 않는다.
-  let pending;
-  try {
-    pending = await sync.refreshConflicts();
-  } catch (error) {
-    return alert(`저장 충돌 상태를 확인하지 못해 Excel 생성을 중단했습니다(${error?.message || '저장소 조회 실패'}). 잠시 후 다시 시도해 주세요.`);
-  }
-  if (pending.length) {
-    const missing = pending.filter(entry => entry.missing).length;
-    alert(`미해결 저장 충돌 ${pending.length}건이 있습니다${missing ? ` (그중 ${missing}건은 상세 기록이 누락되어 복구가 필요합니다)` : ''}. 충돌을 모두 해결한 뒤 Excel을 만들어 주세요.`);
-    return openConflictDialog();
-  }
   // 아직 저장되지 않은 편집이 있으면 먼저 저장을 요청한다 — 행은 저장소 snapshot 에서 만들므로, 저장되지 않은 편집이 남으면 만들지 않는다.
   if (sync.hasUnsaved()) {
     await sync.flush();
     if (sync.hasUnsaved()) return alert('아직 저장되지 않은 편집이 있어 Excel 생성을 중단했습니다. 저장이 끝난(자동 저장됨) 뒤 다시 시도해 주세요.');
   }
-  let snap = await excelSnapshot(); // C1 — 차단 판정과 행을 같은 snapshot 에서
+  let snap = await excelSnapshot(); // C1 — 충돌·차단 판정과 행을 같은 snapshot 에서
+  if (snap.conflicts) {
+    alert(snap.blocked);
+    try { await sync.refreshConflicts(); } catch (error) { /* 표시 갱신 실패는 차단에 영향 없음 */ }
+    return openConflictDialog();
+  }
   if (snap.blocked) return alert(snap.blocked);
   if (itemsKey(snap.items) === null) return alert('저장된 품목 목록을 정확히 판독하지 못해 Excel 생성을 중단했습니다. 품목 내용을 확인한 뒤 다시 시도해 주세요.');
   if (snap.q3) {
@@ -828,11 +853,11 @@ async function exportExcel() {
   const report = HelperUtils.inspect(items);
   if (report.errors.length) return alert(`다음 내용을 확인해 주세요.\n\n${report.errors.join('\n')}`);
   if (report.warnings.length) return openExportDialog(report, items, snap.q3 || null);
-  writeExcel(items);
+  return provideExcel(snap, recheck);
 }
 
 $('addBtn').addEventListener('click', () => { draft.items.push(HelperUtils.normalizeItem({ name:'', quantity:1, totalPrice:0 })); render(); saveNow(); setTimeout(() => $('rows').querySelector('tr:last-child input')?.focus()); });
-$('exportBtn').addEventListener('click', exportExcel);
+$('exportBtn').addEventListener('click', () => exportExcel(0));
 $('dialogClose').addEventListener('click', () => $('detailDialog').close());
 $('exportBack').addEventListener('click', () => $('exportDialog').close('back'));
 // 돌아가기·Esc·창 닫기는 모두 취소이며, 저장된 미확인(unknown) 상태는 어떤 경우에도 바꾸지 않는다.
@@ -852,7 +877,7 @@ $('exportAnyway').addEventListener('click', async () => {
   if ((snap.q3 || null) !== c1q3) return alert('확인 창을 띄운 뒤 일부 미확인 가져오기 상태가 바뀌어 Excel을 만들지 않았습니다. Excel 만들기를 다시 눌러 주세요(다시 확인합니다).');
   // 확인 창에 보여 준 C1 snapshot 과 품목 목록이 정확히 같을 때만 그 C2 snapshot 으로 파일을 만든다.
   if (c1 === null || itemsKey(snap.items) !== c1) return alert('확인 창을 띄운 뒤 저장된 품목 목록이 바뀌어 Excel을 만들지 않았습니다. 목록을 다시 확인한 뒤 Excel 만들기를 다시 눌러 주세요.');
-  writeExcel(snap.items);
+  if (writeExcel(snap.items)) await excelAfterProvide(snap); // C3
 });
 // 초기화도 저장 순서에 포함시켜, 진행 중이던 이전 저장이 늦게 끝나 지운 품목을 되살리지 않게 한다.
 $('clearBtn').addEventListener('click', () => { if (!confirm('모든 품목을 삭제할까요?')) return; draft = DraftStore.defaultDraft(); render(); saveNow(); });

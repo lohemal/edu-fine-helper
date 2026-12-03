@@ -261,8 +261,9 @@
   //   3) 열린 표식이 없는 이전 데이터 → 해결 증거(resolved)가 없는 상세 기록을 미해결로(기존 호환)
   //   4) 열린 표식이 있는 데이터에서 표식 없는 과거 상세 기록 → 미해결 아님(background 가 증거로 정리·검토 격리)
   //  조회 자체가 실패하면 예외를 그대로 던진다(호출 측이 "확인 불가"로 처리).
-  async function listConflicts() {
-    const all = (await chrome.storage.local.get(null)) || {};
+  // snapshot: 호출자가 이미 읽은 chrome.storage.local.get(null) 결과(편집기 Excel C1/C2 — 충돌 판정과 행을 같은 snapshot 에서). 없으면 새로 읽는다.
+  async function listConflicts(snapshot) {
+    const all = (snapshot !== undefined ? snapshot : await chrome.storage.local.get(null)) || {};
     const U = globalThis.HelperUtils;
     const draft = U.isPlainObject(all[KEY]) ? all[KEY] : {};
     // B①-R6(§14-7-13 D-2·I11): 열린 목록 컨테이너가 손상되면 recoveryNeeded 항목으로 Excel 을 막는다(원값은 건드리지 않음).
