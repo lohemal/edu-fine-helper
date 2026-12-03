@@ -1036,13 +1036,18 @@
           if (!draft.openConflicts[op.conflictId]) {
             // P1-R5: 열린 충돌이 아니면 해결을 적용하지 않는다(과거 선택값 재적용 금지).
             //  해결 증거가 있으면 이미 해결된 것, 없으면 해결 여부 불명 → 기록은 검토 대상으로 격리(데이터 변경 없음).
-            await safeRemove(opKey);
+            // HEAD H-SP-1(M-HSP1-1): 기록이 없으면 종결 기록(terminal — draft set 성공 뒤 pending 정리)만 권위 — 그 전에 pending 을 지우지 않는다.
+            //  해결 증거 있음·기록 있음(격리) 분기는 이 요청의 완료 기록이 없어 A2 writer(blocker)·DEL 후속 범위 — 기존 동작(선삭제) 유지, 잔여로 기록.
             if (resolvedEvidence(draft, op.conflictId)) {
+              await safeRemove(opKey);
               if (present) await safeRemove(recordKey); // 여기 오는 기록은 정상 일반 충돌 기록뿐(위 분기)
               return { status: 'already-resolved', requestId: id, draft };
             }
-            if (present) await isolateForReview(op.conflictId, record, '해결 여부를 확인할 수 없는 과거 충돌 기록에 대한 해결 요청');
-            if (present) return { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft };
+            if (present) {
+              await safeRemove(opKey);
+              await isolateForReview(op.conflictId, record, '해결 여부를 확인할 수 없는 과거 충돌 기록에 대한 해결 요청');
+              return { status: 'rejected', kind: 'not-open', reason: '해결 여부를 확인할 수 없는 과거 충돌이라 적용하지 않고 검토 대상으로 보관했습니다.', requestId: id, draft };
+            }
             return terminal({ status: 'missing-conflict', code: 'missing-conflict', requestId: id }, 'invalid');
           }
           if (!present) {

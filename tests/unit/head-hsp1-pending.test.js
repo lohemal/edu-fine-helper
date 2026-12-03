@@ -179,3 +179,32 @@ for (const [label, mutate] of [['SAME(같은 내용)', op => op], ['CHANGED(다�
     assert.deepEqual(storage.keys('draftOpRejected:'), rejectedBefore, '격리 기록으로 대체');
   });
 }
+
+// ==== M-HSP1-1(c): resolve not-open·기록 없음 — terminal(missing-conflict) 기록 전 pending 선삭제 금지 ==================
+const resolveOp = () => ({ type: 'resolve', source: 'editor', requestId: R, createdAt: '2026-11-28T00:00:00.000Z', conflictId: 'r1-hsp1cfx-1', choices: { p1: 'incoming' } });
+async function resolveStorage() {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  await processAll(storage);
+  storage.data[opKey(R)] = resolveOp();
+  storage.worker.kill();
+  return storage;
+}
+test('H-SP-1 M-HSP1-1(c): 열린 충돌 아님·기록 없음 resolve — 종결 기록(draft set)이 실패하면 pending 원문 보존', async () => {
+  const storage = await resolveStorage();
+  const before = snapshot(storage.data[opKey(R)]);
+  storage.failWhen = value => Object.prototype.hasOwnProperty.call(value, 'draft');
+  await apply(storage, R);
+  assert.deepEqual(storage.keys('draftOp:'), [opKey(R)], '종결 기록 실패 전에 pending 삭제');
+  assert.deepEqual(snapshot(storage.data[opKey(R)]), before);
+  assert.equal(storage.data.draft.done?.[R], undefined, '실패한 종결 기록이 남음');
+  // 정리: 실패 주입 해제·worker 종료(보존된 pending 의 재시도 타이머 취소 — 기존 시험들과 같은 방식)
+  storage.failWhen = null;
+  storage.worker.kill();
+});
+test('H-SP-1 M-HSP1-1(c) 대조: 같은 resolve 가 정상 저장되면 기존대로 missing-conflict 종결 후 pending 정리', async () => {
+  const storage = await resolveStorage();
+  const response = await apply(storage, R);
+  assert.equal(response.result.status, 'missing-conflict');
+  assert.equal(storage.keys('draftOp:').length, 0);
+  assert.equal(storage.data.draft.done[R].s, 'invalid');
+});
