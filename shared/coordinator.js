@@ -1040,6 +1040,7 @@
     //  한계(보고 대상): cond3:73 의 "정상 gate 보다 먼저, migrate 없이 raw copy-on-write" dispatcher 는 이번 범위에서 applyOne 안 처리로 대신한다 —
     //   openConflicts 등 무관 컨테이너 손상으로 processPending 회차 전체가 멈추면 복구 op 도 처리되지 않는다(기존 D-2 동작 유지).
     const P8_RECOVERY_OPS = ['import-ack', 'import-discard', 'import-recover', 'import-quarantine-discard', 'import-quarantine-rebuild'];
+    const P8_DISPATCH_OPS = ['import-discard', 'import-recover', 'import-quarantine-discard', 'import-quarantine-rebuild']; // cond2 문구 6 의 recovery-only op(E4 source-discard 미승인 제외)
     const P8_QUARANTINE_CAP = 20; // cond2 문구 4
     const P8_VALUE_MAX_BYTES = 16384; // 보완 B: <= 16,384 이동 후보, 초과는 원위치
     const P8_BACKUP_PREFIX = 'draftQuarantineBackup:'; // D-6(a)
@@ -1059,8 +1060,7 @@
     };
     const plainOwn = (value, key) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.prototype.hasOwnProperty.call(value, key);
     // import gate(cond2 문구 4 "가져오기·적용 회차만 차단"의 이번 해석): 형식 위반·미지 key 원소가 importStatus 에 남아 있거나(이동 못 함 — 상한·16KB·SRV1 불가·UUID 충돌·저장 실패)
-    //  격리 컨테이너가 손상이면 새 import 요청만 적용하지 않는다(requestOnly error·pending 보존 → 복구 뒤 다음 회차에 다시 처리).
-    //  복구 op·patch·resolve 등 다른 요청은 계속 처리한다(문구 6 의 "patch·resolve 도 차단"보다 좁은 범위 — 사용자 지시 2026-12-03, 보고 대상).
+    //  격리 컨테이너가 손상이면 recovery-only op 4종 외 요청을 적용하지 않는다(문구 6 — import·patch·resolve·일반 적용·편집 반영 차단, pending 보존).
     function importGateBlocked(draft) {
       const st = U().p8.importStatusState(draft);
       if (st.state === 'ok' && st.invalid.length) return true;
@@ -1407,10 +1407,10 @@
         await removePendingIfSame(op);
         return { ...result, draft };
       }
-      // P-8 조건 ② D-β3: import-ack·복구 op(import gate 와 무관하게 처리)
+      // 조건 ② gate(cond2 문구 6): 이동하지 못한 무효 원소·손상 격리 컨테이너가 있으면 승인된 recovery-only op(E4 제외 4종)만 처리하고,
+      //  import·patch·resolve·import-ack 등 그 밖의 요청은 적용하지 않고 pending 보존(requestOnly — 회차는 계속).
+      if (!P8_DISPATCH_OPS.includes(op.type) && importGateBlocked(draft)) return { status: 'error', requestOnly: true, error: IMPORT_GATE_ERROR, requestId: id };
       if (P8_RECOVERY_OPS.includes(op.type)) return applyP8Recovery(draft, op, h, context, terminal);
-      // import gate: 이동하지 못한 무효 원소·손상 격리 컨테이너가 있으면 새 import 는 적용하지 않고 pending 보존(requestOnly — 회차는 계속)
-      if (op.type === 'import' && importGateBlocked(draft)) return { status: 'error', requestOnly: true, error: IMPORT_GATE_ERROR, requestId: id };
       let observation = null;
       let clockMarkNext = null;
       let identityPlan = null;

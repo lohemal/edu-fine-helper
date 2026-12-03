@@ -538,3 +538,25 @@ test('재구성 뒤 빈 slot 으로 남은 무효 원소가 이동되고 import 
   assert.deepEqual(snapshot(storage.data.draft.importStatus), {});
   assert.equal(entriesOf(storage).length, 2);
 });
+
+// ==== gate 범위(cond2 문구 6 — 오케스트레이터 정정): recovery-only op 4종 외 patch·import-ack 도 보류 =====================
+test('gate(문구 6): 이동 못 한 무효 원소가 있으면 patch·import-ack 도 적용하지 않고 pending 보존, recovery op 는 처리', async () => {
+  const status = {};
+  for (let n = 21; n >= 0; n--) status[`k${String(n).padStart(2, '0')}`] = { n };
+  const storage = await storageWithStatus(status);
+  await processAll(storage);
+  assert.deepEqual(Object.keys(storage.data.draft.importStatus).sort(), ['k20', 'k21'], '전제: gate 상태');
+  const patch = { type: 'patch', source: 'editor', requestId: 'r1-c2r-gp01', createdAt: '2026-11-29T00:00:00.000Z', baseSeq: 0, changes: [] };
+  const ack = { type: 'import-ack', source: 'editor', requestId: 'r1-c2r-gp02', createdAt: '2026-11-29T00:00:00.000Z', mall: '11번가', statusRequestId: 'x', digestVersion: 'ack-items:v3', itemsDigest: 's256:' + 'A'.repeat(43) };
+  storage.data[opKey(patch.requestId)] = patch;
+  storage.data[opKey(ack.requestId)] = ack;
+  const draftBefore = snapshot(storage.data.draft);
+  for (const op of [patch, ack]) {
+    const result = (await apply(storage, op.requestId)).result;
+    assert.equal(result.status, 'error', op.type);
+    assert.equal(result.requestOnly, true, op.type);
+    assert.deepEqual(storage.keys(opKey(op.requestId)), [opKey(op.requestId)], `${op.type} pending 삭제`);
+    assert.equal(storage.data.draft.done[op.requestId], undefined, `${op.type} 완료 기록`);
+  }
+  assert.deepEqual(snapshot(storage.data.draft.items), draftBefore.items);
+});
