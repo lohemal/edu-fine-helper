@@ -232,9 +232,20 @@ test('A2 writer: 같은 auditId 유효 entry 가 이미 있으면(R2) 원래 at 
 test('A2 writer: import 의 hashless done 재도착은 비-import blocker 를 만들지 않고 pending 보존(조건 ② rejection writer 후속)', async () => {
   const op = { type: 'import', source: 'popup', requestId: R, createdAt: '2026-11-28T00:00:00.000Z', mall: '11번가', baseSeq: 0, items: [{ name: '합성', quantity: 1, totalPrice: 1000 }] };
   const storage = await storageWith({ op });
-  await apply(storage, R);
+  const doneBefore = snapshot(storage.data.draft.done[R]);
+  const itemsBefore = snapshot(storage.data.draft.items);
+  const response = await apply(storage, R);
   assert.equal(storage.data.draft.unverifiableRequests, undefined);
-  assert.deepEqual(storage.keys('draftOp:'), [opKey(R)]);
+  // P-8 조건 ② rejection writer(cond3:54, 2026-12-03): 이전 기대 pending 원문 보존(draftOp:R 유지) → request-replay-unverifiable rejection 뒤 pending 정리,
+  //  원문은 격리 기록(draftOpRejected:R, kind=code)에 보존, done[R]·품목 불변, 성공(applied) 아님.
+  assert.equal(response.result.status, 'rejected');
+  assert.equal(response.result.code, 'request-replay-unverifiable');
+  assert.deepEqual(storage.keys('draftOp:'), []);
+  const kept = storage.data[`draftOpRejected:${R}`];
+  assert.equal(kept.kind, 'request-replay-unverifiable');
+  assert.deepEqual(snapshot(kept.op), snapshot(op));
+  assert.deepEqual(snapshot(storage.data.draft.done[R]), doneBefore);
+  assert.deepEqual(snapshot(storage.data.draft.items), itemsBefore);
 });
 
 // ==== 해제 B: discard op ===========================================================================

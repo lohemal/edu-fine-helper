@@ -712,6 +712,8 @@
     // 같은 requestId 의 다른 내용(변형) — 원본 결과는 바꾸지 않고 3단 증거로 한 번만 기록한다(§14-3-3, R3-N2).
     async function recordVariant(draft, op, h) {
       const id = op.requestId;
+      // P-8 조건 ②: import 의 같은 requestId·다른 내용은 request-id-reused rejection(cond3:54 P2). ID 를 만들 수 없으면 아래 기존(원문 보존) 경로.
+      if (op.type === 'import') { const rejected = await writeImportRejection(op, 'request-id-reused'); if (rejected) return rejected; }
       const done = draft.done[id];
       const at = now();
       const reason = '이미 처리된 요청 번호로 다른 내용이 다시 제출되어 적용하지 않고 보관했습니다.';
@@ -770,6 +772,8 @@
       const id = op.requestId;
       const reason = `요청 내용에 저장할 수 없는 값이 있어 적용하지 않고 보관했습니다(${code}).`;
       const key = `${REJECTED_PREFIX}${id}:invalid-payload`;
+      // P-8 조건 ②: import 는 SRV1 로 원문 digest 를 계산할 수 있으면 request-unreadable rejection(cond3:54). 계산 불가면 아래 §5 경로.
+      if (op.type === 'import') { const rejected = await writeImportRejection(op, 'request-unreadable'); if (rejected) return rejected; }
       // H-SP-1 잔여·사용자 §5(2026-12-03): 판독 불가 원문은 ID·done 을 만들지 않고 pending 원문 보존, status 'error', developer recovery·Excel 차단.
       //  원문 격리 사본은 고정 key 1건만(같은 원문·같은 종류면 재사용, 다른 값이 있으면 덮어쓰지 않고 fail-closed). 새 오류 code 없음.
       const existing = (await S.get(key))[key];
@@ -896,7 +900,8 @@
         if (finished) await safeRemove(key);
       }
     }
-    function prune(draft, protectedOps, presentConflicts) {
+    function prune(draft, protectedOpsBase, presentConflicts) {
+      const protectedOps = protectedForPrune(draft, protectedOpsBase);
       const ids = Object.keys(draft.done);
       if (ids.length > MAX_DONE) {
         const sorted = ids.sort((a, b) => (draft.done[a].t - draft.done[b].t) || a.localeCompare(b));
@@ -954,6 +959,73 @@
       if (!current || !processed || current !== processed) return false;
       await safeRemove(key);
       return true;
+    }
+    // ---- P-8 조건 ② import rejection writer(cond3:54·56, m4 §6-1·6-2, 사용자 승인 2026-12-03) ----
+    //  importStatus[mall] 7필드 + done[rejectionId]{t,s,q,f,rv,rd} + E3 audit 를 최신 원본 draft 에 한 W2, readback exact 확인 뒤에만 7필드 rejected 응답·pending 정리.
+    //  저장 key(draftOp:<id>)가 이 원문을 담고 있음을 확인할 수 없거나 digest·ID 를 계산할 수 없으면 null(호출자 기존 경로 — ID 창작 없음).
+    //  같은 rejectionId 의 유효 done 이 있으면 새 seq·audit·세대 없이 같은 결과(멱등), 다른 기록이면 fail-closed. done[sourceRequestId] 는 수정하지 않는다.
+    const REJECTION_REASON = {
+      'request-unreadable': '요청 내용을 읽을 수 없어 가져오기를 적용하지 않았습니다. 장바구니를 다시 가져와 주세요.',
+      'request-id-reused': '이미 처리된 요청 번호로 다른 내용이 다시 제출되어 가져오기를 적용하지 않았습니다. 장바구니를 다시 가져와 주세요.',
+      'request-expired': '처리 기록 보관 기간이 지난 오래된 가져오기 요청이라 적용 여부를 확인할 수 없어 적용하지 않았습니다. 장바구니를 다시 가져와 주세요.',
+      'request-replay-unverifiable': '이 가져오기 요청이 이미 반영됐는지 확인할 수 없어 다시 적용하지 않았습니다. 장바구니를 다시 가져와 주세요.'
+    };
+    const REJECTION_DONE_FIELDS = ['f', 'q', 'rd', 'rv', 's', 't'];
+    async function writeImportRejection(op, code) {
+      const id = op.requestId;
+      if (typeof id !== 'string' || !id) return null;
+      const processed = rawDigest(op);
+      if (!processed) return null;
+      let stored;
+      try { stored = (await S.get(OP_PREFIX + id))[OP_PREFIX + id]; } catch (error) { return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id }; }
+      if (stored === undefined || rawDigest(stored) !== processed) return null; // m4 §6-2: key 결속을 증명할 수 없음
+      const copy = U().a2.realmCopy(op);
+      const srd = copy.ok ? U().p0ids.sourceRequestDigest(copy.value) : { ok: false };
+      if (!srd.ok) return null;
+      const rid = U().p0ids.rejectionId({ sourceRequestId: id, sourceRequestDigest: srd.digest, code });
+      if (!rid.ok) return null;
+      const mall = U().p8.MALLS.includes(op.mall) && op.mall !== '(unknown)' ? op.mall : '(unknown)';
+      const reason = REJECTION_REASON[code];
+      const response = { status: 'rejected', code, requestId: id, sourceRequestId: id, rejectionId: rid.id, itemEffect: 0, reason };
+      // 원문 보존(cond3:125·dt:132 — 거절된 import 원문은 기존 격리 기록 draftOpRejected:* 에 보존): pending 을 정리하기 전에 멱등 격리를 먼저 성공시킨다.
+      const kept = await quarantineIdempotent(op, code, reason);
+      if (!kept.ok) return { status: 'error', requestOnly: true, error: QUARANTINE_FAIL, requestId: id };
+      const raw = await a2Readback();
+      if (!U().isPlainObject(raw) || (raw.done !== undefined && !U().isPlainObject(raw.done))) return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
+      const rawDone = raw.done === undefined ? {} : raw.done; // 부재 = 빈(migrate 와 같은 규칙), 비평범 = 손상
+      if (U().hasKey(rawDone, rid.id)) {
+        const prior = U().a2.realmCopy(rawDone[rid.id]);
+        const d = prior.ok ? prior.value : null;
+        const valid = U().isPlainObject(d) && Object.keys(d).sort().join() === REJECTION_DONE_FIELDS.join() && d.s === 'applied' && d.rv === 'import-reject:v1' && d.rd === srd.digest
+          && U().isPlainObject(d.f) && d.f.m === mall && d.f.k === 'unsupported' && Number.isInteger(d.q);
+        if (!valid) return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id }; // 같은 rejectionId·다른 기록 — 덮어쓰지 않음
+        await removePendingIfSame(op);
+        return response; // 멱등: 새 seq·audit·세대 없음
+      }
+      const auditState = U().a2.containerState(raw, 'auditWarnings');
+      if (auditState.state === 'corrupt') return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
+      const audit = a2AuditFor(auditState, U().a2.EVENTS.importRejected, rid.id, srd.digest);
+      if (!audit) return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
+      const seq = (Number.isInteger(raw.seq) ? raw.seq : 0) + 1;
+      const at = now();
+      const element = { state: 'unsupported', code, itemEffect: 0, requestId: rid.id, sourceRequestId: id, sourceRequestDigest: srd.digest, seq, at };
+      const doneEntry = { t: requestTime(op), s: 'applied', q: seq, f: { m: mall, k: 'unsupported' }, rv: 'import-reject:v1', rd: srd.digest };
+      const importStatus = U().isPlainObject(raw.importStatus) ? raw.importStatus : {};
+      const warnings = Array.isArray(raw.importWarnings) ? raw.importWarnings : [];
+      const next = {
+        ...raw, seq,
+        importStatus: { ...importStatus, [mall]: element }, // 새 세대로 덮어씀(V23 §1-5)
+        importWarnings: [...warnings, { mall, requestId: rid.id, at, state: 'unsupported', code }].slice(-20),
+        done: { ...rawDone, [rid.id]: doneEntry },
+        auditWarnings: { ...auditState.entries, [audit.auditId]: audit.entry }
+      };
+      await S.set({ [KEY]: next });
+      const back = await a2Readback();
+      if (!U().isPlainObject(back) || !a2Same(back.importStatus?.[mall], element) || !a2Same(back.done?.[rid.id], doneEntry) || !a2Same(back.auditWarnings?.[audit.auditId], audit.entry)) {
+        return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
+      }
+      await removePendingIfSame(op);
+      return response;
     }
     // 비-import 요청의 완료 여부를 검증할 수 없을 때(무효 done·appliedOps-only·만료): blocker + E1 audit 를 한 W2 로 쓰고 readback 확인 뒤에만 pending 삭제.
     //  container·같은 blockerId entry·audit 손상, codec 실패, W2·readback 실패 → 쓰기·삭제 없이 error(pending·raw·기존 기록 보존). 원 done 은 수정하지 않는다.
@@ -1015,6 +1087,7 @@
       const appliedOnly = !U().hasKey(draft.done, id) && Array.isArray(draft.appliedOps) && draft.appliedOps.includes(id);
       if (appliedOnly || (U().hasKey(draft.done, id) && !U().strictDoneStatus(done, U().isPlainObject(done) && typeof done.h === 'string' ? done.h : null))) {
         if (A2_NON_IMPORT.includes(op.type)) return writeUnverifiableBlocker(draft, op, 'missing');
+        if (op.type === 'import') { const rejected = await writeImportRejection(op, 'request-replay-unverifiable'); if (rejected) return rejected; }
         return { status: 'missing', requestId: id };
       }
       if (done) {
@@ -1055,7 +1128,8 @@
       }
       if (draft.doneWatermark !== null && requestTime(op) <= draft.doneWatermark) {
         const reason = '처리 기록 보관 기간이 지난 오래된 요청이라 이미 적용됐는지 확인할 수 없어, 적용하지 않고 보관했습니다.';
-        // H-SP-1 잔여: import 만료는 조건 ② rejection writer 전까지 멱등 격리 + pending 보존(Excel quarantined-pending 차단)
+        // P-8 조건 ②: import 만료는 request-expired rejection(cond3:54 P3). ID 를 만들 수 없으면 아래 멱등 격리 + pending 보존.
+        { const rejected = await writeImportRejection(op, 'request-expired'); if (rejected) return rejected; }
         const kept = await quarantineIdempotent(op, 'expired', reason);
         if (!kept.ok) return { status: 'error', requestOnly: true, error: QUARANTINE_FAIL, requestId: id };
         return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
@@ -1120,7 +1194,7 @@
         clockMarkNext = draft.clockMark;
         const at = now();
         const coverage = U().isPlainObject(op.coverage) ? { complete: op.coverage.complete === true, items: op.coverage.items ?? null, unread: Array.isArray(op.coverage.unread) ? op.coverage.unread.length : null, mergedCards: op.coverage.mergedCards ?? null, rowEvidence: op.coverage.rowEvidence ?? null } : null;
-        draft.importStatus = { ...(U().isPlainObject(draft.importStatus) ? draft.importStatus : {}), [op.mall]: { state: 'incomplete', requestId: id, at, reason: importForm.s3, coverage } };
+        draft.importStatus = { ...(U().isPlainObject(draft.importStatus) ? draft.importStatus : {}), [op.mall]: { state: 'incomplete', requestId: id, at, reason: importForm.s3, coverage, seq, itemEffect: 0 } }; // P-8 조건 ②(V24:79·D-1): seq = 이 W2 의 draft.seq, 효과 0
         draft.importWarnings = [...(Array.isArray(draft.importWarnings) ? draft.importWarnings : []), { mall: op.mall, requestId: id, at, state: 'incomplete', reason: importForm.s3, coverage }].slice(-20);
         outcome = { conflicts: [], added: 0, skipped: 0 };
       } else if (op.type === 'import') {
@@ -1322,7 +1396,7 @@
         }
       }
       if (op.replacesUnverifiable !== undefined) releaseByReplacement(draft, op); // 해제 A — applied 와 같은 draft set
-      recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId, ...(backupKey ? { b: backupKey } : {}) } : {}, h);
+      recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId, ...(backupKey ? { b: backupKey } : {}) } : observation?.mode === 's3' ? { q: seq, f: { m: op.mall, k: 'incomplete' } } : {}, h); // P-8 조건 ②(V24:60): S3 실패 done 의 q·f 결속
       prune(draft, protectedOpsOf(context), context.conflictIds);
       await S.set({ [KEY]: draft });
       // 3) 정리 (실패해도 다음 처리 때 다시 정리, 완료 기록은 I2 로 보호)
@@ -1581,5 +1655,11 @@
     return { processPending, process, requeue };
   }
 
-  root.DraftCoordinator = { create, migrate, requestTime, hashOp, hashOpV2, genOf, planIdentityGeneration, CLOCK_CONFIG,VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE, logSafety: Object.freeze({ logSafeContext, logSafeErrorInfo }), n2aSafety: Object.freeze({ terminalDoneOf }) };
+  // P-8 조건 ②(V24 §2-3): prune 보호 집합 = 기존 보호(대기 요청 등) ∪ 유효 실패 원소·ack 의 requestId(최대 6)
+  function protectedForPrune(draft, base) {
+    const out = new Set(base ? [...base] : []);
+    try { for (const id of U().p8.retainedFailureOps(draft)) out.add(id); } catch (error) { /* 판정 불가 → 기존 보호만 */ }
+    return out;
+  }
+  root.DraftCoordinator = { protectedForPrune, create, migrate, requestTime, hashOp, hashOpV2, genOf, planIdentityGeneration, CLOCK_CONFIG,VARIANT_CAP, VARIANT_DIGEST_CAP, KEY, OP_PREFIX, CONFLICT_PREFIX, BACKUP_PREFIX, REJECTED_PREFIX, REVIEW_PREFIX, QUEUE_STATUS_KEY, MAX_DONE, logSafety: Object.freeze({ logSafeContext, logSafeErrorInfo }), n2aSafety: Object.freeze({ terminalDoneOf }) };
 })(typeof self !== 'undefined' ? self : globalThis);

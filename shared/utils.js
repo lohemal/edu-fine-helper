@@ -468,7 +468,8 @@
       };
     } catch (error) { return null; }
   }
-  const DONE_FIELDS = ['t', 'h', 'hv', 's', 'e', 'k', 'c', 'b', 'x', 'xs', 'capped'];
+  // P-8 조건 ②(dt:32, V24:40·60): 실패·ack 결속 필드 q·f·a 와 rejection 해석 필드 rv·rd 를 허용 목록에 추가(값 해석은 p8 검증기·ackValidity).
+  const DONE_FIELDS = ['t', 'h', 'hv', 's', 'e', 'k', 'c', 'b', 'x', 'xs', 'capped', 'q', 'f', 'a', 'rv', 'rd'];
   // strict done(cond3:42): 평범한 객체, t 정수, hv===2, h 는 s256:+43 이고 요청 h 와 같음, s ∈ {applied, invalid, stale, rejected}.
   // 반환 { status, code?, k? } 또는 null(귀속 금지 — 호출자는 unverified). invalid+e missing-conflict → status 'missing-conflict'.
   function strictDoneStatus(done, h) {
@@ -793,7 +794,8 @@
       const d = Object.getOwnPropertyDescriptor(value, key);
       if (!d || !('value' in d) || !d.enumerable) return { ok: false };
       const c = a2RealmCopy(d.value, depth + 1); if (!c.ok) return c;
-      out[key] = c.value;
+      // own key "__proto__" 도 prototype 변경 없이 own data property 로 보존(exact-key 검사 우회 방지)
+      Object.defineProperty(out, key, { value: c.value, enumerable: true, writable: true, configurable: true });
     }
     return { ok: true, value: out };
   }

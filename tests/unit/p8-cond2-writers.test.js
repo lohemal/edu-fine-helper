@@ -172,3 +172,27 @@ test('β2 Excel: rejection 뒤 importActiveBlocker 가 미확인 실패로 차�
   await apply(storage, R);
   assert.ok(U(storage).p8.importActiveBlocker(snapshot(storage.data.draft)).length > 0);
 });
+test('β2 원문 보존: 거절된 import 원문은 정리 전에 격리 기록(draftOpRejected:*, kind=code)에 보존되고 재도착에도 1건', async () => {
+  const storage = await storageWith({ done: { t: 0, h: null, s: 'applied' } });
+  const raw = snapshot(storage.data[opKey(R)]);
+  await apply(storage, R);
+  const records = storage.keys('draftOpRejected:').map(key => storage.data[key]).filter(record => record.op?.requestId === R);
+  assert.equal(records.length, 1);
+  assert.deepEqual(snapshot(records[0].op), raw);
+  assert.equal(records[0].kind, 'request-replay-unverifiable');
+  storage.data[opKey(R)] = importOp();
+  storage.worker.kill();
+  await apply(storage, R);
+  assert.equal(storage.keys('draftOpRejected:').map(key => storage.data[key]).filter(record => record.op?.requestId === R).length, 1);
+});
+test('β2 원문 보존 실패(격리 쓰기 실패) → W2·응답 rejected 없이 pending 보존', async () => {
+  const storage = await storageWith({ done: { t: 0, h: null, s: 'applied' } });
+  const before = snapshot(storage.data.draft);
+  storage.failWhen = value => Object.keys(value).some(key => key.startsWith('draftOpRejected:'));
+  const response = await apply(storage, R);
+  storage.failWhen = null;
+  assert.notEqual(response?.result?.status, 'rejected');
+  assert.deepEqual(snapshot(storage.data.draft), before);
+  assert.deepEqual(storage.keys('draftOp:'), [opKey(R)]);
+  storage.worker.kill();
+});
