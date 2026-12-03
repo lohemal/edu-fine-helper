@@ -760,7 +760,9 @@
   //  부재 = 빈 상태, null·형식 손상 = 손상. createdAt·at = 0 이상 safe-integer epoch ms. 정밀화 기록: A2 정밀화(round15-n1/integ/a2-refinement.md).
   const A2_BLOCKER_FIELDS = Object.freeze(['blockerId', 'opType', 'sourceRequestId', 'sourceRequestDigest', 'reason', 'createdAt', 'rawOp', 'recordDigest']);
   const A2_AUDIT_FIELDS = Object.freeze(['auditId', 'event', 'subjectId', 'subjectDigest', 'at']);
-  const A2_EVENTS = Object.freeze({ blocked: 'request-unverifiable-blocked', discarded: 'request-unverifiable-discarded', importRejected: 'import-request-rejected' });
+  // E4 최소안 2·3(승인 2026-12-03): sourceDiscarded — subjectId = 비어 있지 않은 full sourceKey, subjectDigest = sourceRecordDigest. 이 event 를 모르는 이전 버전은
+  //  audit 손상으로 보고 Excel 을 차단한다(fail-closed, 수용).
+  const A2_EVENTS = Object.freeze({ blocked: 'request-unverifiable-blocked', discarded: 'request-unverifiable-discarded', importRejected: 'import-request-rejected', sourceDiscarded: 'import-quarantine-source-discarded' });
   const A2_REASON = 'request-replay-unverifiable';
   const A2_RECORD_DOMAIN = 'request-unverifiable-record:v1';
   const A2_AUDIT_DOMAIN = 'audit-warning-id:v1';
@@ -842,7 +844,8 @@
     return r.ok ? { ok: true, id: 'audit:v1:' + r.digest.slice(5) } : r;
   }
   const a2AuditShapeOk = (event, subjectId, subjectDigest) => (event === A2_EVENTS.blocked || event === A2_EVENTS.discarded ? typeof subjectId === 'string' && A2_BLOCKER_ID.test(subjectId)
-    : event === A2_EVENTS.importRejected ? typeof subjectId === 'string' && A2_REJECTION_ID.test(subjectId) : false) && typeof subjectDigest === 'string' && P0_DIGEST.test(subjectDigest);
+    : event === A2_EVENTS.importRejected ? typeof subjectId === 'string' && A2_REJECTION_ID.test(subjectId)
+      : event === A2_EVENTS.sourceDiscarded ? typeof subjectId === 'string' && subjectId !== '' : false) && typeof subjectDigest === 'string' && P0_DIGEST.test(subjectDigest);
   function a2BuildAudit(event, subjectId, subjectDigest, at) {
     try {
       if (!a2AuditShapeOk(event, subjectId, subjectDigest) || !a2Epoch(at)) return { ok: false, code: 'invalid-input' };
@@ -1258,7 +1261,8 @@
   const P8_ENTRY_FIELDS = Object.freeze(['entryId', 'seq', 'at', 'sourceKey', 'kind', 'reason', 'origin', 'recordDigest', 'digestVersion', 'value']);
   const P8_REBUILD_FIELDS = Object.freeze(['entryId', 'seq', 'at', 'kind', 'reason', 'sourceDigest', 'backupKey', 'backupDigest', 'recordDigest', 'digestVersion']);
   const P8_INVALID_REASONS = Object.freeze(['not-plain-object', 'bad-state', 'bad-requestId', 'bad-seq', 'bad-itemEffect']);
-  const P8_DOMAINS = Object.freeze({ entry: 'quarantine-entry:v1', rebuild: 'quarantine-rebuild:v1' });
+  const P8_DOMAINS = Object.freeze({ entry: 'quarantine-entry:v1', rebuild: 'quarantine-rebuild:v1', source: 'quarantine-source:v1' }); // source: E4 최소안 1
+  const P8_VALUE_MAX_BYTES = 16384; // 보완 B: storage-record:v1 UTF-8 byte 수 <= 16,384 이면 격리 이동 후보, 초과는 원위치(E4 대상 후보)
   const p8Obj = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const p8Plain = p8Obj; // 복사본(이 realm)에만 쓴다
   const p8Has = (object, key) => Object.prototype.hasOwnProperty.call(object, key) && object[key] !== undefined;
@@ -1494,7 +1498,48 @@
       return { state: 'ok', entries: q.entries };
     } catch (error) { return corrupt(); }
   }
+  // ---- E4 source discard(cond2 문구 4, E4 최소안 1·7, 승인 2026-12-03) ----
+  //  sourceRecordDigest = 's256:'+43 = SHA-256(storage-record:v1({domain:'quarantine-source:v1', sourceKey, value})) — value 는 importStatus[sourceKey] 원값.
+  //  빈·비문자열 sourceKey, 판독(realm 복사)·codec 실패 → ok:false(폐기 금지·차단 유지).
+  function p8SourceRecordDigest(sourceKey, value) {
+    try {
+      if (typeof sourceKey !== 'string' || sourceKey === '') return p8DigestFail;
+      const copy = a2RealmCopy(value);
+      if (!copy.ok) return p8DigestFail;
+      const r = srv1.digest({ domain: P8_DOMAINS.source, sourceKey, value: copy.value });
+      return r.ok ? Object.freeze({ ok: true, digest: r.digest }) : p8DigestFail;
+    } catch (error) { return p8DigestFail; }
+  }
+  // 격리 이동과 같은 측정식(보완 B): TextEncoder 로 storage-record:v1 텍스트의 UTF-8 byte 수, 없으면 srv1 byteLength. 인코딩 불가 → null.
+  function p8ValueBytes(value) {
+    const copy = a2RealmCopy(value);
+    if (!copy.ok) return null;
+    const encoded = srv1.encode(copy.value);
+    if (!encoded.ok) return null;
+    return typeof TextEncoder === 'function' ? new TextEncoder().encode(encoded.text).byteLength : encoded.byteLength;
+  }
+  // E4 대상 판정(E4 최소안 7): importStatus 가 판독 가능하고, sourceKey 가 무효 원소(미지 key·형식 위반)이며, 크기가 16,384 byte 초과이고 digest 계산 가능.
+  //  ≤16KB 원소(빈 칸이 생기면 이동 대상 — 상한 초과분 포함)·digest 불가 원소·유효 원소는 대상 아님.
+  //  "저장 한도(quota) 때문에 이동하지 못한 ≤16KB 원소"는 저장소에 그 실패를 증명할 기록이 없어 대상으로 인정하지 않는다(원본 보존 fail-closed — 정밀화 기록).
+  function p8SourceDiscardCheck(draft, sourceKey) {
+    try {
+      if (typeof sourceKey !== 'string' || sourceKey === '') return { ok: false, reason: 'not-invalid' };
+      const st = p8StatusState(draft);
+      if (st.state !== 'ok') return { ok: false, reason: 'status-unreadable' };
+      if (!st.invalid.some(entry => entry.key === sourceKey)) return { ok: false, reason: 'not-invalid' };
+      const own = p8Own(draft, 'importStatus');
+      if (!own.ok || !own.present || !p8Plain(own.value) || !Object.prototype.hasOwnProperty.call(own.value, sourceKey)) return { ok: false, reason: 'not-invalid' };
+      const value = own.value[sourceKey];
+      const bytes = p8ValueBytes(value);
+      if (bytes === null) return { ok: false, reason: 'digest-unavailable' };
+      if (bytes <= P8_VALUE_MAX_BYTES) return { ok: false, reason: 'movable', bytes };
+      const digest = p8SourceRecordDigest(sourceKey, value);
+      if (!digest.ok) return { ok: false, reason: 'digest-unavailable' };
+      return { ok: true, digest: digest.digest, bytes };
+    } catch (error) { return { ok: false, reason: 'status-unreadable' }; }
+  }
   // Excel C1/C2 의 importActiveBlocker(cond2 문구 5, cond3:81, m4:105). 빈 배열 = 조건 ② 로는 차단 아님.
+  //  Q3(승인 2026-12-03): 'import-incomplete-confirmed' 사유는 그대로 돌려주고, 편집기가 이 사유만 남은 경우에 한해 Excel 시도마다 재고지·1회 승인(§14-3-9)을 적용한다.
   //  D-2(a): incomplete-confirmed 는 형식상 유효하나 Q3 화면이 없어 차단.
   function p8ImportActiveBlocker(draft) {
     const reasons = new Set();
@@ -1521,7 +1566,8 @@
     MALLS: P8_MALLS, ACK_MALLS: P8_ACK_MALLS, STATES: P8_STATES, ACK_FIELDS: P8_ACK_FIELDS, ACK_VERSION: P8_ACK_VERSION, RECORD_VERSION: P8_RECORD_VERSION,
     ENTRY_FIELDS: P8_ENTRY_FIELDS, REBUILD_FIELDS: P8_REBUILD_FIELDS, INVALID_REASONS: P8_INVALID_REASONS, DOMAINS: P8_DOMAINS,
     elementCheck: p8ElementCheck, importStatusState: p8StatusState, ackItemsDigest: p8AckItemsDigest, ackValidity: p8AckValidity,
-    quarantineState: p8QuarantineState, retainedFailureOps: p8RetainedFailureOps, importActiveBlocker: p8ImportActiveBlocker
+    quarantineState: p8QuarantineState, retainedFailureOps: p8RetainedFailureOps, importActiveBlocker: p8ImportActiveBlocker,
+    VALUE_MAX_BYTES: P8_VALUE_MAX_BYTES, sourceRecordDigest: p8SourceRecordDigest, sourceDiscardCheck: p8SourceDiscardCheck
   });
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).

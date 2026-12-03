@@ -1055,13 +1055,13 @@
     }
     // ---- P-8 조건 ② D-β3: import-ack·복구 op·격리 이동(사용자 승인 2026-12-03, d-restore §3 D-5~D-8) ----
     //  근거: V24 §1-1(ack W2)·§4-3(U-1~U-4), cond2 문구 1·2·3·4·6·7·보완 A·B·domain 분리, cond3:73(dispatcher 허용 op).
-    //  E4(import-quarantine-source-discard)는 미승인 — 구현하지 않는다(16KB 초과·SRV1 불가 원소는 원위치에 남고 import gate 유지).
+    //  E4(import-quarantine-source-discard, 승인 2026-12-03): 16KB 초과·digest 계산 가능 무효 원소만 token 정확 일치 시 직접 폐기(아래 applyP8Recovery). SRV1 불가 원소는 원위치·gate 유지.
     //  복구 op 는 applyOne 의 일반 done·variant 검사(hv2 정확 중복 멱등) 뒤에서 처리하고, 효과 W2 → readback 확인 → 보호 삭제(removePendingIfSame).
     //  token·세대·조건 불일치 = 종결 stale(stale-version, 효과 0). 대상 컨테이너 손상·W2 재확인 실패 = requestOnly error(쓰기·pending 삭제 없음).
     //  H-D-1(cond3:73 dispatcher 최상단): processPending 이 복구 op 4종을 일반 요청보다 먼저 처리한다. 손상 없는 회차는 applyOne(이 함수) 경로,
     //   무관 컨테이너 손상 회차는 dispatchRecoveryRaw(원본 draft + 대상 필드 덮기, 손상 값 byte 보존)가 같은 판정을 쓴다.
-    const P8_RECOVERY_OPS = ['import-ack', 'import-discard', 'import-recover', 'import-quarantine-discard', 'import-quarantine-rebuild'];
-    const P8_DISPATCH_OPS = ['import-discard', 'import-recover', 'import-quarantine-discard', 'import-quarantine-rebuild']; // cond2 문구 6 의 recovery-only op(E4 source-discard 미승인 제외)
+    const P8_RECOVERY_OPS = ['import-ack', 'import-discard', 'import-recover', 'import-quarantine-discard', 'import-quarantine-source-discard', 'import-quarantine-rebuild'];
+    const P8_DISPATCH_OPS = ['import-discard', 'import-recover', 'import-quarantine-discard', 'import-quarantine-source-discard', 'import-quarantine-rebuild']; // cond2 문구 6 의 recovery-only op 5종
     const P8_QUARANTINE_CAP = 20; // cond2 문구 4
     const P8_VALUE_MAX_BYTES = 16384; // 보완 B: <= 16,384 이동 후보, 초과는 원위치
     const P8_BACKUP_PREFIX = 'draftQuarantineBackup:'; // D-6(a)
@@ -1241,6 +1241,26 @@
         warn(draft, { event: 'recovered', mall, requestId: id, recoveredFrom: op.statusRequestId, at });
         return commit(draft, { q: nextSeq, f: { m: mall, k: el.state } }, back => back.seq === nextSeq && a2Same(back.importStatus?.[mall], element));
       }
+      if (op.type === 'import-quarantine-source-discard') {
+        // E4(cond2 문구 4, E4 최소안 1~7): 최신 snapshot 에서 sourceKey 가 이동 못 한 무효 원소(16KB 초과·digest 계산 가능)이고 현재 원값의 sourceRecordDigest 가
+        //  요청 token 과 정확히 같을 때만, source 삭제·E4 audit(subjectId = full sourceKey, subjectDigest = digest)·hv2 done 을 한 draft set 으로 쓴다(draft 한 key — 원자).
+        //  readback 으로 source 부재·audit 일치·done applied 를 확인한 뒤에만 pending 정리. 불일치·대상 아님 = stale-version(효과 0, 기존 code).
+        //  importStatus·auditWarnings 컨테이너 손상, audit·digest 계산 실패, 저장·readback 실패 = requestOnly error(원본·pending 보존, 재시도 시 done 으로 멱등).
+        if (st.state === 'corrupt') return fail();
+        if (typeof op.sourceKey !== 'string' || typeof op.sourceRecordDigest !== 'string') return stale();
+        const check = U().p8.sourceDiscardCheck(draft, op.sourceKey);
+        if (!check.ok || check.digest !== op.sourceRecordDigest) return stale();
+        const auditState = U().a2.containerState(draft, 'auditWarnings');
+        if (auditState.state === 'corrupt') return fail();
+        const audit = a2AuditFor(auditState, U().a2.EVENTS.sourceDiscarded, op.sourceKey, check.digest);
+        if (!audit) return fail();
+        const rest = {};
+        for (const key of Object.keys(draft.importStatus)) if (key !== op.sourceKey) Object.defineProperty(rest, key, { value: draft.importStatus[key], enumerable: true, writable: true, configurable: true });
+        draft.importStatus = rest;
+        draft.auditWarnings = { ...auditState.entries, [audit.auditId]: audit.entry };
+        return commit(draft, {}, back => U().isPlainObject(back.importStatus) && !Object.prototype.hasOwnProperty.call(back.importStatus, op.sourceKey)
+          && a2Same(back.auditWarnings?.[audit.auditId], audit.entry));
+      }
       if (op.type === 'import-quarantine-discard') {
         // 문구 3: {entryId, recordDigest} 정확 일치. 컨테이너 손상(entry digest 계산 불가·불일치 포함) → 폐기 없음(requestOnly error).
         const qs = U().p8.quarantineState(draft);
@@ -1308,7 +1328,8 @@
     //  무관한 손상 컨테이너를 byte 그대로 둔다. 덮는 필드(P8_RAW_FIELDS)의 원본이 손상이면 쓰지 않고 그 op 만 requestOnly error(pending 보존).
     //  멱등: 같은 requestId 의 strict-valid done 이 있으면 hv2 정확 중복은 저장 결과(새 쓰기 없음), 변형·무효 done·appliedOps-only·만료·판독 불가는
     //  손상 회차에서는 증거를 새로 쓰지 않고 pending 보존(requestOnly error) — 손상 해소 뒤 정상 회차의 기존 경로가 처리한다.
-    const P8_RAW_FIELDS = { seq: null, updatedAt: null, importStatus: 'plain', importWarnings: 'array', importStatusQuarantine: null, done: 'plain', doneWatermark: null, appliedOps: 'array', opResults: 'plain' };
+    //  auditWarnings: E4 의 audit 를 덮는 필드(다른 op 는 바꾸지 않으므로 원본 그대로 — 손상 값 포함).
+    const P8_RAW_FIELDS = { seq: null, updatedAt: null, importStatus: 'plain', importWarnings: 'array', importStatusQuarantine: null, done: 'plain', doneWatermark: null, appliedOps: 'array', opResults: 'plain', auditWarnings: 'plain' };
     // Codex b21033c 지적(cond3:73 "migrate 호출 없이 raw snapshot 판독"): 판정 view·덮기 비교 모두 migrate 없이 원본에서 만든다.
     //  부재(undefined) 필드만 빈 기본값으로 채우고, 있는데 형식이 다르면 판정하지 않는다(fail-closed). 품목·revs 등 다른 필드는 정규화하지 않는다.
     const P8_RAW_DEFAULTS = { done: () => ({}), opResults: () => ({}), resolved: () => ({}), appliedOps: () => [], importWarnings: () => [], doneWatermark: () => null };

@@ -351,6 +351,7 @@ function showDetail(item) {
 let exportLocked = false;
 let exportPending = false; // 확인 창이 열려 있고 사용자의 명시적 진행을 기다리는 중
 let exportC1Key = null; // 확인 창을 띄운 C1 snapshot 품목 목록(canonical)
+let exportC1Q3 = null; // 확인 창을 띄운 C1 snapshot 의 Q3 승인 대상(incomplete-confirmed 세대 + draft seq) — 그 시도에만 쓰고 소비
 function writeExcel(items) {
   if (exportLocked) return;
   exportLocked = true;
@@ -368,7 +369,7 @@ function writeExcel(items) {
 }
 // 미확인 배송비·단가 반올림 차이가 남아 있으면 내보내기 직전에 확인 창을 띄운다.
 // 창을 닫는 것만으로는 내보내지 않으며, "그대로 내보내기"를 명시적으로 눌러야 진행한다.
-function openExportDialog(report, items) {
+function openExportDialog(report, items, q3 = null) {
   const shipping = report.issues.filter(issue => issue.type === 'shipping');
   const rounding = report.issues.filter(issue => issue.type === 'rounding');
   const parts = [];
@@ -385,6 +386,7 @@ function openExportDialog(report, items) {
   $('exportBody').innerHTML = parts.join('');
   $('exportDialog').returnValue = '';
   exportC1Key = itemsKey(items); // C2 에서 같은 품목 목록인지 확인할 기준(C1 snapshot)
+  exportC1Q3 = q3; // Q3 2차 승인을 받은 세대(없으면 null) — C2 에서 같아야 한다
   exportPending = true;
   $('exportDialog').showModal();
 }
@@ -402,19 +404,36 @@ async function excelSnapshot() {
   try {
     const raw = ownDraft(all);
     const items = DraftStore.cleanDraft(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : undefined).items.map(HelperUtils.normalizeItem);
-    return { items };
+    const q3 = q3KeyOf(raw);
+    if (q3 === undefined) return { blocked: '일부 미확인 승인 상태(incomplete-confirmed)를 정확히 판독하지 못해 Excel 생성을 중단했습니다. 잠시 후 다시 시도해 주세요.' };
+    return { items, q3: q3.key, q3Malls: q3.malls };
   } catch (error) {
     return { blocked: `저장된 품목 목록을 읽지 못해 Excel 생성을 중단했습니다(${error?.message || '형식 오류'}).` };
   }
 }
 // Codex b21033c 지적: canonical 계산 실패를 느슨한 JSON 문자열로 대체하지 않는다 — null(판독 실패) → Excel 차단(fail-closed).
 const itemsKey = items => { try { return HelperUtils.canon(items); } catch (error) { return null; } };
+// Q3(storage-design §14-3-9·§14-5, cond2 문구 5 "incomplete-confirmed 는 기존 별도 재승인 분기", 승인 2026-12-03): 같은 snapshot 의 incomplete-confirmed 원소
+//  세대(쇼핑몰·requestId·seq)와 draft seq 를 승인 대상 key 로 만든다. 없으면 {key:null}. 판독 실패면 undefined(호출자 차단).
+function q3KeyOf(raw) {
+  try {
+    const st = HelperUtils.p8.importStatusState(raw);
+    if (st.state !== 'ok') return { key: null, malls: [] };
+    const gens = Object.keys(st.valid).filter(mall => st.valid[mall].state === 'incomplete-confirmed').sort()
+      .map(mall => [mall, st.valid[mall].requestId, st.valid[mall].seq]);
+    if (!gens.length) return { key: null, malls: [] };
+    return { key: HelperUtils.canon({ seq: raw.seq, gens }), malls: gens.map(gen => gen[0]) };
+  } catch (error) { return undefined; }
+}
+const Q3_REASON = 'import-incomplete-confirmed';
 function excelBlockOf(all) {
   const reasons = HelperUtils.a2.excelGate(all);
   if (reasons.length) return `확인되지 않은 저장 요청 또는 손상된 저장 기록이 있어 Excel을 만들 수 없습니다(${reasons.join(', ')}). 확인 필요 요청을 다시 입력하거나 폐기해 해결한 뒤 다시 시도해 주세요.`;
   // P-8 조건 ②(cond2 문구 5, cond3:81): 같은 snapshot 에서 importActiveBlocker 를 따로 평가한다 — 확인되지 않은 가져오기 실패,
   //  확인 기록 손상·무효, 미지 쇼핑몰 실패, 일부 미확인 승인 상태(incomplete-confirmed, Q3 화면 없음 — D-2), 격리 기록·손상이 있으면 차단.
-  const importReasons = HelperUtils.p8.importActiveBlocker(Object.prototype.hasOwnProperty.call(all || {}, 'draft') ? all.draft : undefined);
+  //  Q3: incomplete-confirmed 사유 하나만 남으면 차단하지 않고 Excel 시도마다 재고지·그 시도 1회 승인(exportExcel). 다른 사유가 함께 있으면 묻지 않고 차단.
+  const allReasons = HelperUtils.p8.importActiveBlocker(Object.prototype.hasOwnProperty.call(all || {}, 'draft') ? all.draft : undefined);
+  const importReasons = allReasons.every(reason => reason === Q3_REASON) ? [] : allReasons;
   if (importReasons.length) return `확인되지 않은 쇼핑몰 가져오기 실패 또는 손상된 가져오기 기록이 있어 Excel을 만들 수 없습니다(${importReasons.join(', ')}). 해당 쇼핑몰 장바구니를 다시 가져오거나 기록을 확인·복구한 뒤 다시 시도해 주세요.`;
   return null;
 }
@@ -515,13 +534,14 @@ chrome.storage.onChanged?.addListener((changes, area) => { if (area === 'local' 
 //  화면은 항상 저장소 전체를 새로 읽은 snapshot 으로 그린다(메모리 상태로 판단하지 않음). 처리는 한 번에 한 기록, 화면에 그린 token
 //  (실패 세대 requestId·seq·ack digest / entryId·recordDigest / 손상 컨테이너 sourceDigest)을 확인 뒤 새 판독으로 다시 검증하고 같을 때만 제출한다.
 //  성공 문구는 응답 status 가 applied 이고, 다시 읽은 저장소에서 기대 효과가 확인될 때만 표시한다. 일괄·무조건 초기화·저장소 직접 삭제 없음.
-//  E4(이동 못 한 원소 직접 폐기)는 미승인 — 상태·사유만 표시하고 버튼을 두지 않는다. incomplete-confirmed 는 Q3 화면 미구현(D-2) — 해제 수단 없음.
+//  E4(승인 2026-12-03): 이동 못 한 원소 중 16KB 초과·digest 계산 가능 원소만 [원본 직접 폐기](영향 설명 + 별도 2차 확인, token = sourceKey·sourceRecordDigest).
+//   그 밖(격리 상한 초과·저장 실패로 남은 ≤16KB 원소, 판독 불가)은 상태·사유만. incomplete-confirmed 는 Q3 — Excel 시도마다 재고지·1회 승인(exportExcel).
 const P8 = HelperUtils.p8;
 const ownDraft = all => (all && Object.prototype.hasOwnProperty.call(all, 'draft') ? all.draft : undefined);
 const IMPORT_REASON_TEXT = {
   'draft-unreadable': '저장된 목록을 읽을 수 없음', 'import-status-corrupt': '가져오기 상태 기록 전체 손상',
   'import-status-unknown-key': '허용되지 않은 이름의 가져오기 상태 기록', 'import-status-invalid-element': '형식이 손상된 가져오기 상태 기록',
-  'import-status-unknown-mall': '쇼핑몰을 알 수 없는 가져오기 실패', 'import-incomplete-confirmed': '일부 미확인 승인 상태(Q3 화면 미구현)',
+  'import-status-unknown-mall': '쇼핑몰을 알 수 없는 가져오기 실패', 'import-incomplete-confirmed': '일부 미확인 승인 상태(Excel 생성 때마다 재확인)',
   'import-ack-corrupt': '확인 기록 손상·무효', 'import-ack-stale': '확인한 뒤 목록이 바뀜(다시 확인 필요)', 'import-failure-unconfirmed': '확인되지 않은 가져오기 실패',
   'quarantine-corrupt': '격리 저장소 손상', 'quarantine-entries': '격리 기록 있음', 'import-check-failed': '가져오기 상태 판정 실패'
 };
@@ -555,7 +575,8 @@ function importModel(all) {
     return { mall, el, ack: ack ? (ack.valid ? 'valid' : ack.reason) : null, digest: digest?.ok ? digest.digest : null, items: mallItems(draft, mall), held: mall === '(unknown)' ? heldOriginal(all, el) : null };
   });
   const entries = Object.values(q.entries || {}).sort((a, b) => a.seq - b.seq);
-  return { draft, reasons, st, q, elements, entries, sourceDigest: q.state === 'corrupt' ? rawContainerDigest(draft) : null };
+  const unmoved = st.state === 'ok' ? st.invalid.map(entry => ({ ...entry, check: P8.sourceDiscardCheck(draft, entry.key) })) : [];
+  return { draft, reasons, st, q, elements, entries, unmoved, sourceDigest: q.state === 'corrupt' ? rawContainerDigest(draft) : null };
 }
 const failureCount = model => model.elements.filter(view => view.ack !== 'valid').length;
 let importModelView = null;
@@ -571,9 +592,12 @@ async function refreshImport() {
     notice.hidden = false;
   } else {
     notice.hidden = model.reasons.length === 0;
+    const onlyQ3 = model.reasons.length > 0 && model.reasons.every(reason => reason === 'import-incomplete-confirmed');
     const quarantine = model.q.state === 'corrupt' ? '격리 저장소 손상' : `격리 기록 ${model.entries.length}건`;
     const unmoved = model.st.state === 'corrupt' ? '가져오기 상태 기록 전체 손상' : `이동 못 한 손상 원소 ${model.st.invalid.length}건`;
-    notice.querySelector('.text').textContent = model.reasons.length
+    notice.querySelector('.text').textContent = onlyQ3
+      ? '일부 미확인 승인 상태(incomplete-confirmed)의 쇼핑몰이 있습니다 — Excel을 만들 때마다 다시 확인·승인한 뒤 만들 수 있습니다. 같은 쇼핑몰 장바구니를 다시 완전히 가져오면 해제됩니다.'
+      : model.reasons.length
       ? `가져오기 실패 확인 필요 ${failureCount(model)}건 / ${quarantine} / ${unmoved} — Excel을 만들 수 없습니다. 사유: ${model.reasons.map(reason => IMPORT_REASON_TEXT[reason] || reason).join(', ')}`
       : '';
   }
@@ -584,7 +608,7 @@ function renderElement(view) {
   const head = `<p><b>${escapeHtml(mall)}</b> · ${escapeHtml(STATE_TEXT[el.state] || el.state)}${el.code ? ` · 코드 ${escapeHtml(el.code)}` : ''}${el.reason ? ` · 사유 ${escapeHtml(safeText(el.reason, 80))}` : ''}</p>
     <p>실패 요청 번호 ${escapeHtml(el.requestId)} · 순번 ${escapeHtml(String(el.seq))}${el.sourceRequestId ? ` · 거절된 원 요청 ${escapeHtml(el.sourceRequestId)}` : ''}${view.ack ? ` · ${escapeHtml(ACK_TEXT[view.ack] || view.ack)}` : ''}</p>`;
   const data = `data-mall="${escapeHtml(mall)}" data-request="${escapeHtml(el.requestId)}"`;
-  if (el.state === 'incomplete-confirmed') return `${head}<p class="conflict-message">Q3 화면 미구현 — 이 상태는 화면에서 해제할 수 없으며 Excel 차단이 유지됩니다.</p>`;
+  if (el.state === 'incomplete-confirmed') return `${head}<p class="note">일부 상품을 읽지 못한 채 확인된 가져오기입니다(일부 미확인). Excel을 만들 때마다 이 사실을 다시 알리고 그 1회에 대한 승인을 받습니다(다른 차단 사유가 있으면 묻지 않고 차단). 같은 쇼핑몰 장바구니를 다시 완전히 가져오면 해제됩니다.</p>`;
   if (mall === '(unknown)') {
     const op = view.held?.op;
     const summary = op ? `보존된 원 요청: 쇼핑몰 표기 ${escapeHtml(safeText(op.mall))} · 요청 시각 ${escapeHtml(safeText(op.createdAt))} · 품목 ${Array.isArray(op.items) ? op.items.length : '알 수 없음'}개 (${escapeHtml(view.held.key)})`
@@ -620,8 +644,15 @@ function renderImport() {
       <div class="dialog-actions"><button type="button" class="secondary" data-action="qdiscard" data-entry="${escapeHtml(entry.entryId)}" data-digest="${escapeHtml(entry.recordDigest)}">격리 기록 폐기</button></div></fieldset>`).join('');
   } else quarantine = '<p>격리 기록이 없습니다.</p>';
   parts.push(`<section data-section="quarantine"><h3>격리 기록(${model.q.state === 'corrupt' ? '손상' : `${model.entries.length}건`})</h3>${quarantine}</section>`);
-  if (model.st.state === 'ok' && model.st.invalid.length) {
-    parts.push(`<section data-section="unmoved"><h3>이동 못 한 손상 원소(${model.st.invalid.length}건)</h3>${list('warnings', model.st.invalid.map(entry => `${safeText(entry.key)} · ${entry.kind} / ${entry.reason}`))}<p class="conflict-message">격리 저장소로 옮기지 못한 기록입니다(크기 초과·저장 형식 불가·격리 상한 등). 원소 직접 폐기(E4)는 미승인 — 개발자 복구 필요. 복구 전에는 새 가져오기·Excel이 차단됩니다.</p></section>`);
+  if (model.st.state === 'ok' && model.unmoved.length) {
+    const UNMOVED_TEXT = { movable: '16KB 이하 — 격리 저장소에 빈 칸이 생기면 자동으로 옮겨집니다(격리 기록을 확인·폐기해 칸을 비울 수 있음). 저장 용량 부족으로 옮기지 못한 경우에는 직접 폐기할 수 없습니다(원본 보존, 개발자 복구 필요).',
+      'digest-unavailable': '기록 digest 를 계산할 수 없어 직접 폐기할 수 없습니다 — 개발자 복구 필요(원본 보존).', 'status-unreadable': '판독할 수 없어 처리할 수 없습니다 — 개발자 복구 필요.', 'not-invalid': '처리 대상이 아닙니다.' };
+    const rows = model.unmoved.map(entry => `<fieldset data-unmoved="${escapeHtml(entry.key)}"><p><b><span title="${escapeHtml(safeText(entry.key, 10000))}">${escapeHtml(safeText(entry.key))}</span></b> · ${escapeHtml(entry.kind)} / ${escapeHtml(entry.reason)}</p>`
+      + (entry.check.ok
+        ? `<p>크기 ${escapeHtml(String(entry.check.bytes))} byte(16KB 초과 — 격리 저장소로 옮길 수 없음) · 원본 digest ${escapeHtml(shortDigest(entry.check.digest))}</p><p class="note">직접 폐기하면 이 원본 값이 삭제되고 격리 사본·백업이 남지 않습니다. 감사 기록에는 원래 이름과 digest 만 남습니다.</p><div class="dialog-actions"><button type="button" class="secondary" data-action="sdiscard" data-key="${escapeHtml(entry.key)}" data-digest="${escapeHtml(entry.check.digest)}">원본 직접 폐기</button></div>`
+        : `<p class="conflict-message">${escapeHtml(UNMOVED_TEXT[entry.check.reason] || '직접 폐기할 수 없습니다 — 개발자 복구 필요.')}</p>`)
+      + '</fieldset>').join('');
+    parts.push(`<section data-section="unmoved"><h3>이동 못 한 손상 원소(${model.unmoved.length}건)</h3>${rows}<p class="conflict-message">격리 저장소로 옮기지 못한 기록이 남아 있는 동안 새 가져오기·Excel이 차단됩니다.</p></section>`);
   }
   $('importBody').innerHTML = parts.join('');
 }
@@ -674,6 +705,25 @@ function importAction(button) {
       op: { type: 'import-quarantine-discard', source: 'editor', entryId: entry, recordDigest: digest },
       verify: all => { const q = P8.quarantineState(ownDraft(all)); return q.state === 'ok' && !Object.prototype.hasOwnProperty.call(q.entries, entry); },
       success: `격리 기록을 폐기했습니다(격리 ${shown.seq}번). 원래 값은 격리 저장소에서 삭제되었습니다.`
+    };
+  }
+  if (action === 'sdiscard') {
+    const key = button.dataset.key;
+    const shown = model?.unmoved?.find(e => e.key === key && e.check.ok && e.check.digest === digest);
+    if (!shown) return { error: null };
+    return {
+      questions: [`이동 못 한 가져오기 상태 원본을 직접 폐기할까요?\n\n원래 이름 ${safeText(key)} · ${shown.kind}/${shown.reason}\n크기 ${shown.check.bytes} byte(16KB 초과라 격리 저장소로 옮길 수 없음) · 원본 digest ${shortDigest(digest)}`,
+        `다시 확인합니다: 이 원본 값은 삭제되며 되돌릴 수 없습니다. 격리 사본·백업을 만들지 않으며, 감사 기록에는 원래 이름과 digest 만 남습니다. 다른 기록은 바뀌지 않습니다. 폐기할까요?`],
+      same: fresh => Boolean(fresh.unmoved?.find(e => e.key === key && e.check.ok && e.check.digest === digest)),
+      op: { type: 'import-quarantine-source-discard', source: 'editor', sourceKey: key, sourceRecordDigest: digest },
+      verify: all => {
+        const draft = ownDraft(all);
+        const st = P8.importStatusState(draft);
+        const audits = draft && typeof draft === 'object' && draft.auditWarnings && typeof draft.auditWarnings === 'object' ? Object.values(draft.auditWarnings) : [];
+        return st.state === 'ok' && !Object.prototype.hasOwnProperty.call(draft.importStatus || {}, key)
+          && audits.some(entry => entry && entry.event === HelperUtils.a2.EVENTS.sourceDiscarded && entry.subjectId === key && entry.subjectDigest === digest);
+      },
+      success: '이동 못 한 가져오기 상태 원본을 폐기했습니다(감사 기록 남김). 원본은 복구할 수 없습니다.'
     };
   }
   if (action === 'rebuild') {
@@ -761,13 +811,23 @@ async function exportExcel() {
     await sync.flush();
     if (sync.hasUnsaved()) return alert('아직 저장되지 않은 편집이 있어 Excel 생성을 중단했습니다. 저장이 끝난(자동 저장됨) 뒤 다시 시도해 주세요.');
   }
-  const snap = await excelSnapshot(); // C1 — 차단 판정과 행을 같은 snapshot 에서
+  let snap = await excelSnapshot(); // C1 — 차단 판정과 행을 같은 snapshot 에서
   if (snap.blocked) return alert(snap.blocked);
   if (itemsKey(snap.items) === null) return alert('저장된 품목 목록을 정확히 판독하지 못해 Excel 생성을 중단했습니다. 품목 내용을 확인한 뒤 다시 시도해 주세요.');
+  if (snap.q3) {
+    // Q3 2차 승인: 이 시도에서만 쓰는 승인(저장하지 않음). 승인 창이 열린 동안 바뀌었을 수 있으므로 저장소를 다시 읽어 같은 세대·같은 품목일 때만 진행한다.
+    if (!confirm(`장바구니 일부 미확인 상태입니다(${snap.q3Malls.join(', ')}: 일부 상품을 읽지 못한 채 확인만 된 가져오기).\n\n미확인 상품은 이 목록에 반영되지 않았을 수 있습니다. 실제 장바구니와 대조한 뒤, 이번 Excel 생성 1회에 한해 진행할까요?\n(다음 Excel 생성 때 다시 묻습니다. 같은 쇼핑몰 장바구니를 다시 완전히 가져오면 이 상태가 해제됩니다.)`)) return;
+    const approved = snap;
+    snap = await excelSnapshot();
+    if (snap.blocked) return alert(snap.blocked);
+    if (snap.q3 !== approved.q3 || itemsKey(snap.items) === null || itemsKey(snap.items) !== itemsKey(approved.items)) {
+      return alert('일부 미확인 승인을 받는 동안 저장된 목록이나 가져오기 상태가 바뀌어 Excel을 만들지 않았습니다. Excel 만들기를 다시 누르면 최신 상태로 다시 확인합니다.');
+    }
+  }
   const items = snap.items;
   const report = HelperUtils.inspect(items);
   if (report.errors.length) return alert(`다음 내용을 확인해 주세요.\n\n${report.errors.join('\n')}`);
-  if (report.warnings.length) return openExportDialog(report, items);
+  if (report.warnings.length) return openExportDialog(report, items, snap.q3 || null);
   writeExcel(items);
 }
 
@@ -784,9 +844,12 @@ $('exportAnyway').addEventListener('click', async () => {
   exportPending = false;
   $('exportDialog').close('export');
   const c1 = exportC1Key;
+  const c1q3 = exportC1Q3;
   exportC1Key = null;
+  exportC1Q3 = null; // Q3 승인은 이 시도에서 소비
   const snap = await excelSnapshot(); // C2 — 확인 창이 열려 있는 동안 생긴 차단도 다시 확인(새 snapshot 한 번)
   if (snap.blocked) return alert(snap.blocked);
+  if ((snap.q3 || null) !== c1q3) return alert('확인 창을 띄운 뒤 일부 미확인 가져오기 상태가 바뀌어 Excel을 만들지 않았습니다. Excel 만들기를 다시 눌러 주세요(다시 확인합니다).');
   // 확인 창에 보여 준 C1 snapshot 과 품목 목록이 정확히 같을 때만 그 C2 snapshot 으로 파일을 만든다.
   if (c1 === null || itemsKey(snap.items) !== c1) return alert('확인 창을 띄운 뒤 저장된 품목 목록이 바뀌어 Excel을 만들지 않았습니다. 목록을 다시 확인한 뒤 Excel 만들기를 다시 눌러 주세요.');
   writeExcel(snap.items);
