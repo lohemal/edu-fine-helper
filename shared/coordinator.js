@@ -1893,43 +1893,56 @@
           .filter(([key, value]) => typeof value.requestId === 'string' && value.requestId !== '' && key === OP_PREFIX + value.requestId)
           .map(([, value]) => value)
           .sort(byTime);
-        const ops = Object.entries(all)
+        let ops = Object.entries(all)
           .filter(([key, value]) => key.startsWith(OP_PREFIX) && value && value.requestId && !isRecoveryEntry(value))
           .map(([, value]) => value)
           .sort(byTime);
         // prune 보호(I2)용 대기 id: 결속 실패 복구 원소의 requestId 도 기존처럼 보호에 넣는다
-        const pendingIdList = [...dispatchOps, ...ops, ...recoveryEntries.map(([, value]) => value).filter(value => value.requestId)].map(op => op.requestId);
+        let pendingIdList = [...dispatchOps, ...ops, ...recoveryEntries.map(([, value]) => value).filter(value => value.requestId)].map(op => op.requestId);
         // B①-R6(D-2): 열린 목록 컨테이너가 손상(평범한 객체 아님)이면 이 회차에 어떤 쓰기도 하지 않는다 — 원값 보존, 대기열 blocked.
-        const rawDraft = all[KEY];
+        let rawDraft = all[KEY];
         //  B②(§14-7-15): openIdentityReviews(S1 포인터 목록) 손상도 같은 규칙(orphan 정리 포함 쓰기 없음).
         //  P2-2d3 d3-1(§14-7-26 5절, C39): importStatus(쇼핑몰별 S3 상태) 손상도 같은 규칙.
         const corrupt = U().isPlainObject(rawDraft) ? ['openConflicts', 'openLegacyReviews', 'openIdentityReviews', 'importStatus'].filter(field => rawDraft[field] !== undefined && rawDraft[field] !== null && !U().isPlainObject(rawDraft[field])) : [];
         if (U().isPlainObject(rawDraft) && U().isCorruptTombstoneContainer(rawDraft.metaTombstone)) corrupt.push('metaTombstone'); // B④(§14-7-21 §9)
-        if (corrupt.length) {
-          // H-D-1: 일반 요청은 지금처럼 모두 보류하되, 승인된 복구 op 는 이 조기 종료보다 먼저 원본 draft 기준으로 하나씩 처리한다(무관 손상 byte 보존).
-          const results = {};
-          let left = ops.length;
-          if (dispatchOps.length) {
-            const context = {
-              pendingIds: new Set(pendingIdList),
-              conflictIds: new Set(Object.keys(all).filter(key => key.startsWith(CONFLICT_PREFIX)).map(key => key.slice(CONFLICT_PREFIX.length)))
-            };
-            activeContext = context;
-            try {
-              for (const op of dispatchOps) {
-                const result = await dispatchRecoveryRaw(op, context);
-                results[op.requestId] = result;
-                rememberResult(op.requestId, result);
-                if (result.status === 'error') left++;
-                // 문구 6: 복구 op 성공 뒤 최신 snapshot 에서 승인된 이동만(이동기는 원본 draft 에 importStatus·격리 컨테이너만 덮는다)
-                if (result.status === 'applied') await moveInvalidStatus();
-              }
-            } finally {
-              activeContext = null;
+        // H-D-1(cond3 문구 1·5, Codex c03fa6b 지적): recovery-only dispatcher 는 손상 여부와 무관하게 이 회차의 최상단에서 실행한다 —
+        //  일반 cleanup(cleanupOrphanIdentity)·migrate·ensureOpen·충돌 정리·이관 쓰기·격리 이동보다 먼저, 최신 raw snapshot 기준(dispatchRecoveryRaw).
+        const results = {};
+        let recoveryLeft = 0;
+        if (dispatchOps.length) {
+          const context = {
+            pendingIds: new Set(pendingIdList),
+            conflictIds: new Set(Object.keys(all).filter(key => key.startsWith(CONFLICT_PREFIX)).map(key => key.slice(CONFLICT_PREFIX.length)))
+          };
+          activeContext = context;
+          try {
+            for (const op of dispatchOps) {
+              const result = await dispatchRecoveryRaw(op, context);
+              results[op.requestId] = result;
+              rememberResult(op.requestId, result);
+              if (result.status === 'error') recoveryLeft++;
+              // 문구 6: 복구 op 성공 뒤 최신 snapshot 에서 승인된 이동만(이동기는 원본 draft 에 importStatus·격리 컨테이너만 덮는다)
+              if (result.status === 'applied') await moveInvalidStatus();
             }
+          } finally {
+            activeContext = null;
           }
+        }
+        if (corrupt.length) {
+          // 일반 요청은 지금처럼 모두 보류(무관 손상 byte 보존)
+          const left = ops.length + recoveryLeft;
           await writeStatus({ state: 'blocked', kind: 'corrupt-container', pending: left, at: now(), reason: `저장 상태 목록(${corrupt.join(', ')})이 손상되어 저장을 멈췄습니다. 손상된 값은 그대로 보존되며 대기 중인 요청도 보관되어 있습니다(복구 필요).` });
           return results;
+        }
+        if (dispatchOps.length) {
+          // 복구 op 가 저장소를 바꿨을 수 있으므로 최신 snapshot 으로 일반 회차를 다시 시작한다(일반 요청만 — 복구 op 는 이미 처리).
+          try { all = (await S.get(null)) || {}; } catch (error) { noteReadFailure(error); scheduleLater('read'); return results; }
+          ops = Object.entries(all)
+            .filter(([key, value]) => key.startsWith(OP_PREFIX) && value && value.requestId && !isRecoveryEntry(value))
+            .map(([, value]) => value)
+            .sort(byTime);
+          pendingIdList = [...ops, ...Object.entries(all).filter(([key, value]) => key.startsWith(OP_PREFIX) && isRecoveryEntry(value)).map(([, value]) => value).filter(value => value.requestId)].map(op => op.requestId);
+          rawDraft = all[KEY];
         }
         const context = {
           pendingIds: new Set(pendingIdList),
@@ -1989,14 +2002,12 @@
         }
         // P-8 조건 ② D-β3: 요청 적용 전 격리 이동(위 이관 쓰기 뒤 — 최신 raw draft 기준). 실패해도 회차는 계속(import 만 gate).
         await moveInvalidStatus();
-        const results = {};
         let blocked = null;
         // H-D-1(cond3 문구 1·5): 손상 없는 회차에서도 승인된 복구 op 는 일반 요청보다 먼저, 같은 raw dispatcher(migrate·normalizeItem 없음,
         //  최신 raw snapshot copy-on-write, 대상 필드만 덮기)로 처리한다(Codex b21033c 지적 — 이전에는 정상 회차에서 applyOne 의 migrate draft 사용).
-        const ordered = [...dispatchOps, ...ops];
-        const dispatchSet = new Set(dispatchOps);
+        const ordered = [...ops]; // 복구 op 는 회차 최상단 dispatcher 에서 이미 처리
         for (const [index, op] of ordered.entries()) {
-          const result = dispatchSet.has(op) ? await dispatchRecoveryRaw(op, context) : await applyWithRetry(op, context);
+          const result = await applyWithRetry(op, context);
           results[op.requestId] = result;
           rememberResult(op.requestId, result);
           // 문구 6: 복구 op 성공 뒤 최신 snapshot 에서 빈 slot 을 다시 계산해 승인된 이동만 수행
