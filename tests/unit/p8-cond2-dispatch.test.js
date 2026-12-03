@@ -277,3 +277,23 @@ test('H-D-1 raw 판독: 손상 회차에서 draft.seq 가 정수가 아니면(mi
   assert.deepEqual(storage.keys(opKey(op.requestId)), [opKey(op.requestId)]);
   storage.worker.kill();
 });
+
+// ==== Codex c03fa6b 지적: 정상 회차에서도 recovery dispatcher 가 일반 cleanup·migrate·이관 쓰기보다 먼저 ====================
+test('H-D-1 순서(정상 회차): 복구 op 의 raw W2 가 이 회차의 첫 draft 쓰기이고, 그 쓰기에는 일반 이관(openConflicts 채움 등)이 섞이지 않는다', async () => {
+  const { storage, rid } = await rejectionStorage();
+  delete storage.data.draft.openConflicts; // 이전 형식 — 정상 회차의 migrate·ensureOpen 이 채워 쓰는 필드
+  storage.data['draftConflict:r1-c2d-orphan'] = { junk: 1 }; // 판별 불능 충돌 기록 — 정상 회차의 일반 정리가 검토 격리로 즉시 쓰는 대상
+  const op = discardOp('r1-c2d-ord1', rid);
+  storage.data[opKey(op.requestId)] = op;
+  storage.worker.kill();
+  const writesBefore = storage.writes.length;
+  await processAll(storage);
+  const draftWrites = storage.writes.slice(writesBefore).filter(value => Object.prototype.hasOwnProperty.call(value, 'draft'));
+  assert.ok(draftWrites.length >= 1, 'draft 쓰기 없음');
+  const firstWrite = storage.writes[writesBefore];
+  assert.ok(Object.prototype.hasOwnProperty.call(firstWrite, 'draft'), '이 회차 첫 저장 쓰기가 복구 op W2 가 아님(일반 정리 쓰기가 먼저): ' + Object.keys(firstWrite).join(','));
+  const first = draftWrites[0].draft;
+  assert.equal(first.importStatus?.['(unknown)'], undefined, '첫 draft 쓰기가 복구 op 의 효과가 아님(일반 정리·이관이 먼저 실행됨)');
+  assert.equal(Object.prototype.hasOwnProperty.call(first, 'openConflicts'), false, '복구 op 쓰기에 일반 이관(openConflicts) 이 섞임 — migrate 경로');
+  assert.equal(storage.data.draft.done[op.requestId]?.s, 'applied');
+});
