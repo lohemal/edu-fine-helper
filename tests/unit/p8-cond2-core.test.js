@@ -604,7 +604,7 @@ function storageWithImportStatus(importStatus, items = [{ id: 'p1', selected: tr
 test('P8C2-EDITOR-C1: 확인 없는 실패·incomplete-confirmed·격리 원소가 있으면 Excel 생성(C1) 차단, 안내 표시', async () => {
   for (const [label, mutate] of [
     ['incomplete', s => { s.data.draft.importStatus = { [GM]: incomplete() }; }],
-    ['incomplete-confirmed', s => { s.data.draft.importStatus = { [GM]: incomplete({ state: 'incomplete-confirmed' }) }; }],
+    // 기대 변경(사용자 승인 2026-12-03 Q3): incomplete-confirmed 단독은 무조건 차단이 아니라 Excel 시도마다 재고지·1회 승인 — p8-e4-q3.test.js Q3-* 에서 검증(거절 시 파일 없음 포함).
     ['unknown-key', s => { s.data.draft.importStatus = { '쿠팡': incomplete() }; }],
     ['quarantine', s => { s.data.draft.importStatusQuarantine = container([normalEntry()]); }]
   ]) {

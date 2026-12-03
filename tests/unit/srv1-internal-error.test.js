@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 
 const UTILS = path.join(__dirname, '..', '..', 'shared', 'utils.js');
 // 원본 utils.js 의 예상 SHA-256(LF 정규화). 의도된 utils.js 변경 시 이 값을 명시적으로 갱신하고 변경 근거를 커밋에 기록한다.
-const EXPECTED_UTILS_SHA256 = 'c04d53e51108fb0cae39cfbfe9120167f9b2d4fb6833d2f549dfba81752cd300'; // P-8 조건 ② D-β(DONE_FIELDS q·f·a·rv·rd, realmCopy __proto__ 보존) 후 utils.js(LF) — 갱신 근거: D-β writer 커밋. srv1 코드 자체는 변경 없음
+const EXPECTED_UTILS_SHA256 = '018b2a2b92e64008358a52037e7b027bc370f312c6c964d7e32dbe0b71a85847'; // P-8 조건 ② E4(A2 audit event import-quarantine-source-discarded·p8.sourceRecordDigest·sourceDiscardCheck·VALUE_MAX_BYTES, 사용자 승인 2026-12-03) 후 utils.js(LF) — 갱신 근거: 시험 tests/unit/p8-e4-q3.test.js. 이전 값 c04d53e5…d300(D-β). srv1 코드 자체는 변경 없음
 const MARKER = 'function srv1EncodeValue(value) {';
 const sha = text => crypto.createHash('sha256').update(text.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
 

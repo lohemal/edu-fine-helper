@@ -295,7 +295,8 @@ test('Q3-CHANGE: 승인하는 동안 목록이 바뀌면 그 시도는 파일 �
   const storage = q3Storage();
   let mutated = false;
   const page = await openEditor(storage, { confirmAnswer: text => {
-    if (/일부 미확인/.test(text) && !mutated) { mutated = true; const next = snapshot(storage.data.draft); next.items[0].name = '다른 창 변경'; next.seq += 1; storage.set({ draft: next }); }
+    // 시험 정정(하네스 시점): 모의 storage.set 은 한 tick 뒤에 반영되어 동기 confirm 안에서는 "승인 창이 열린 동안 완료된 변경"이 되지 않는다 — 저장소 값을 동기로 바꾼다.
+    if (/일부 미확인/.test(text) && !mutated) { mutated = true; storage.data.draft.items[0].name = '다른 창 변경'; storage.data.draft.seq += 1; }
     return true;
   } });
   page.click(page.$('exportBtn'));

@@ -208,14 +208,17 @@ test('discard: 두 번째 확인을 취소하면 요청을 보내지 않는다',
 });
 
 // ==== 5. incomplete-confirmed · E4 ===================================================================
-test('incomplete-confirmed: Q3 화면 미구현 안내만, 버튼 없음', async () => {
+// 기대 변경(사용자 승인 2026-12-03 Q3 최소 기능 — D-2(a) '화면 없음·차단' 대체): 해제 버튼은 여전히 없고(해제는 다음 완전 추출), Excel 시도마다 재확인 안내.
+test('incomplete-confirmed: 버튼 없이 Excel 시도마다 재확인(Q3) 안내', async () => {
   const storage = await storageWithStatus({ [MALL]: { state: 'incomplete-confirmed', requestId: 'r1-c2u-ic01', seq: 1, itemEffect: 0 } });
   const page = await openImportDialog(storage);
-  assert.match(page.$('importBody').textContent, /Q3 화면 미구현/);
+  assert.doesNotMatch(page.$('importBody').textContent, /미구현/);
+  assert.match(page.$('importBody').textContent, /Excel을 만들 때마다/);
   assert.equal(page.$('importBody').querySelectorAll(`button[data-mall="${MALL}"]`).length, 0);
   page.close();
 });
-test('E4: 이동 못 한 손상 원소(16KB 초과)는 상태·사유만, 버튼 없음', async () => {
+// 기대 변경(사용자 승인 2026-12-03 E4 최소안): 16KB 초과·digest 계산 가능 원소에는 [원본 직접 폐기] 버튼 하나(영향 설명 포함). 동작 검증은 p8-e4-q3.test.js.
+test('E4: 이동 못 한 손상 원소(16KB 초과)는 상태·사유 + 원본 직접 폐기 버튼 하나', async () => {
   const storage = await storageWithStatus({ 'size-over': 'a'.repeat(16378) });
   await processAll(storage);
   assert.ok(storage.data.draft.importStatus['size-over'], '전제: 원위치');
@@ -223,9 +226,9 @@ test('E4: 이동 못 한 손상 원소(16KB 초과)는 상태·사유만, 버튼
   const section = page.$('importBody').querySelector('[data-section="unmoved"]');
   assert.ok(section, '이동 못 한 원소 구역 없음');
   assert.match(section.textContent, /size-over/);
-  assert.match(section.textContent, /E4.*미승인/);
-  assert.match(section.textContent, /개발자 복구/);
-  assert.equal(section.querySelectorAll('button').length, 0);
+  assert.match(section.textContent, /16KB 초과/);
+  assert.match(section.textContent, /백업이 남지 않/);
+  assert.deepEqual([...section.querySelectorAll('button')].map(button => button.dataset.action), ['sdiscard']);
   page.close();
 });
 
