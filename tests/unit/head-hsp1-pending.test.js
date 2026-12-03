@@ -48,7 +48,9 @@ const NON_STRICT_TERMINAL = [
   ['hv 없음·옛 hash 일치 rejected', (h, legacy) => ({ t: 1, h: legacy, s: 'rejected', e: 'conflict-key-occupied' })],
   ['t 정수 아님(형식 손상)', h => ({ t: 'x', hv: 2, h, s: 'stale' })],
   ['h 형식 손상', () => ({ t: 1, hv: 2, h: 's256:short', s: 'invalid', e: 'choice-missing' })],
-  ['허용 밖 필드', h => ({ t: 1, hv: 2, h, s: 'stale', evil: 1 })]
+  ['허용 밖 필드', h => ({ t: 1, hv: 2, h, s: 'stale', evil: 1 })],
+  ['done 값 null(항목은 있음)', () => null],
+  ['done 값 0(항목은 있음)', () => 0]
 ];
 for (const [label, done] of NON_STRICT_TERMINAL) {
   test(`H-SP-1 S-1: 무효 종결 done(${label}) 재전송 — pending 원문·done·품목 보존, 성공·종결 결과 귀속 없음(missing)`, async () => {
@@ -82,9 +84,15 @@ test('H-SP-1 S-3: 무효 applied done 의 해결 증거(c)로 충돌 기록을 �
   const conflictKey = 'draftConflict:c-hsp1';
   const storage = await storageWith({ done: () => ({ t: 0, h: null, s: 'applied', c: 'c-hsp1' }), extra: { [conflictKey]: { id: 'c-hsp1', items: [], at: 't' } } });
   const before = capture(storage);
+  const conflictBefore = snapshot(storage.data[conflictKey]);
   await apply(storage, R);
   assert.ok(storage.keys('draftConflict:').includes(conflictKey), '충돌 기록 삭제');
-  expectPreserved(storage, before, 'c 정리');
+  assert.deepEqual(snapshot(storage.data[conflictKey]), conflictBefore, '충돌 기록 변경');
+  // 이 fixture 의 비정상 충돌 기록은 기존 충돌 키 분류(검토 격리 표식)로 draft 를 쓸 수 있어 seq 는 비교하지 않는다(H-SP-1 과 무관한 기존 동작).
+  assert.deepEqual(storage.keys('draftOp:'), [opKey(R)], 'pending 삭제');
+  assert.deepEqual(snapshot(storage.data[opKey(R)]), before.pending);
+  assert.deepEqual(snapshot(storage.data.draft.done[R]), before.done);
+  assert.deepEqual(snapshot(storage.data.draft.items), before.items);
 });
 
 // ==== variant: 같은 requestId·다른 내용인데 done 이 strict 아님 ==========================================

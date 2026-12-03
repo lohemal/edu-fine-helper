@@ -662,8 +662,13 @@ test('P2DE-UPG-DONE-NO-HV 대조(P1): hv 없는 기존 완료 기록의 같은 �
   const { fixture, storage, DS } = await upgraded();
   const result = await DS.submit(fixture.ops.dup);
   await settle(storage);
-  assert.equal(result.status, 'duplicate');
+  // HEAD H-SP-1(2026-12-03, 사용자 확인 필요 — A7e(c) 승인은 HVLESS-LOST 한정): hv 없는 done 은 유효 완료 증거가 아니므로 duplicate 성공으로
+  //  보지 않고(unverified) pending 원문을 보존한다. 이전 기대값 'duplicate'(P1 호환 대조). 재적용·격리 없음·done 불변 단언은 그대로 유지.
+  assert.ok(!['applied', 'duplicate'].includes(result.status), result.status);
+  assert.equal(result.status, 'error');
+  assert.equal(result.unverified, true);
   const dupId = fixture.ops.dup.requestId;
+  assert.deepEqual(storage.keys('draftOp:'), [`draftOp:${dupId}`], 'pending 원문 보존');
   assert.deepEqual(clone(storage.data.draft.done[dupId]), fixture.storage.draft.done[dupId], 'hv 없는 기존 완료 기록이 다시 쓰임(hv 추가·h 재계산)');
   assert.deepEqual(storage.keys('draftOpRejected:'), []);
   assert.equal(storage.data.draft.items.filter(item => item.id === 'b').length, 1);
@@ -1785,9 +1790,12 @@ test('P2DE-B1R2-N3-HVLESS-LOST: hv 없는 기존 완료 기록 — 같은 내용
   const same = await DS.submit(fixture.ops.dup);
   assert.equal(same.status, 'error', `같은 내용: ${same.status}`);
   assert.equal(same.unverified, true);
-  const changed = await DS.submit({ ...fixture.ops.dup, items: [{ ...fixture.ops.dup.items[0], name: '다른 내용' }] });
-  assert.equal(changed.status, 'error', `다른 내용: ${changed.status}`);
-  assert.equal(changed.unverified, true);
+  // HEAD H-SP-1(2026-12-03): 무효 done 이면 SAME 의 pending 원문이 보존된다 — 같은 requestId·다른 내용 제출은 store 의 기존
+  //  덮어쓰기 방지로 거절되고(성공·데이터 변경 없음) pending 은 SAME 원문 그대로. 이전 기대값(N-2b): CHANGED 도 error·unverified 응답.
+  const dupId = fixture.ops.dup.requestId;
+  await assert.rejects(DS.submit({ ...fixture.ops.dup, items: [{ ...fixture.ops.dup.items[0], name: '다른 내용' }] }), /덮어쓰지 않았습니다/);
+  assert.deepEqual(storage.keys('draftOp:'), [`draftOp:${dupId}`], 'SAME pending 보존');
+  assert.equal(storage.data[`draftOp:${dupId}`].items[0].name, fixture.ops.dup.items[0].name, 'pending 이 다른 내용으로 덮어써짐');
 });
 
 // ---- B1R-N2: watchApplied 감시 등록 전·중·후(C5) — 정확히 1회 ------------------------------------------------------

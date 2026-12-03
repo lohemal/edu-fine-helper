@@ -162,26 +162,28 @@ test('N-2a Q2 store 직접 응답: 유효 stale done·opResults applied 에서 �
   assert.equal(storage.data.draft.items.find(item => item.id === 'p1').name, originalName());
 });
 
-// ==== Q7·Q12: S-1 경계 — 유효 종결 done 이 아니면(hash 없음·hv1·형식 손상) 이번에 바꾸지 않는다(V-HEAD-1/P0) ====
-// 현재 동작(opResults.status || done.s)을 기록한다. 새로 성공·실패를 귀속하지 않는다.
+// ==== Q7·Q12: S-1 경계 — 유효 종결 done 이 아니면(hash 없음·hv1·형식 손상) ====
+// HEAD H-SP-1(2026-12-03 해소): 이전 "현재 동작 기록"(done.s=stale 투영)과 V-HEAD-1 todo 는 H-SP-1 수정으로 바뀐다 —
+//  무효 done 이면 조정자는 결과를 귀속하지 않고(missing) pending 원문을 보존한다. todo 는 정상 시험으로 전환.
 for (const [label, done] of [
   ['hash 없음 stale', { t: 1, s: 'stale' }],
   ['hv1 stale', async storage => ({ t: 1, h: v1Hash(storage, OP()), hv: 1, s: 'stale' })],
   ['t 정수 아님 stale(형식 손상)', async storage => ({ t: 'x', h: await v2Hash(storage, OP()), hv: 2, s: 'stale' })]
 ]) {
-  test(`N-2a Q7 경계(현재 동작 기록): S-1 — ${label}·opResults 없음은 기존처럼 done.s(stale), 성공으로 승격하지 않음`, async () => {
+  test(`N-2a Q7 경계(H-SP-1 해소): S-1 — ${label}·opResults 없음은 결과 귀속 없음(missing)·pending 보존, 성공으로 승격하지 않음`, async () => {
     const storage = await storageWith({ done, pending: true });
     const response = await apply(storage, R);
-    assert.equal(response.result.status, 'stale');
+    assert.equal(response.result.status, 'missing'); // 이전 기대값 'stale'(done.s 투영) — H-SP-1 로 무효 done 은 귀속 금지
+    assert.equal(storage.keys('draftOp:').length, 1, 'pending 보존');
     assert.equal(storage.data.draft.items.find(item => item.id === 'p1').name, originalName(), '재적용 없음');
   });
-  test(`N-2a Q7 잔여(V-HEAD-1/P0): S-1 — ${label}·opResults applied 이면 여전히 opResults 로 applied 를 돌려준다`, { todo: 'V-HEAD-1/P0 범위 — 유효 종결 done 이 아닌 기록은 N-2a 에서 바꾸지 않음(정확 중복 증거 아님, 별도 과제)' }, async () => {
+  test(`N-2a Q7 (H-SP-1 해소): S-1 — ${label}·opResults applied 여도 opResults 로 applied 를 돌려주지 않는다`, async () => {
     const storage = await storageWith({ done, opResult: { status: 'applied' }, pending: true });
     const response = await apply(storage, R);
     assert.notEqual(response.result.status, 'applied');
   });
 }
-test('N-2a Q7 잔여(V-HEAD-1/P0): S-1 — 허용 밖 done.s(duplicate, hv2 일치) 는 그 값을 그대로 돌려준다(거짓 성공)', { todo: 'V-HEAD-1/P0 범위 — 형식 손상 done 의 처리는 N-2a 에서 바꾸지 않음' }, async () => {
+test('N-2a Q7 (H-SP-1 해소): S-1 — 허용 밖 done.s(duplicate, hv2 일치) 를 그대로 돌려주지 않는다(거짓 성공 없음)', async () => {
   const storage = await storageWith({ done: validDone('duplicate'), pending: true });
   const response = await apply(storage, R);
   assert.ok(!['applied', 'duplicate'].includes(response.result.status), response.result.status);

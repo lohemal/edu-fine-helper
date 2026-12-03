@@ -893,6 +893,12 @@
         return rejectInvalidPayload(draft, op, error.canonCode, context);
       }
       const done = draft.done[id];
+      // HEAD H-SP-1(cond3:48, 사용자 결정 2026-12-03): 이 requestId 의 done 항목이 있는데 strict-valid 가 아니면(hashless·hv1·형식 손상·
+      //  null 등 falsy 값 포함) 완료 증거가 아니다 — 재적용·variant 증거 기록·충돌 정리·pending 삭제 없이 결과를 귀속하지 않는다(missing →
+      //  store 회수 unverified). pending 원문은 A2 의 request-scoped blocker/rejection W2 가 성공할 때까지 보존(writer 는 후속 회차).
+      if (U().hasKey(draft.done, id) && !U().strictDoneStatus(done, U().isPlainObject(done) && typeof done.h === 'string' ? done.h : null)) {
+        return { status: 'missing', requestId: id };
+      }
       if (done) {
         if (!sameAsOriginal(done, op, h)) return recordVariant(draft, op, h);
         if (done.s && done.s !== 'applied') {

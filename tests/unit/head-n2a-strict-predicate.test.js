@@ -284,7 +284,9 @@ test('N-2a strict T-b: 실제 경로 상속 s(비표준 prototype) — 복제에
   const response = await apply(storage, R);
   assert.notEqual(response.result.status, 'stale', '상속 s 를 유효 종결로 쓰지 않음');
 });
-for (const [label, e, s, expected] of [['e 빈 문자열', '', 'invalid', { status: 'invalid', code: undefined }], ['e 숫자', 5, 'rejected', { status: 'rejected', code: undefined }], ['e 없음', undefined, 'stale', { status: 'stale', code: undefined }], ['missing-conflict', 'missing-conflict', 'invalid', { status: 'missing-conflict', code: 'missing-conflict' }]]) {
+// HEAD H-SP-1: e 가 비문자열·빈 문자열인 done 은 N-2b strict(utils.strictDoneStatus)에서 형식 손상 — 결과 귀속 없음(missing)·pending 보존.
+//  이전 기대값(N-2a 국소 predicate): e 빈 문자열 → invalid, e 숫자 → rejected.
+for (const [label, e, s, expected] of [['e 빈 문자열', '', 'invalid', { status: 'missing', code: undefined }], ['e 숫자', 5, 'rejected', { status: 'missing', code: undefined }], ['e 없음', undefined, 'stale', { status: 'stale', code: undefined }], ['missing-conflict', 'missing-conflict', 'invalid', { status: 'missing-conflict', code: 'missing-conflict' }]]) {
   test(`N-2a strict T-b: 실제 경로 ${label} → ${expected.status}, code ${expected.code}`, async () => {
     const storage = await storageWith({ done: h => ({ t: 1, hv: 2, h, s, ...(e === undefined ? {} : { e }) }) });
     const response = await apply(storage, R);
