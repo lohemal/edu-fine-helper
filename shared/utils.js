@@ -683,7 +683,7 @@
   });
   // ---- P0 ID 순수 함수(cond3:48·:54·:56) — 저장소 쓰기·blocker 생성·삭제 없음. SRV1 v1.0.0(srv1.digest)만 재사용 ----
   //  sourceRequestDigest(rawOp): domain 은 rawOp.type(own data)으로 함수 안에서 결정(M-P0AP-1) — import → import-reject-source:v1,
-  //   비-import 5종 → request-unverifiable-source:v1. rawOp 는 저장소 원값 그대로(GAP-12: phase1 포함 여부가 digest 를 바꾼다 — writer 사용 전 결정).
+  //   비-import 5종 → request-unverifiable-source:v1. 입력은 rawOp 에서 own key phase1 만 제외한 원문(CR-GAP12 계약 정밀화 — 처리 중 재기록 전후 같은 ID).
   //  blockerId({opType,sourceRequestId,sourceRequestDigest,reason}) / rejectionId({sourceRequestId,sourceRequestDigest,code}): 입력 exact-key·타입(M-P0AP-2).
   //  결과(동결): 성공 {ok:true,digest} 또는 {ok:true,id}, 실패 {ok:false,code} — code 는 'invalid-input' 또는 SRV1 실패 code 그대로(fail-closed, 임의 ID 대체 금지).
   //  입력 객체는 이 realm 의 평범한 객체만(P-A: SRV1 과 같은 realm), 값은 own data descriptor 로만 읽는다(getter 미실행).
@@ -721,7 +721,17 @@
         const type = descriptor.value;
         const domain = type === 'import' ? P0_DOMAINS.importSource : P0_NON_IMPORT_TYPES.includes(type) ? P0_DOMAINS.nonImportSource : null;
         if (!domain) return p0Invalid;
-        const r = srv1.digest({ domain, op: rawOp });
+        // CR-GAP12(사용자 결정 (b)): own key phase1 하나만 제외(값 무관), 나머지 own key 는 descriptor 그대로 복사해 SRV1 검사를 유지.
+        //  phase1 이 accessor 면 판독하지 않고 fail-closed. 입력 원문은 바꾸지 않는다.
+        let op = rawOp;
+        const phase1 = Object.getOwnPropertyDescriptor(rawOp, 'phase1');
+        if (phase1) {
+          if (!('value' in phase1)) return p0Invalid;
+          const descriptors = Object.getOwnPropertyDescriptors(rawOp);
+          delete descriptors.phase1;
+          op = Object.create(Object.getPrototypeOf(rawOp), descriptors);
+        }
+        const r = srv1.digest({ domain, op });
         return r.ok ? Object.freeze({ ok: true, digest: r.digest }) : r;
       } catch (error) { return p0Internal; }
     },
