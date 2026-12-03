@@ -1178,7 +1178,10 @@ test('P2DE-N5-DONE-1001-MIXED 대조(P1 I2·I3): 상태가 섞인 완료 기록 
   assert.ok(storage.data.draft.doneWatermark >= base);
   const expired = await DS.submit({ type: 'import', source: 'popup', mall: '직접 추가', baseSeq: 0, requestId: ids[0], items: [plain({ id: 'old', source: '직접 추가' })] });
   assert.equal(expired.status, 'rejected');
-  assert.equal(expired.kind, 'expired');
+  // P-8 조건 ② rejection writer(cond3:54 P3, 2026-12-03): 이전 기대 kind 'expired'(격리 후 삭제) → code 'request-expired' rejection(7필드 응답, 원문 격리 보존)
+  assert.equal(expired.code, 'request-expired');
+  assert.equal(expired.sourceRequestId, ids[0]);
+  assert.ok(storage.keys('draftOpRejected:').some(key => storage.data[key].op?.requestId === ids[0]), '만료 요청 원문 격리 보존 없음');
 });
 
 // clock 경계: 실측으로 정확 경계를 만들 수 없어 requestId 시각·extractedAt 을 직접 지정한다(CLOCK_CONFIG 기본값 기준, 14-3-6).
@@ -1673,8 +1676,11 @@ test('P2DE-B1R-QUARANTINE-BUDGET-NOTICE: 격리 원문 키가 상한(200)에 도
   const requestId = DS.newRequestId();
   assert.equal((await DS.submit(collideOp(requestId, '원본'))).status, 'applied');
   const variant = await DS.submit(collideOp(requestId, '변형'));
-  assert.equal(variant.status, 'rejected');
-  assert.equal(variant.kind, 'variant-limit', '상한 도달 뒤에도 원문을 보관함');
+  // P-8 조건 ② rejection writer(cond3:54, 2026-12-03): 이전 기대 rejected·variant-limit(요약만 남기고 pending 삭제) → 원문을 격리할 예산이 없으면
+  //  rejection 을 쓰지 않고 대기 요청 원문을 보존(status error, 성공 아님). 기존 격리 기록·상한 안내는 그대로.
+  assert.notEqual(variant.status, 'applied');
+  assert.equal(variant.status, 'error');
+  assert.deepEqual(storage.keys('draftOp:'), [`draftOp:${requestId}`], '예산 초과인데 원문 pending 삭제');
   assert.equal(storage.keys('draftOpRejected:').length, 200, '기존 격리 기록 수가 바뀜(삭제·추가)');
   for (let n = 0; n < 200; n++) assert.equal(storage.data[`draftOpRejected:seed-${n}`]?.reason, '기존 보관');
   const status = await DS.queueStatus();
@@ -3511,9 +3517,10 @@ test('P2DE-B1R6-OVERWRITE-DETECTED-DONE-X-CONSISTENT: 쓰기 뒤 재읽기 불�
   const again = await other.submit(clone(mine));
   await settle(storage);
   assert.equal(again.status, 'rejected', `재전송 결과 ${again.status}`);
-  assert.equal(storage.data.draft.done.RY.s, 'applied', '원본 완료 기록이 바뀜');
-  assert.equal(storage.data.draft.done.RY.h, doneTheirs.h);
-  assert.ok(Object.keys(storage.data.draft.done.RY.x || {}).length >= 1, 'done.x 변형 기록 없음');
+  // P-8 조건 ② rejection writer(cond3:54, 2026-12-03): import 의 같은 requestId·다른 내용은 변형 기록(done.x) 대신 request-id-reused rejection — 이전 기대 done.x 기록 → rejection 기록(done[sourceRequestId] 불변).
+  assert.equal(again.code, 'request-id-reused');
+  assert.deepEqual(clone(storage.data.draft.done.RY), doneTheirs, '원본 완료 기록이 바뀜');
+  assert.ok(storage.data.draft.done[again.rejectionId], 'rejection 완료 기록 없음');
   assert.ok(!storage.data.draft.items.some(item => item.name === '내 입력'), '덮인 원문이 적용됨');
 });
 test('P2DE-B1R6-REQUESTID-UUID-UNAVAILABLE: crypto.randomUUID 를 쓸 수 없으면 약한 난수로 대체하지 않고 요청 생성이 실패한다 — 저장소 무변경, popup 은 저장 실패 안내', async () => {

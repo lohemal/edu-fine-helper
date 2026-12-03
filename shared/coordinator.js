@@ -672,6 +672,11 @@
         if (!U().isPlainObject(record) || !U().hasKey(record, 'op') || typeof record.kind !== 'string') return { ok: false };
         if (record.kind === kind && rawDigest(record.op) === want) return { ok: true, key, reused: true };
       }
+      // 격리 예산(QUARANTINE_BUDGET, 200 — dt:132·V23 §3): 새 기록이 필요한데 이미 상한이면 쓰지 않고 fail-closed(호출자는 pending 보존).
+      if (Object.keys(all).filter(key => key.startsWith(REJECTED_PREFIX)).length >= U().QUARANTINE_BUDGET) {
+        safeLog('warn', '격리 원문 보관 상한 도달 — 새 격리 없이 대기 요청 보존', undefined, op.requestId);
+        return { ok: false, budget: true };
+      }
       let key = base;
       for (let n = 2; U().hasKey(all, key); n++) key = `${base}:${n}`;
       await S.set({ [key]: { op, kind, reason, at: now() } });
