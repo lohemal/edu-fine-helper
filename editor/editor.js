@@ -463,10 +463,12 @@ async function releaseBlocker(blockerId, mode) {
   let op;
   if (mode === 'discard') op = { type: 'request-unverifiable-discard', source: 'editor', blockerId, recordDigest: entry.recordDigest };
   else {
-    const raw = (await chrome.storage.local.get('draft')).draft || {};
+    let raw;
+    try { raw = (await chrome.storage.local.get('draft')).draft || {}; } catch (error) { message(`현재 목록을 확인하지 못해 다시 적용하지 않았습니다(${error?.message || '저장소 조회 실패'}). 확인 필요 기록과 원문은 그대로 보존됩니다.`); return; }
     const items = Array.isArray(raw.items) ? raw.items : [];
     const changes = (entry.rawOp.changes || []).map(change => ({ ...change, baseRev: raw.revs?.[change.id] ?? 0 }));
-    if (!changes.length || changes.some(change => change.item && !items.some(item => item.id === change.id))) { message('현재 목록에 없는 품목이 있어 다시 적용할 수 없습니다. 폐기하거나 직접 다시 입력해 주세요.'); return; }
+    // Codex 검증 반영: 삭제형(item 없음) 포함 모든 대상 품목이 현재 목록에 있어야 제출(없으면 no-op 적용으로 blocker 가 풀리지 않게)
+    if (!changes.length || changes.some(change => !items.some(item => item.id === (change.id || change.item?.id)))) { message('현재 목록에 없는 품목이 있어 다시 적용할 수 없습니다. 폐기하거나 직접 다시 입력해 주세요.'); return; }
     op = { type: 'patch', source: 'editor', baseSeq: Number.isInteger(raw.seq) ? raw.seq : 0, changes, replacesUnverifiable: { blockerId, recordDigest: entry.recordDigest } };
   }
   let result;

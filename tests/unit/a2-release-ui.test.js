@@ -112,3 +112,37 @@ test('A2 UI: blocker container 손상이면 해제 버튼 없이 복구 필요 �
   assert.match(page.$('blockerNotice').textContent, /손상|복구/);
   assert.equal(page.$('blockerOpen').hidden, true);
 });
+
+// ==== Codex 검증(cb3c7d1) Medium 반영 ===============================================================
+test('A2 UI 해제 A: 원 요청의 대상 품목(삭제형 포함)이 현재 목록에 하나라도 없으면 제출하지 않는다', async () => {
+  // 삭제형 change(item:null)의 blocker 를 만든 뒤 대상 품목이 이미 목록에 없는 상태
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  await processAll(storage);
+  storage.data.draft.done = { ...(storage.data.draft.done || {}), 'r1-a2ui-0001': { t: 0, h: null, s: 'applied' } };
+  storage.data[opKey('r1-a2ui-0001')] = { type: 'patch', source: 'editor', requestId: 'r1-a2ui-0001', createdAt: '2026-11-28T00:00:00.000Z', baseSeq: 0, changes: [{ id: 'p1', item: null, baseRev: 0 }] };
+  storage.worker.kill();
+  await apply(storage, 'r1-a2ui-0001');
+  storage.worker.kill();
+  const [target, entry] = entryFor(storage, 'r1-a2ui-0001');
+  storage.data.draft.items = storage.data.draft.items.filter(item => item.id !== 'p1'); // 대상 품목이 이미 없음
+  const page = await openEditor(storage);
+  await openBlockers(page);
+  page.click(row(page, target).querySelector('.blocker-reapply'));
+  assert.ok(await waitFor(() => /현재 목록에 없는 품목/.test(page.$('blockerMessage').textContent), 2000), page.$('blockerMessage').textContent);
+  assert.equal(storage.keys('draftOp:').length, 0, '대상 부재인데 제출');
+  assert.deepEqual(snapshot(blockers(storage)[target]), snapshot(entry));
+});
+test('A2 UI 해제 A: 재적용 구성용 저장소 조회가 실패하면 제출하지 않고 실패를 안내한다', async () => {
+  const storage = await blockedStorage();
+  const page = await openEditor(storage);
+  await openBlockers(page);
+  const [target, entry] = entryFor(storage, 'r1-a2ui-0001');
+  const realGet = storage.get.bind(storage);
+  let calls = 0;
+  storage.get = key => { if (key === 'draft' && ++calls === 2) throw new Error('IO error: read failed'); return realGet(key); }; // 재검증(1회) 뒤 구성 조회(2회) 실패
+  page.click(row(page, target).querySelector('.blocker-reapply'));
+  assert.ok(await waitFor(() => /현재 목록을 확인하지 못해/.test(page.$('blockerMessage').textContent), 2000), page.$('blockerMessage').textContent);
+  storage.get = realGet;
+  assert.equal(storage.keys('draftOp:').length, 0);
+  assert.deepEqual(snapshot(blockers(storage)[target]), snapshot(entry));
+});
