@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 
 const UTILS = path.join(__dirname, '..', '..', 'shared', 'utils.js');
 // 원본 utils.js 의 예상 SHA-256(LF 정규화). 의도된 utils.js 변경 시 이 값을 명시적으로 갱신하고 변경 근거를 커밋에 기록한다.
-const EXPECTED_UTILS_SHA256 = 'a016a2019539f01aff27967033de4d40f234204c35a1cb1ff0df7faa8b97a85a'; // A2 excelGate variant-pending 추가 후 utils.js(LF) — 갱신 근거: A2 pending 삭제 보호·비-import variant 커밋(이력: 850fe4f → ff9cdde → fc9ac8c → 3934c20 → 5cf411c). srv1 코드 자체는 변경 없음
+const EXPECTED_UTILS_SHA256 = '02e03107b12d71313a0c864b3809a71716c8b1690614f41beddbbc3e9ca7ba5c'; // P-8 조건 ② D-α(HelperUtils.p8 순수 함수 추가·OP_CONTENT_FIELDS 끝 7필드, 사용자 결정 2026-12-03 D-1~D-9) 후 utils.js(LF) — 갱신 근거: 시험 tests/unit/p8-cond2-core.test.js. 이전 값 a016a201…a85a(A2 excelGate variant-pending). srv1 코드 자체는 변경 없음
 const MARKER = 'function srv1EncodeValue(value) {';
 const sha = text => crypto.createHash('sha256').update(text.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
 

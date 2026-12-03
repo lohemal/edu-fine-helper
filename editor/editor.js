@@ -394,8 +394,12 @@ async function storageExcelBlock() {
     return `저장 상태를 확인하지 못해 Excel 생성을 중단했습니다(${error?.message || '저장소 조회 실패'}). 잠시 후 다시 시도해 주세요.`;
   }
   const reasons = HelperUtils.a2.excelGate(all);
-  if (!reasons.length) return null;
-  return `확인되지 않은 저장 요청 또는 손상된 저장 기록이 있어 Excel을 만들 수 없습니다(${reasons.join(', ')}). 확인 필요 요청을 다시 입력하거나 폐기해 해결한 뒤 다시 시도해 주세요.`;
+  if (reasons.length) return `확인되지 않은 저장 요청 또는 손상된 저장 기록이 있어 Excel을 만들 수 없습니다(${reasons.join(', ')}). 확인 필요 요청을 다시 입력하거나 폐기해 해결한 뒤 다시 시도해 주세요.`;
+  // P-8 조건 ②(cond2 문구 5, cond3:81): 같은 snapshot 에서 importActiveBlocker 를 따로 평가한다 — 확인되지 않은 가져오기 실패,
+  //  확인 기록 손상·무효, 미지 쇼핑몰 실패, 일부 미확인 승인 상태(incomplete-confirmed, Q3 화면 없음 — D-2), 격리 기록·손상이 있으면 차단.
+  const importReasons = HelperUtils.p8.importActiveBlocker(Object.prototype.hasOwnProperty.call(all || {}, 'draft') ? all.draft : undefined);
+  if (importReasons.length) return `확인되지 않은 쇼핑몰 가져오기 실패 또는 손상된 가져오기 기록이 있어 Excel을 만들 수 없습니다(${importReasons.join(', ')}). 해당 쇼핑몰 장바구니를 다시 가져오거나 기록을 확인·복구한 뒤 다시 시도해 주세요.`;
+  return null;
 }
 // ---- A2 확인 필요 요청(blocker) 해제(cond3:48 (a)(b)·:50) — 상태 영역 안내 + 목록 창. 해제 B(폐기)는 모든 종류, 해제 A(다시 적용)는 patch 만.
 //  성공 표시는 응답 applied 이고 저장소를 다시 읽어 그 blocker 가 사라졌을 때만. 제출 직전 blockerId·recordDigest 재검증.

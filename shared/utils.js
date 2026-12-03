@@ -1066,7 +1066,8 @@
   //  B③(§14-7-18): import 관측 요약 oh·ohv 를 끝에 추가 — 이 필드가 없는 기존 요청(시각·oh 없는 import 포함)의 hv:2 는 그대로다.
   //  B②(§14-7-15): restore-backup 의 backupKey·itemIds·baseRevs·backupDigest 를 끝에 추가 — 이 필드가 없는 기존 요청의 hv:2 는 그대로다(없는 필드는 opContent 에서 빠짐).
   //  A2(cond3:50): 해제 A 결속 replacesUnverifiable·해제 B discard 의 blockerId·recordDigest 를 끝에 추가 — 이 필드가 없는 기존 요청의 hv:2 는 그대로다.
-  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest', 'oh', 'ohv', 'replacesUnverifiable', 'blockerId', 'recordDigest'];
+  //  P-8 조건 ② D-8(a, 사용자 결정 2026-12-03): 복구·확인 op 의 결속 필드 statusRequestId·digestVersion·itemsDigest·entryId·sourceKey·sourceRecordDigest·sourceDigest 를 끝에 추가 — 없는 필드는 opContent 에서 빠지므로 기존 hv:2 불변.
+  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest', 'oh', 'ohv', 'replacesUnverifiable', 'blockerId', 'recordDigest', 'statusRequestId', 'digestVersion', 'itemsDigest', 'entryId', 'sourceKey', 'sourceRecordDigest', 'sourceDigest'];
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
   // B④(§14-7-21): 관측 provenance·생성 기록·삭제 기록(tombstone) 판별 — 조정자·store 공용. 기본값 보충·추측 없이 원본 값 그대로 검사한다.
@@ -1232,6 +1233,295 @@
     } catch (error) { if (error?.canonCode) return null; throw error; }
   }
 
+  // ---- P-8 조건 ② D-α 순수 함수 층(사용자 결정 2026-12-03 D-1~D-9) — 저장소 쓰기·조정자 writer 없음 ----
+  //  근거: cond2 문구 2·3·5·보완 A·domain 분리, cond3:54·:56(rejection 7필드·done rv/rd)·:81(Excel), cond5(K1~K5 의미),
+  //   복원 설계 V24 §1-2(K1~K5)·§2-1(원소)·§2-3(prune 보호)·§3(ack-items:v3 projector). 저장소 판독 값은 다른 realm 일 수 있어
+  //   a2RealmCopy 로 이 realm 의 평범한 값으로 복사한 뒤 판정한다(accessor·class 객체 = 판독 불가, getter 미실행).
+  const P8_MALLS = Object.freeze(['G마켓', '11번가', '(unknown)']);
+  const P8_ACK_MALLS = Object.freeze(['G마켓', '11번가']); // (unknown) 은 확인으로 해제할 수 없다(V24 §4, cond2:45)
+  const P8_STATES = Object.freeze(['incomplete', 'unsupported', 'incomplete-confirmed']);
+  const P8_LEGACY_CODE = 'request-format-legacy';
+  // D-1(a): state 별 exact-key. 공통 필수 state·requestId·seq·itemEffect.
+  const P8_ELEMENT_SHAPES = Object.freeze({
+    incomplete: { required: ['state', 'requestId', 'seq', 'itemEffect'], optional: ['at', 'reason', 'coverage', 'ack', 'recoveredFrom', 'request'] },
+    legacy: { required: ['state', 'code', 'itemEffect', 'requestId', 'seq'], optional: ['at', 'ack'] },
+    rejection: { required: ['state', 'code', 'itemEffect', 'requestId', 'sourceRequestId', 'sourceRequestDigest', 'seq'], optional: ['at', 'ack'] } // cond3:54·:56 7필드
+  });
+  const P8_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/; // 현 조정자 at(new Date().toISOString())
+  const P8_UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/; // 보완 A canonical lowercase UUID v4
+  const P8_BACKUP_KEY = /^draftQuarantineBackup:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/; // D-6
+  const P8_ACK_FIELDS = Object.freeze(['requestId', 'at', 'seq', 'digestVersion', 'itemsDigest']); // D-3(a)
+  const P8_ACK_VERSION = 'ack-items:v3';
+  const P8_RECORD_VERSION = 'storage-record:v1+sha256';
+  const P8_ENTRY_FIELDS = Object.freeze(['entryId', 'seq', 'at', 'sourceKey', 'kind', 'reason', 'origin', 'recordDigest', 'digestVersion', 'value']);
+  const P8_REBUILD_FIELDS = Object.freeze(['entryId', 'seq', 'at', 'kind', 'reason', 'sourceDigest', 'backupKey', 'backupDigest', 'recordDigest', 'digestVersion']);
+  const P8_INVALID_REASONS = Object.freeze(['not-plain-object', 'bad-state', 'bad-requestId', 'bad-seq', 'bad-itemEffect']);
+  const P8_DOMAINS = Object.freeze({ entry: 'quarantine-entry:v1', rebuild: 'quarantine-rebuild:v1' });
+  const p8Obj = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const p8Plain = p8Obj; // 복사본(이 realm)에만 쓴다
+  const p8Has = (object, key) => Object.prototype.hasOwnProperty.call(object, key) && object[key] !== undefined;
+  const p8Shape = (object, required, optional) => { const keys = Object.keys(object); return required.every(key => keys.includes(key)) && keys.every(key => required.includes(key) || optional.includes(key)); };
+  const p8Digest = value => typeof value === 'string' && P0_DIGEST.test(value);
+  // own data property 를 이 realm 값으로 복사. 부재 → present:false, accessor·복사 실패 → ok:false.
+  function p8Own(object, key) {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    if (!descriptor) return { ok: true, present: false };
+    if (!('value' in descriptor)) return { ok: false };
+    const copy = a2RealmCopy(descriptor.value);
+    return copy.ok ? { ok: true, present: true, value: copy.value } : { ok: false };
+  }
+  // 원소 판정(복사본 입력). D-4(a) 첫 위반 하나만: not-plain-object → bad-state → bad-requestId → bad-seq → bad-itemEffect.
+  function p8CheckCopied(mall, v) {
+    if (typeof mall !== 'string' || !P8_MALLS.includes(mall)) return { ok: false, kind: 'unknown-key', reason: 'not-allowed-mall' };
+    const bad = reason => ({ ok: false, kind: 'invalid-element', reason });
+    if (!p8Plain(v)) return bad('not-plain-object');
+    if (!p8Has(v, 'state') || !P8_STATES.includes(v.state)) return bad('bad-state');
+    let variant = 'incomplete';
+    if (v.state === 'unsupported') {
+      if (v.code === P8_LEGACY_CODE) variant = 'legacy';
+      else if (P0_REJECT_CODES.includes(v.code)) variant = 'rejection';
+      else return bad('bad-state'); // code 누락·미승인 code
+    }
+    const shape = P8_ELEMENT_SHAPES[variant];
+    if (!p8Shape(v, shape.required, shape.optional)) return bad('bad-state'); // incomplete 의 code 도 여기서 추가 key
+    if (p8Has(v, 'at') && !(typeof v.at === 'string' && P8_ISO.test(v.at))) return bad('bad-state');
+    if (p8Has(v, 'reason') && typeof v.reason !== 'string') return bad('bad-state');
+    if (p8Has(v, 'coverage') && v.coverage !== null && !p8Plain(v.coverage)) return bad('bad-state');
+    if (p8Has(v, 'request') && !p8Plain(v.request)) return bad('bad-state');
+    if (variant === 'rejection') {
+      if (typeof v.requestId !== 'string' || !A2_REJECTION_ID.test(v.requestId) || !p0SourceId(v.sourceRequestId) || !p8Digest(v.sourceRequestDigest)) return bad('bad-requestId');
+      const id = p0ids.rejectionId({ sourceRequestId: v.sourceRequestId, sourceRequestDigest: v.sourceRequestDigest, code: v.code });
+      if (!id.ok || id.id !== v.requestId) return bad('bad-requestId');
+    } else if (!p0SourceId(v.requestId)) return bad('bad-requestId'); // 정상 요청 ID 에 예약 prefix 금지(cond3:54)
+    if ('recoveredFrom' in v && !(typeof v.recoveredFrom === 'string' && v.recoveredFrom)) return bad('bad-requestId');
+    if (!Number.isSafeInteger(v.seq) || v.seq < 1) return bad('bad-seq');
+    if (v.itemEffect !== 0) return bad('bad-itemEffect');
+    return { ok: true };
+  }
+  function p8ElementCheck(mall, value) {
+    try {
+      if (typeof mall !== 'string' || !P8_MALLS.includes(mall)) return { ok: false, kind: 'unknown-key', reason: 'not-allowed-mall' };
+      const copy = a2RealmCopy(value);
+      return p8CheckCopied(mall, copy.ok ? copy.value : null);
+    } catch (error) { return { ok: false, kind: 'invalid-element', reason: 'not-plain-object' }; }
+  }
+  // importStatus 컨테이너: 부재·undefined·null → absent(coord:1456 현행), 비평범·판독 불가 → corrupt, 그 밖 원소별 분리.
+  function p8StatusState(draft) {
+    const absent = () => ({ state: 'absent', valid: {}, invalid: [] });
+    const corrupt = () => ({ state: 'corrupt', valid: {}, invalid: [] });
+    try {
+      if (draft === undefined || draft === null) return absent();
+      if (!p8Obj(draft)) return corrupt();
+      const own = p8Own(draft, 'importStatus');
+      if (!own.ok) return corrupt();
+      if (!own.present || own.value === undefined || own.value === null) return absent();
+      if (!p8Plain(own.value)) return corrupt();
+      const valid = {};
+      const invalid = [];
+      for (const key of Object.keys(own.value)) {
+        const r = p8CheckCopied(key, own.value[key]);
+        if (r.ok) valid[key] = own.value[key];
+        else invalid.push({ key, kind: r.kind, reason: r.reason });
+      }
+      return { state: 'ok', valid, invalid };
+    } catch (error) { return corrupt(); }
+  }
+  // ack-items:v3 projector(V24 §3-2) — 원값만, normalizeItem·migrate 호출 없음. 위반이면 null.
+  const p8Num = value => (value === undefined || value === null ? { ok: true, value: null }
+    : typeof value === 'number' ? (Number.isFinite(value) ? { ok: true, value } : { ok: false })
+      : typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)) ? { ok: true, value: Number(value) } : { ok: false });
+  function p8Project(item, revs) {
+    const get = key => (Object.prototype.hasOwnProperty.call(item, key) ? item[key] : undefined);
+    const strNull = value => (value === undefined || value === null ? { ok: true, value: null } : typeof value === 'string' ? { ok: true, value } : { ok: false });
+    const strUndef = value => (value === undefined ? { ok: true, value: null } : typeof value === 'string' ? { ok: true, value } : { ok: false });
+    const name = strNull(get('name')), option = strNull(get('option')), url = strNull(get('url'));
+    const quantity = p8Num(get('quantity')), totalPrice = p8Num(get('totalPrice'));
+    const quantityStatus = strUndef(get('quantityStatus')), optionText = strUndef(get('optionText'));
+    if (![name, option, url, quantity, totalPrice, quantityStatus, optionText].every(r => r.ok)) return null;
+    const selectedRaw = get('selected');
+    if (selectedRaw !== undefined && typeof selectedRaw !== 'boolean') return null;
+    const excludedRaw = get('excluded');
+    let excluded = null;
+    if (excludedRaw !== undefined && excludedRaw !== null) {
+      if (!p8Plain(excludedRaw) || !p8Shape(excludedRaw, ['reason', 'since', 'requestId'], []) || typeof excludedRaw.reason !== 'string'
+        || !Number.isInteger(excludedRaw.since) || typeof excludedRaw.requestId !== 'string') return null;
+      excluded = { reason: excludedRaw.reason, since: excludedRaw.since, requestId: excludedRaw.requestId };
+    }
+    const shippingRaw = get('shipping');
+    let shipping = null;
+    if (shippingRaw !== undefined) {
+      if (!p8Plain(shippingRaw)) return null;
+      const status = strUndef(shippingRaw.status);
+      const confirmed = shippingRaw.confirmedByUser;
+      if (!status.ok || (confirmed !== undefined && typeof confirmed !== 'boolean')) return null;
+      shipping = { status: status.value, confirmedByUser: confirmed === undefined ? null : confirmed }; // sellerKey·evidence·group 제외(D-9)
+    }
+    const originRaw = get('origin');
+    if (originRaw !== undefined && !p8Plain(originRaw)) return null;
+    const id = item.id;
+    const revRaw = Object.prototype.hasOwnProperty.call(revs, id) ? revs[id] : undefined;
+    if (revRaw !== undefined && !Number.isInteger(revRaw)) return null; // F-7
+    return { id, name: name.value, option: option.value, quantity: quantity.value, quantityStatus: quantityStatus.value, totalPrice: totalPrice.value,
+      source: item.source, url: url.value, selected: selectedRaw === undefined ? null : selectedRaw, optionText: optionText.value, excluded, shipping,
+      origin: originRaw === undefined ? null : originRaw, rev: revRaw === undefined ? null : revRaw };
+  }
+  const p8DigestFail = Object.freeze({ ok: false, digest: null });
+  function p8AckItemsDigest(draft, mall) {
+    try {
+      if (!p8Obj(draft) || typeof mall !== 'string') return p8DigestFail;
+      const own = p8Own(draft, 'items');
+      if (!own.ok || !own.present || !Array.isArray(own.value)) return p8DigestFail; // F-1
+      const items = own.value;
+      const ids = new Set();
+      for (const item of items) {
+        if (!p8Plain(item)) return p8DigestFail; // F-2
+        const id = Object.prototype.hasOwnProperty.call(item, 'id') ? item.id : undefined;
+        if (typeof id !== 'string' || id.length < 1 || id.length > 256 || hasLoneSurrogate(id)) return p8DigestFail; // F-3
+        if (ids.has(id)) return p8DigestFail; // F-4(전체 목록)
+        ids.add(id);
+      }
+      const revsOwn = p8Own(draft, 'revs');
+      if (!revsOwn.ok || !revsOwn.present || !p8Plain(revsOwn.value)) return p8DigestFail; // F-6
+      const projected = [];
+      for (const item of items) {
+        if (typeof item.source !== 'string' || item.source !== mall) continue;
+        const row = p8Project(item, revsOwn.value);
+        if (!row) return p8DigestFail; // F-5·F-7
+        projected.push(row);
+      }
+      projected.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)); // UTF-16 code unit 오름차순(행 순서 무관, D-9)
+      let digest;
+      try { digest = canonDigestSync(P8_ACK_VERSION, { mall, items: projected }); } catch (error) { return p8DigestFail; } // F-8
+      return Object.freeze({ ok: true, digest });
+    } catch (error) { return p8DigestFail; }
+  }
+  // K1(D-3): ack exact 5필드·형식.
+  const p8AckShape = ack => p8Plain(ack) && p8Shape(ack, P8_ACK_FIELDS, []) && typeof ack.requestId === 'string' && ack.requestId !== ''
+    && typeof ack.at === 'string' && Number.isInteger(ack.seq) && ack.digestVersion === P8_ACK_VERSION && typeof ack.itemsDigest === 'string';
+  // draft.done[id] 의 복사본(done 이 평범한 객체가 아니거나 entry 판독 불가 → ok:false).
+  function p8DoneEntry(draft, id) {
+    const doneDescriptor = Object.getOwnPropertyDescriptor(draft, 'done');
+    if (!doneDescriptor || !('value' in doneDescriptor)) return { ok: false };
+    const done = doneDescriptor.value;
+    if (!p8Obj(done)) return { ok: false };
+    const proto = Object.getPrototypeOf(done);
+    if (proto !== null && !isObjectPrototype(proto)) return { ok: false };
+    const entry = p8Own(done, id);
+    return entry.ok && entry.present && p8Plain(entry.value) ? { ok: true, value: entry.value } : { ok: false };
+  }
+  // K1~K4(V24 §1-2, cond5: K4 는 seq 순서만). rejection 원소는 done rv/rd 도 교차 확인(cond3:56).
+  function p8AckK1toK4(draft, mall, el) {
+    const ack = el.ack;
+    if (!p8AckShape(ack)) return false; // K1
+    const A = p8DoneEntry(draft, ack.requestId);
+    if (!A.ok) return false;
+    const a = A.value.a;
+    if (A.value.s !== 'applied' || A.value.q !== ack.seq || !p8Plain(a) || a.m !== mall || a.r !== el.requestId || a.d !== ack.itemsDigest || a.v !== ack.digestVersion) return false; // K2
+    const F = p8DoneEntry(draft, el.requestId);
+    if (!F.ok) return false;
+    const f = F.value.f;
+    if (F.value.s !== 'applied' || F.value.q !== el.seq || !p8Plain(f) || f.m !== mall || f.k !== el.state) return false; // K3
+    if (P0_REJECT_CODES.includes(el.code) && (F.value.rv !== 'import-reject:v1' || F.value.rd !== el.sourceRequestDigest)) return false; // K3(rejection)
+    const seq = p8Own(draft, 'seq');
+    if (!seq.ok || !seq.present || !Number.isInteger(seq.value) || !(ack.seq <= seq.value) || !(ack.seq > el.seq)) return false; // K4
+    return true;
+  }
+  // ackValidity: 허용 쇼핑몰(G마켓·11번가)의 유효 incomplete·unsupported 원소에 ack 가 있을 때만 판정.
+  //  K1~K4 중 하나라도 거짓 → ack-corrupt, K5 만 거짓 → ack-stale, 모두 참 → valid. ack 없음·대상 아님 → valid:false·reason none.
+  function p8AckValidity(draft, mall) {
+    try {
+      if (!P8_ACK_MALLS.includes(mall)) return { valid: false, reason: 'none' };
+      const st = p8StatusState(draft);
+      if (st.state !== 'ok' || !Object.prototype.hasOwnProperty.call(st.valid, mall)) return { valid: false, reason: 'none' };
+      const el = st.valid[mall];
+      if ((el.state !== 'incomplete' && el.state !== 'unsupported') || !('ack' in el)) return { valid: false, reason: 'none' };
+      if (!p8AckK1toK4(draft, mall, el)) return { valid: false, reason: 'ack-corrupt' };
+      const digest = p8AckItemsDigest(draft, mall);
+      if (!digest.ok || digest.digest !== el.ack.itemsDigest) return { valid: false, reason: 'ack-stale' }; // K5
+      return { valid: true, reason: 'none' };
+    } catch (error) { return { valid: false, reason: 'ack-corrupt' }; }
+  }
+  // prune 보호(V24 §2-3): 유효 원소의 requestId + K1 형식 ack.requestId(최대 6). 무효·격리·미지 key 는 늘리지 않는다.
+  function p8RetainedFailureOps(draft) {
+    const out = new Set();
+    const st = p8StatusState(draft);
+    if (st.state !== 'ok') return [];
+    for (const mall of P8_MALLS) {
+      if (!Object.prototype.hasOwnProperty.call(st.valid, mall)) continue;
+      const el = st.valid[mall];
+      out.add(el.requestId);
+      if ('ack' in el && p8AckShape(el.ack)) out.add(el.ack.requestId);
+    }
+    return [...out];
+  }
+  // 격리 저장소(cond2 문구 2·3·보완 A·domain 분리, D-5·D-6): 부재 → absent(빈), 하나라도 위반 → corrupt.
+  const P8_KIND_REASONS = Object.freeze({ 'unknown-key': ['not-allowed-mall'], 'invalid-element': P8_INVALID_REASONS });
+  const p8OriginOk = origin => p8Plain(origin) && p8Shape(origin, [], ['requestId', 'seq', 'state'])
+    && (!('requestId' in origin) || (typeof origin.requestId === 'string' && origin.requestId !== ''))
+    && (!('seq' in origin) || Number.isSafeInteger(origin.seq)) && (!('state' in origin) || P8_STATES.includes(origin.state));
+  function p8QuarantineState(draft) {
+    const corrupt = () => ({ state: 'corrupt', entries: {} });
+    try {
+      if (draft === undefined || draft === null) return { state: 'absent', entries: {} };
+      if (!p8Obj(draft)) return corrupt();
+      const own = p8Own(draft, 'importStatusQuarantine');
+      if (!own.ok) return corrupt();
+      if (!own.present) return { state: 'absent', entries: {} };
+      const q = own.value;
+      if (!p8Plain(q) || !p8Shape(q, ['schemaVersion', 'nextSeq', 'entries'], [])) return corrupt();
+      if (q.schemaVersion !== 1 || !Number.isSafeInteger(q.nextSeq) || q.nextSeq < 1 || !p8Plain(q.entries)) return corrupt();
+      const seqs = new Set();
+      for (const key of Object.keys(q.entries)) {
+        const e = q.entries[key];
+        if (!P8_UUID4.test(key) || !p8Plain(e) || e.entryId !== key) return corrupt();
+        if (!Number.isSafeInteger(e.seq) || e.seq < 1 || e.seq >= q.nextSeq || seqs.has(e.seq)) return corrupt();
+        seqs.add(e.seq);
+        if (!Number.isSafeInteger(e.at) || e.at < 0 || e.digestVersion !== P8_RECORD_VERSION || !p8Digest(e.recordDigest)) return corrupt();
+        let digest;
+        if (e.kind === 'container-rebuild') {
+          if (!p8Shape(e, P8_REBUILD_FIELDS, []) || e.reason !== 'corrupt-container' || typeof e.backupKey !== 'string' || !P8_BACKUP_KEY.test(e.backupKey)
+            || !p8Digest(e.sourceDigest) || !p8Digest(e.backupDigest)) return corrupt();
+          digest = srv1.digest({ domain: P8_DOMAINS.rebuild, kind: e.kind, reason: e.reason, sourceDigest: e.sourceDigest, backupKey: e.backupKey, backupDigest: e.backupDigest });
+        } else {
+          if (!p8Shape(e, P8_ENTRY_FIELDS, []) || typeof e.sourceKey !== 'string' || !Object.prototype.hasOwnProperty.call(P8_KIND_REASONS, e.kind)
+            || !P8_KIND_REASONS[e.kind].includes(e.reason) || !p8OriginOk(e.origin)) return corrupt();
+          digest = srv1.digest({ domain: P8_DOMAINS.entry, sourceKey: e.sourceKey, kind: e.kind, reason: e.reason, origin: e.origin, value: e.value });
+        }
+        if (!digest.ok || digest.digest !== e.recordDigest) return corrupt();
+      }
+      return { state: 'ok', entries: q.entries };
+    } catch (error) { return corrupt(); }
+  }
+  // Excel C1/C2 의 importActiveBlocker(cond2 문구 5, cond3:81, m4:105). 빈 배열 = 조건 ② 로는 차단 아님.
+  //  D-2(a): incomplete-confirmed 는 형식상 유효하나 Q3 화면이 없어 차단.
+  function p8ImportActiveBlocker(draft) {
+    const reasons = new Set();
+    try {
+      if (draft === undefined || draft === null) return [];
+      if (!p8Obj(draft)) return ['draft-unreadable'];
+      const st = p8StatusState(draft);
+      if (st.state === 'corrupt') reasons.add('import-status-corrupt');
+      for (const entry of st.invalid) reasons.add(entry.kind === 'unknown-key' ? 'import-status-unknown-key' : 'import-status-invalid-element');
+      for (const mall of Object.keys(st.valid)) {
+        if (mall === '(unknown)') { reasons.add('import-status-unknown-mall'); continue; }
+        if (st.valid[mall].state === 'incomplete-confirmed') { reasons.add('import-incomplete-confirmed'); continue; }
+        const validity = p8AckValidity(draft, mall);
+        if (validity.valid) continue;
+        reasons.add(validity.reason === 'ack-corrupt' ? 'import-ack-corrupt' : validity.reason === 'ack-stale' ? 'import-ack-stale' : 'import-failure-unconfirmed');
+      }
+      const q = p8QuarantineState(draft);
+      if (q.state === 'corrupt') reasons.add('quarantine-corrupt');
+      else if (Object.keys(q.entries).length) reasons.add('quarantine-entries');
+    } catch (error) { reasons.add('import-check-failed'); }
+    return [...reasons];
+  }
+  const p8 = Object.freeze({
+    MALLS: P8_MALLS, ACK_MALLS: P8_ACK_MALLS, STATES: P8_STATES, ACK_FIELDS: P8_ACK_FIELDS, ACK_VERSION: P8_ACK_VERSION, RECORD_VERSION: P8_RECORD_VERSION,
+    ENTRY_FIELDS: P8_ENTRY_FIELDS, REBUILD_FIELDS: P8_REBUILD_FIELDS, INVALID_REASONS: P8_INVALID_REASONS, DOMAINS: P8_DOMAINS,
+    elementCheck: p8ElementCheck, importStatusState: p8StatusState, ackItemsDigest: p8AckItemsDigest, ackValidity: p8AckValidity,
+    quarantineState: p8QuarantineState, retainedFailureOps: p8RetainedFailureOps, importActiveBlocker: p8ImportActiveBlocker
+  });
+
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2 };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
 })();
