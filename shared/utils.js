@@ -132,6 +132,19 @@
     return isShipping(item) ? `${base}|${item.source}|${item.sellerKey || ''}` : base;
   };
 
+  // 가져오기 중복 판정 키(2026-12-04 사용자 승인 B, 계약 N1·N2·N4·N7 — §13 표 316~322행):
+  //  N1 다른 쇼핑몰 품목은 합치지 않는다(키에 쇼핑몰 포함). 추출 식별 근거(origin.product)가 있으면 그 근거(판매자·상품·variant·줄·같은 줄 순번 occ)만으로
+  //  판정한다(N2·N4: 품명·가격·규격은 식별 근거가 아님, N7: 같은 근거가 아니면 합치지 않음). origin 이 없는 품목(이전 버전 기록·배송비 행)은
+  //  같은 쇼핑몰 안에서만 기존 키(dedupKey)를 쓴다(P1 호환). origin 있는 품목과 없는 품목은 서로 합치지 않는다.
+  const importDedupKey = (raw, mall) => {
+    const item = normalizeItem(raw);
+    const source = mall !== undefined ? mall : item.source;
+    const o = item.origin;
+    if (!isShipping(item) && o && typeof o === 'object' && typeof o.product === 'string' && o.product) {
+      return JSON.stringify(['origin', source, o.mall ?? null, o.seller ?? null, o.product, o.variant || null, o.line ?? null, o.occ ?? null]);
+    }
+    return JSON.stringify(['legacy', source, dedupKey(item)]);
+  };
   // 배송비 행과 같은 배송 그룹(출처 + 판매자 키)에 속한 상품명 목록 — 사용자가 어느 장바구니 그룹을
   // 확인해야 하는지 표시할 때 사용한다. 별도로 저장하지 않고 현재 품목에서 계산한다.
   const groupProducts = (rawItems, shippingItem) => {
@@ -1571,5 +1584,5 @@
   });
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
 })();

@@ -100,12 +100,13 @@
       }
     }
     draft.items = kept;
-    const keys = new Set(kept.map(U().dedupKey));
+    // 중복 판정(2026-12-04 승인 B, N1·N2·N4·N7): 같은 쇼핑몰의 남은 품목하고만, 식별 근거(origin) 기준으로 — U().importDedupKey
+    const keys = new Set(kept.filter(item => item.source === op.mall).map(item => U().importDedupKey(item)));
     let added = 0;
     let skipped = 0;
     for (const raw of op.items || []) {
       const item = U().normalizeItem(raw);
-      const key = U().dedupKey(item);
+      const key = U().importDedupKey(item, op.mall);
       if (keys.has(key)) { skipped++; continue; }
       keys.add(key);
       item.id = uniqueId(draft, item.id, seq);
