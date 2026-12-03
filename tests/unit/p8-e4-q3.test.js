@@ -331,3 +331,40 @@ test('Q3-UI: 가져오기 확인 창은 incomplete-confirmed 를 "Excel 생성 �
   assert.match(text, /다시 (완전히 )?가져오/);
   page.close();
 });
+
+// ==== Codex 3aeb716 High H-E4-1: 판정 뒤 실제 쓰기 직전 최신 snapshot 에서 덮을 필드가 바뀌었으면 쓰지 않는다 ===================
+//  조정자 dispatcher 의 2번째 draft 판독(쓰기 직전 최신 재조회) 때 저장소를 바꾼다 — 대상 원소 값 변경 / 같은 컨테이너의 다른 원소 추가.
+function changeOnNthDraftRead(storage, n, mutate) {
+  const original = storage.get.bind(storage);
+  let count = 0;
+  storage.get = async key => { if (key === 'draft' && ++count === n) mutate(storage.data.draft); return original(key); };
+  return () => { storage.get = original; return count; };
+}
+test('H-E4-1: 판정 뒤 쓰기 직전 대상 원본이 바뀌면(B) 삭제·audit·done 없이 실패, 다음 회차는 stale — B 보존', async () => {
+  const storage = await storageWithStatus({ 'size-over': BIG });
+  const op = sdOp('r1-e4-h001', 'size-over', expectedDigest(storage, 'size-over', BIG).digest);
+  storage.data[opKey(op.requestId)] = op;
+  const restore = changeOnNthDraftRead(storage, 2, draft => { draft.importStatus['size-over'] = BIG + 'B'; });
+  const first = (await apply(storage, op.requestId)).result;
+  assert.ok(restore() >= 2, '전제: 쓰기 직전 재조회 발생');
+  assert.notEqual(first.status, 'applied', `최신 원본 B 를 A 의 token 으로 삭제: ${JSON.stringify(first)}`);
+  assert.equal(storage.data.draft.importStatus['size-over'], BIG + 'B', '원본 B 소실');
+  assert.equal(audits(storage).length, 0, '거짓 audit');
+  assert.equal(storage.data.draft.done?.[op.requestId]?.s === 'applied', false, '거짓 완료');
+  await processAll(storage);
+  assert.equal(storage.data.draft.importStatus['size-over'], BIG + 'B');
+  assert.equal(storage.data.draft.done[op.requestId]?.s, 'stale', '다음 회차 재판정이 stale 이 아님');
+});
+test('H-E4-1: 판정 뒤 쓰기 직전 같은 컨테이너에 다른 원소가 생기면 덮어쓰지 않는다(동시 변경 보존)', async () => {
+  const storage = await storageWithStatus({ 'size-over': BIG });
+  const op = sdOp('r1-e4-h002', 'size-over', expectedDigest(storage, 'size-over', BIG).digest);
+  storage.data[opKey(op.requestId)] = op;
+  const restore = changeOnNthDraftRead(storage, 2, draft => { draft.importStatus[MALL] = { state: 'incomplete', requestId: 'r1-e4-late-01', seq: 9, itemEffect: 0 }; });
+  await apply(storage, op.requestId);
+  restore();
+  assert.ok(storage.data.draft.importStatus[MALL], '동시에 생긴 다른 원소가 오래된 target 으로 덮여 사라짐');
+  await processAll(storage); // 최신 snapshot 으로 재판정 — token 은 여전히 맞으므로 적용, 다른 원소 보존
+  assert.equal(Object.prototype.hasOwnProperty.call(storage.data.draft.importStatus, 'size-over'), false);
+  assert.ok(storage.data.draft.importStatus[MALL], '재처리 뒤 다른 원소 소실');
+  assert.equal(audits(storage).length, 1);
+});
