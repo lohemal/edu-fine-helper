@@ -94,3 +94,28 @@ test('PENDING-GUARD 대조: 덮어쓰기가 없으면 기존처럼 적용 뒤 pe
   assert.equal(result.status, 'applied');
   assert.deepEqual(storage.keys(opKey(A.requestId)), []);
 });
+
+// ==== digest 계산 불가 원문(2026-12-04 사용자 지시 §3): 내용 필드 밖에 64단 초과 중첩 필드가 있는 요청 ===================
+//  hv2 는 내용 필드만 해시하므로 처리는 정상 진행되지만 원문 전체 SRV1 digest 는 계산할 수 없다(깊이 초과). 이때도 처리 중 다른 내용으로
+//  덮인 pending 을 지우면 안 되고(원문 보존), 덮이지 않았으면 정리되어야 한다(무한 재처리 방지).
+const deep = levels => { let value = '바닥'; for (let i = 0; i < levels; i++) value = { n: value }; return value; };
+test('DIGEST-UNAVAILABLE 대조: 64단 초과 비내용 필드 요청도 적용 뒤 pending 이 정리된다(무한 재처리 없음)', async () => {
+  const storage = await base();
+  const { A } = patchPair(storage, 'r1-pg-deep-01', { extraDeep: deep(70) });
+  storage.data[opKey(A.requestId)] = A;
+  const u = storage.ensureWorker().context.HelperUtils;
+  assert.equal(u.srv1.digest(u.a2.realmCopy(A).ok ? u.a2.realmCopy(A).value : A).ok, false, '전제: 원문 digest 계산 불가');
+  const result = (await apply(storage, A.requestId)).result;
+  assert.equal(result.status, 'applied', JSON.stringify(result).slice(0, 200));
+  assert.deepEqual(storage.keys(opKey(A.requestId)), [], 'pending 이 남음(무한 재처리)');
+});
+test('DIGEST-UNAVAILABLE: 64단 초과 비내용 필드 요청이 처리 중 다른 내용으로 덮이면 지우지 않는다', async () => {
+  const storage = await base();
+  const { A, B } = patchPair(storage, 'r1-pg-deep-02', { extraDeep: deep(70) });
+  storage.data[opKey(A.requestId)] = A;
+  const fired = overwriteAfterDone(storage, A.requestId, B);
+  await apply(storage, A.requestId);
+  storage.afterSet = null;
+  assert.ok(fired(), '전제: 완료 기록 쓰기 직후 덮어쓰기 주입');
+  assert.ok(JSON.stringify(storage.data[opKey(A.requestId)]) === JSON.stringify(B), 'digest 불가 원문 경로에서 덮어쓴 원문 B 가 무조건 삭제됨');
+});
