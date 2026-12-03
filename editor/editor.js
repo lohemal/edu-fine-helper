@@ -407,7 +407,8 @@ async function excelSnapshot() {
     return { blocked: `저장된 품목 목록을 읽지 못해 Excel 생성을 중단했습니다(${error?.message || '형식 오류'}).` };
   }
 }
-const itemsKey = items => { try { return HelperUtils.canon(items); } catch (error) { return JSON.stringify(items); } };
+// Codex b21033c 지적: canonical 계산 실패를 느슨한 JSON 문자열로 대체하지 않는다 — null(판독 실패) → Excel 차단(fail-closed).
+const itemsKey = items => { try { return HelperUtils.canon(items); } catch (error) { return null; } };
 function excelBlockOf(all) {
   const reasons = HelperUtils.a2.excelGate(all);
   if (reasons.length) return `확인되지 않은 저장 요청 또는 손상된 저장 기록이 있어 Excel을 만들 수 없습니다(${reasons.join(', ')}). 확인 필요 요청을 다시 입력하거나 폐기해 해결한 뒤 다시 시도해 주세요.`;
@@ -762,6 +763,7 @@ async function exportExcel() {
   }
   const snap = await excelSnapshot(); // C1 — 차단 판정과 행을 같은 snapshot 에서
   if (snap.blocked) return alert(snap.blocked);
+  if (itemsKey(snap.items) === null) return alert('저장된 품목 목록을 정확히 판독하지 못해 Excel 생성을 중단했습니다. 품목 내용을 확인한 뒤 다시 시도해 주세요.');
   const items = snap.items;
   const report = HelperUtils.inspect(items);
   if (report.errors.length) return alert(`다음 내용을 확인해 주세요.\n\n${report.errors.join('\n')}`);

@@ -1287,7 +1287,8 @@
         if (backupDigest !== sourceDigest) return fail();
         const latest = await a2Readback();
         if (!U().isPlainObject(latest) || rawDigest(latest.importStatusQuarantine) !== sourceDigest) return fail(); // CAS
-        const next = migrate(latest);
+        const next = rawView(latest); // migrate 없이 원본 사본(cond3:73)
+        if (!next) return fail();
         const base = { kind: 'container-rebuild', reason: 'corrupt-container', sourceDigest, backupKey, backupDigest };
         const recordDigest = U().srv1.digest({ domain: U().p8.DOMAINS.rebuild, ...base });
         if (!recordDigest.ok) return fail();
@@ -1308,12 +1309,30 @@
     //  멱등: 같은 requestId 의 strict-valid done 이 있으면 hv2 정확 중복은 저장 결과(새 쓰기 없음), 변형·무효 done·appliedOps-only·만료·판독 불가는
     //  손상 회차에서는 증거를 새로 쓰지 않고 pending 보존(requestOnly error) — 손상 해소 뒤 정상 회차의 기존 경로가 처리한다.
     const P8_RAW_FIELDS = { seq: null, updatedAt: null, importStatus: 'plain', importWarnings: 'array', importStatusQuarantine: null, done: 'plain', doneWatermark: null, appliedOps: 'array', opResults: 'plain' };
+    // Codex b21033c 지적(cond3:73 "migrate 호출 없이 raw snapshot 판독"): 판정 view·덮기 비교 모두 migrate 없이 원본에서 만든다.
+    //  부재(undefined) 필드만 빈 기본값으로 채우고, 있는데 형식이 다르면 판정하지 않는다(fail-closed). 품목·revs 등 다른 필드는 정규화하지 않는다.
+    const P8_RAW_DEFAULTS = { done: () => ({}), opResults: () => ({}), resolved: () => ({}), appliedOps: () => [], importWarnings: () => [], doneWatermark: () => null };
+    const P8_RAW_SHAPES = { done: 'plain', opResults: 'plain', resolved: 'plain', appliedOps: 'array', importWarnings: 'array' };
+    const rawBefore = (base, field) => (base[field] === undefined && P8_RAW_DEFAULTS[field] ? P8_RAW_DEFAULTS[field]() : base[field]);
+    function rawView(raw) {
+      if (!U().isPlainObject(raw)) return null;
+      for (const [field, kind] of Object.entries(P8_RAW_SHAPES)) {
+        const value = raw[field];
+        if (value !== undefined && ((kind === 'plain' && !U().isPlainObject(value)) || (kind === 'array' && !Array.isArray(value)))) return null;
+      }
+      if (raw.seq !== undefined && !Number.isInteger(raw.seq)) return null;
+      if (raw.doneWatermark !== undefined && raw.doneWatermark !== null && !Number.isFinite(raw.doneWatermark)) return null;
+      const view = clone(raw); // 판정·변경용 사본(쓰기는 rawOverlay 가 대상 필드만 원본에 덮는다)
+      for (const field of Object.keys(P8_RAW_DEFAULTS)) if (view[field] === undefined) view[field] = P8_RAW_DEFAULTS[field]();
+      if (view.seq === undefined) view.seq = 0;
+      return view;
+    }
     function rawOverlay(base, target) {
       if (!U().isPlainObject(base)) return null;
-      const view = migrate(base);
       const out = { ...base };
       for (const [field, kind] of Object.entries(P8_RAW_FIELDS)) {
-        if (JSON.stringify(target[field]) === JSON.stringify(view[field])) continue; // 이 op 가 바꾸지 않은 필드는 원본 그대로(손상 값 포함)
+        const before = field === 'seq' && base.seq === undefined ? 0 : rawBefore(base, field);
+        if (JSON.stringify(target[field]) === JSON.stringify(before)) continue; // 이 op 가 바꾸지 않은 필드는 원본 그대로(손상 값 포함)
         const current = base[field];
         if (current !== undefined && ((kind === 'plain' && !U().isPlainObject(current)) || (kind === 'array' && !Array.isArray(current)))) return null;
         out[field] = target[field];
@@ -1326,7 +1345,8 @@
       try {
         const raw = await a2Readback();
         if (!U().isPlainObject(raw) || (raw.done !== undefined && !U().isPlainObject(raw.done))) return fail();
-        const draft = migrate(raw); // 판정용 view — 이 객체를 통째로 쓰지 않는다
+        const draft = rawView(raw); // 판정용 view(migrate 없음) — 이 객체를 통째로 쓰지 않는다
+        if (!draft) return fail();
         let h;
         try { h = await hashOpV2(op); } catch (error) { if (!error?.canonCode) throw error; return fail(); }
         const has = U().hasKey(draft.done, id);
@@ -1971,10 +1991,12 @@
         await moveInvalidStatus();
         const results = {};
         let blocked = null;
-        // H-D-1(cond3 문구 1): 손상 없는 회차에서도 승인된 복구 op 를 일반 요청보다 먼저(같은 applyOne 판정·쓰기) 처리한다.
+        // H-D-1(cond3 문구 1·5): 손상 없는 회차에서도 승인된 복구 op 는 일반 요청보다 먼저, 같은 raw dispatcher(migrate·normalizeItem 없음,
+        //  최신 raw snapshot copy-on-write, 대상 필드만 덮기)로 처리한다(Codex b21033c 지적 — 이전에는 정상 회차에서 applyOne 의 migrate draft 사용).
         const ordered = [...dispatchOps, ...ops];
+        const dispatchSet = new Set(dispatchOps);
         for (const [index, op] of ordered.entries()) {
-          const result = await applyWithRetry(op, context);
+          const result = dispatchSet.has(op) ? await dispatchRecoveryRaw(op, context) : await applyWithRetry(op, context);
           results[op.requestId] = result;
           rememberResult(op.requestId, result);
           // 문구 6: 복구 op 성공 뒤 최신 snapshot 에서 빈 slot 을 다시 계산해 승인된 이동만 수행

@@ -260,3 +260,20 @@ test('M-D-3 rejection W2: done 이 MAX_DONE 이면 가장 오래된 비보호 �
   assert.ok(done[fillers[1]]);
   assert.equal(storage.data.draft.doneWatermark, Math.max(watermarkBefore ?? -1, 100));
 });
+
+// ==== Codex b21033c 지적: dispatcher 는 migrate 없이 raw snapshot 판독(cond3:73) ======================================
+test('H-D-1 raw 판독: 손상 회차에서 draft.seq 가 정수가 아니면(migrate 라면 0 으로 보정) 복구 op 를 판정하지 않고 효과 0·pending·원값 보존', async () => {
+  const storage = createStorage(seedDraft(P1_ITEMS()));
+  await processAll(storage);
+  storage.data.draft.openConflicts = ['손상'];
+  storage.data.draft.seq = '5'; // 원본 형식 위반 — 정규화하지 않는다
+  storage.data.draft.importStatus = { '(unknown)': { state: 'unsupported', code: 'request-format-legacy', itemEffect: 0, requestId: 'r1-x', seq: 1 } };
+  const op = recoveryOp('import-discard', 'r1-c2d-raw1', { mall: '(unknown)', statusRequestId: 'r1-x' });
+  storage.data[opKey(op.requestId)] = op;
+  storage.worker.kill();
+  const before = snapshot(storage.data.draft);
+  await processAll(storage);
+  assert.deepEqual(snapshot(storage.data.draft), before, 'migrate 식 보정으로 원본을 고쳐 씀');
+  assert.deepEqual(storage.keys(opKey(op.requestId)), [opKey(op.requestId)]);
+  storage.worker.kill();
+});

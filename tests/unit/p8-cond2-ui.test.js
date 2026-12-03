@@ -354,3 +354,13 @@ test('Excel: 정상 내보내기 결과는 기존과 같다(확인 창 경유·�
   assert.deepEqual(page.calls.files[0].rows, [['내용', '규격', '단위', '수량', '예상단가'], ['보드마카', 'EA', '', 1, 8900], ['풀', 'EA', '', 2, 3000]]);
   page.close();
 });
+
+// ==== Codex b21033c 지적: Excel canonical 판독 실패는 느슨한 대체 없이 차단(fail-closed) =========================
+test('M-D-4: 저장된 품목에 canonical 로 판독할 수 없는 값(짝 없는 서로게이트)이 있으면 Excel 을 만들지 않는다', async () => {
+  const storage = createStorage(seedDraft([{ id: 'p1', name: '깨진\uD800이름', option: 'EA', quantity: 1, totalPrice: 1000, source: '직접 추가' }]));
+  const page = await openEditor(storage);
+  page.click(page.$('exportBtn'));
+  await sleep(150);
+  assert.equal(page.calls.files.length, 0, 'canonical 판독 실패인데 Excel 생성');
+  assert.ok(page.calls.alert.some(text => /판독하지 못해|Excel/.test(text)), page.calls.alert.join('|'));
+});
