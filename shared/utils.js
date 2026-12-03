@@ -753,6 +753,169 @@
     PREFIXES: P0_PREFIXES,
     DOMAINS: P0_DOMAINS
   });
+  // ---- A2 최소 schema(사용자 승인 2026-12-03) — 비-import request-scoped blocker·audit warning 의 생성·검증·Excel 차단 판정(순수) ----
+  //  draft.unverifiableRequests[blockerId] = {blockerId,opType,sourceRequestId,sourceRequestDigest,reason,createdAt,rawOp,recordDigest}(cond3:48)
+  //  draft.auditWarnings[auditId] = {auditId,event,subjectId,subjectDigest,at}, auditId = 'audit:v1:' + b64url(SHA-256(SRV1({domain:'audit-warning-id:v1',event,subjectId,subjectDigest})))
+  //  부재 = 빈 상태, null·형식 손상 = 손상. createdAt·at = 0 이상 safe-integer epoch ms. 정밀화 기록: A2 정밀화(round15-n1/integ/a2-refinement.md).
+  const A2_BLOCKER_FIELDS = Object.freeze(['blockerId', 'opType', 'sourceRequestId', 'sourceRequestDigest', 'reason', 'createdAt', 'rawOp', 'recordDigest']);
+  const A2_AUDIT_FIELDS = Object.freeze(['auditId', 'event', 'subjectId', 'subjectDigest', 'at']);
+  const A2_EVENTS = Object.freeze({ blocked: 'request-unverifiable-blocked', discarded: 'request-unverifiable-discarded', importRejected: 'import-request-rejected' });
+  const A2_REASON = 'request-replay-unverifiable';
+  const A2_RECORD_DOMAIN = 'request-unverifiable-record:v1';
+  const A2_AUDIT_DOMAIN = 'audit-warning-id:v1';
+  const A2_BLOCKER_ID = /^request-unverifiable:v1:[A-Za-z0-9_-]{43}$/;
+  const A2_REJECTION_ID = /^import-reject:v1:[A-Za-z0-9_-]{43}$/;
+  const A2_AUDIT_ID = /^audit:v1:[A-Za-z0-9_-]{43}$/;
+  const a2Epoch = value => Number.isSafeInteger(value) && value >= 0;
+  // 저장소 판독 값을 이 realm 의 평범한 값으로 복사(어느 realm 이든 Object.prototype/null 객체·배열, data descriptor 만, 배열 구멍·초과 key 거부).
+  //  저장소 값은 JSON 데이터이므로 정상 값은 그대로 복사되고, 그 밖(accessor·class 객체 등)은 null(판독 불가 — fail-closed).
+  function a2RealmCopy(value, depth = 0) {
+    if (depth > 64) return { ok: false };
+    if (value === null || typeof value !== 'object') return { ok: true, value };
+    if (Array.isArray(value)) {
+      const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
+      const length = lengthDescriptor && 'value' in lengthDescriptor ? lengthDescriptor.value : -1;
+      if (!Number.isSafeInteger(length) || Reflect.ownKeys(value).length !== length + 1) return { ok: false };
+      const out = [];
+      for (let index = 0; index < length; index++) {
+        const d = Object.getOwnPropertyDescriptor(value, String(index));
+        if (!d || !('value' in d)) return { ok: false };
+        const c = a2RealmCopy(d.value, depth + 1); if (!c.ok) return c;
+        out.push(c.value);
+      }
+      return { ok: true, value: out };
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== null && !isObjectPrototype(proto)) return { ok: false };
+    const out = {};
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string') return { ok: false };
+      const d = Object.getOwnPropertyDescriptor(value, key);
+      if (!d || !('value' in d) || !d.enumerable) return { ok: false };
+      const c = a2RealmCopy(d.value, depth + 1); if (!c.ok) return c;
+      out[key] = c.value;
+    }
+    return { ok: true, value: out };
+  }
+  const a2RecordDigest = (fields, rawOp) => srv1.digest({ domain: A2_RECORD_DOMAIN, blockerId: fields.blockerId, opType: fields.opType, sourceRequestId: fields.sourceRequestId, sourceRequestDigest: fields.sourceRequestDigest, reason: fields.reason, createdAt: fields.createdAt, rawOp });
+  function a2BuildBlocker(rawOp, sourceRequestId, createdAt) {
+    try {
+      if (!a2Epoch(createdAt) || typeof sourceRequestId !== 'string' || !sourceRequestId) return { ok: false, code: 'invalid-input' };
+      const copy = a2RealmCopy(rawOp);
+      if (!copy.ok || copy.value === null || typeof copy.value !== 'object' || Array.isArray(copy.value)) return { ok: false, code: 'invalid-input' };
+      const raw = copy.value;
+      if (!P0_NON_IMPORT_TYPES.includes(raw.type)) return { ok: false, code: 'invalid-input' };
+      const srd = p0ids.sourceRequestDigest(raw);
+      if (!srd.ok) return { ok: false, code: srd.code };
+      const id = p0ids.blockerId({ opType: raw.type, sourceRequestId, sourceRequestDigest: srd.digest, reason: A2_REASON });
+      if (!id.ok) return { ok: false, code: id.code };
+      const fields = { blockerId: id.id, opType: raw.type, sourceRequestId, sourceRequestDigest: srd.digest, reason: A2_REASON, createdAt };
+      const record = a2RecordDigest(fields, raw);
+      if (!record.ok) return { ok: false, code: record.code };
+      return { ok: true, entry: { ...fields, rawOp: raw, recordDigest: record.digest } };
+    } catch (error) { return { ok: false, code: 'internal-error' }; }
+  }
+  // 저장된 entry 검증: exact 8필드·key===blockerId·enum·형식, sourceRequestDigest·blockerId·recordDigest 를 rawOp 에서 다시 계산해 일치.
+  function a2BlockerEntryValid(key, entry) {
+    try {
+      const copy = a2RealmCopy(entry);
+      if (!copy.ok || copy.value === null || typeof copy.value !== 'object' || Array.isArray(copy.value)) return false;
+      const e = copy.value;
+      const keys = Object.keys(e);
+      if (keys.length !== A2_BLOCKER_FIELDS.length || !A2_BLOCKER_FIELDS.every(name => keys.includes(name))) return false;
+      if (typeof key !== 'string' || !A2_BLOCKER_ID.test(key) || e.blockerId !== key) return false;
+      if (!P0_NON_IMPORT_TYPES.includes(e.opType) || e.reason !== A2_REASON || !a2Epoch(e.createdAt)) return false;
+      if (typeof e.sourceRequestId !== 'string' || !e.sourceRequestId || typeof e.recordDigest !== 'string' || !P0_DIGEST.test(e.recordDigest)) return false;
+      if (e.rawOp === null || typeof e.rawOp !== 'object' || Array.isArray(e.rawOp) || e.rawOp.type !== e.opType) return false;
+      const srd = p0ids.sourceRequestDigest(e.rawOp);
+      if (!srd.ok || srd.digest !== e.sourceRequestDigest) return false;
+      const id = p0ids.blockerId({ opType: e.opType, sourceRequestId: e.sourceRequestId, sourceRequestDigest: e.sourceRequestDigest, reason: e.reason });
+      if (!id.ok || id.id !== key) return false;
+      const record = a2RecordDigest(e, e.rawOp);
+      return record.ok && record.digest === e.recordDigest;
+    } catch (error) { return false; }
+  }
+  function a2AuditId(event, subjectId, subjectDigest) {
+    const r = srv1.digest({ domain: A2_AUDIT_DOMAIN, event, subjectId, subjectDigest });
+    return r.ok ? { ok: true, id: 'audit:v1:' + r.digest.slice(5) } : r;
+  }
+  const a2AuditShapeOk = (event, subjectId, subjectDigest) => (event === A2_EVENTS.blocked || event === A2_EVENTS.discarded ? typeof subjectId === 'string' && A2_BLOCKER_ID.test(subjectId)
+    : event === A2_EVENTS.importRejected ? typeof subjectId === 'string' && A2_REJECTION_ID.test(subjectId) : false) && typeof subjectDigest === 'string' && P0_DIGEST.test(subjectDigest);
+  function a2BuildAudit(event, subjectId, subjectDigest, at) {
+    try {
+      if (!a2AuditShapeOk(event, subjectId, subjectDigest) || !a2Epoch(at)) return { ok: false, code: 'invalid-input' };
+      const id = a2AuditId(event, subjectId, subjectDigest);
+      if (!id.ok) return { ok: false, code: id.code };
+      return { ok: true, entry: { auditId: id.id, event, subjectId, subjectDigest, at } };
+    } catch (error) { return { ok: false, code: 'internal-error' }; }
+  }
+  function a2AuditEntryValid(key, entry) {
+    try {
+      const copy = a2RealmCopy(entry);
+      if (!copy.ok || copy.value === null || typeof copy.value !== 'object' || Array.isArray(copy.value)) return false;
+      const e = copy.value;
+      const keys = Object.keys(e);
+      if (keys.length !== A2_AUDIT_FIELDS.length || !A2_AUDIT_FIELDS.every(name => keys.includes(name))) return false;
+      if (typeof key !== 'string' || !A2_AUDIT_ID.test(key) || e.auditId !== key || !a2Epoch(e.at) || !a2AuditShapeOk(e.event, e.subjectId, e.subjectDigest)) return false;
+      const id = a2AuditId(e.event, e.subjectId, e.subjectDigest);
+      return id.ok && id.id === key;
+    } catch (error) { return false; }
+  }
+  // container 상태: draft 의 own property 기준. 부재 → absent, 평범한 객체이고 모든 entry 유효 → ok, 그 밖 → corrupt(entry 하나라도 손상 포함).
+  function a2ContainerState(draft, field) {
+    try {
+      const d = Object.getOwnPropertyDescriptor(draft, field);
+      if (!d) return { state: 'absent', entries: {} };
+      if (!('value' in d)) return { state: 'corrupt' };
+      const value = d.value;
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return { state: 'corrupt' };
+      const proto = Object.getPrototypeOf(value);
+      if (proto !== null && !isObjectPrototype(proto)) return { state: 'corrupt' };
+      const valid = field === 'unverifiableRequests' ? a2BlockerEntryValid : field === 'auditWarnings' ? a2AuditEntryValid : null;
+      if (!valid) return { state: 'corrupt' };
+      const entries = {};
+      for (const key of Reflect.ownKeys(value)) {
+        if (typeof key !== 'string') return { state: 'corrupt' };
+        const ed = Object.getOwnPropertyDescriptor(value, key);
+        if (!ed || !('value' in ed) || !valid(key, ed.value)) return { state: 'corrupt' };
+        entries[key] = ed.value;
+      }
+      return { state: 'ok', entries };
+    } catch (error) { return { state: 'corrupt' }; }
+  }
+  // Excel C1/C2 차단 사유(빈 배열 = 이 조건으로는 허용). all = 저장소 전체 snapshot.
+  //  unverifiable-blocker(유효 blocker 존재) · unverifiable-corrupt(container/entry 손상) · audit-corrupt(E-B) ·
+  //  unverifiable-pending(무효 done·appliedOps-only 요청이 아직 대기) · quarantined-pending(격리 기록이 있는데 원문이 대기 — 해제 경로 전).
+  function a2ExcelGate(all) {
+    const reasons = new Set();
+    try {
+      const draft = all && Object.prototype.hasOwnProperty.call(all, 'draft') ? all.draft : undefined;
+      if (draft !== null && typeof draft === 'object' && !Array.isArray(draft)) {
+        const blockersState = a2ContainerState(draft, 'unverifiableRequests');
+        if (blockersState.state === 'corrupt') reasons.add('unverifiable-corrupt');
+        else if (Object.keys(blockersState.entries).length) reasons.add('unverifiable-blocker');
+        if (a2ContainerState(draft, 'auditWarnings').state === 'corrupt') reasons.add('audit-corrupt');
+      }
+      const done = draft && typeof draft === 'object' && isPlainObject(draft.done) ? draft.done : null;
+      const appliedOps = draft && Array.isArray(draft.appliedOps) ? draft.appliedOps : [];
+      const keys = Object.keys(all || {});
+      for (const key of keys) {
+        if (!key.startsWith('draftOp:')) continue;
+        const id = key.slice('draftOp:'.length);
+        if (done && hasKey(done, id)) {
+          const entry = done[id];
+          if (!strictDoneStatus(entry, isPlainObject(entry) && typeof entry.h === 'string' ? entry.h : null)) reasons.add('unverifiable-pending');
+        } else if (appliedOps.includes(id)) reasons.add('unverifiable-pending');
+        if (keys.some(other => other === 'draftOpRejected:' + id || other.startsWith('draftOpRejected:' + id + ':'))) reasons.add('quarantined-pending');
+      }
+    } catch (error) { reasons.add('unverifiable-corrupt'); }
+    return [...reasons];
+  }
+  const a2 = Object.freeze({
+    BLOCKER_FIELDS: A2_BLOCKER_FIELDS, AUDIT_FIELDS: A2_AUDIT_FIELDS, EVENTS: A2_EVENTS, REASON: A2_REASON,
+    realmCopy: a2RealmCopy, buildBlocker: a2BuildBlocker, blockerEntryValid: a2BlockerEntryValid,
+    buildAudit: a2BuildAudit, auditEntryValid: a2AuditEntryValid, containerState: a2ContainerState, excelGate: a2ExcelGate
+  });
   // hv 없음·hv:1 완료 기록 비교용 옛 요청 hash(7필드 32비트, P1). 조정자·store 공용.
   const legacyOpHash = op => {
     const text = JSON.stringify([op.type, op.mall ?? null, op.baseSeq ?? null, op.items ?? null, op.changes ?? null, op.conflictId ?? null, op.choices ?? null]);
@@ -892,7 +1055,8 @@
   // 요청 hash(hv:2)·store 대기 요청 비교에 쓰는 요청 내용 필드(§14-3-10-2, L11). requestId·createdAt 은 제외.
   //  B③(§14-7-18): import 관측 요약 oh·ohv 를 끝에 추가 — 이 필드가 없는 기존 요청(시각·oh 없는 import 포함)의 hv:2 는 그대로다.
   //  B②(§14-7-15): restore-backup 의 backupKey·itemIds·baseRevs·backupDigest 를 끝에 추가 — 이 필드가 없는 기존 요청의 hv:2 는 그대로다(없는 필드는 opContent 에서 빠짐).
-  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest', 'oh', 'ohv'];
+  //  A2(cond3:50): 해제 A 결속 replacesUnverifiable·해제 B discard 의 blockerId·recordDigest 를 끝에 추가 — 이 필드가 없는 기존 요청의 hv:2 는 그대로다.
+  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest', 'oh', 'ohv', 'replacesUnverifiable', 'blockerId', 'recordDigest'];
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
   // B④(§14-7-21): 관측 provenance·생성 기록·삭제 기록(tombstone) 판별 — 조정자·store 공용. 기본값 보충·추측 없이 원본 값 그대로 검사한다.
@@ -1059,5 +1223,5 @@
   }
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2 };
 })();

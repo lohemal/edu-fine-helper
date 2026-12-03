@@ -48,6 +48,7 @@ test('R05: 무료배송 확인은 행을 삭제하지 않고 free + confirmedByU
   reloaded.click(reloaded.$('exportBtn'));
   await sleep(30); // P1-R3: 내보내기 전 충돌 기록 조회(비동기) 대기
   reloaded.click(reloaded.$('exportAnyway'));
+  await sleep(30); // A2 C2: 확인 창 진행 직전 저장소 재확인(비동기) 대기 — 1회 단언은 그대로
   assert.equal(reloaded.calls.files.length, 1);
   assert.deepEqual(reloaded.calls.files[0].rows.map(row => row[0]), ['내용', '보드마카', '풀']);
 });
@@ -97,6 +98,7 @@ test('A안: 미확인 배송비가 있으면 확인 창이 뜨고, 명시적 진
   assert.equal(page.calls.files.length, 0);
   page.click(page.$('exportAnyway'));
   page.click(page.$('exportAnyway'));
+  await sleep(30); // A2 C2: 확인 창 진행 직전 저장소 재확인(비동기) 대기 — 1회 단언은 그대로
   assert.equal(page.calls.files.length, 1, '반복 클릭에도 1회만 내보냄');
   assert.deepEqual(page.calls.files[0].rows.map(row => row[0]), ['내용', '보드마카', '풀'], '미확인 배송비는 Excel 에서 제외');
   await sleep(350);

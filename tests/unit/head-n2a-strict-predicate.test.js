@@ -320,17 +320,19 @@ test('N-2a strict T-b: 유효 done 이면 대기 키 정리, done·opResults 원
 // ---- H-SP-1 (사용자 승인 2026-12-03 으로 해소): cond3:48 — 최소 형식 불충족 done 이면 pending 원문을 지우지 않는다 ----
 //  이전 "현재 동작 기록"(삭제를 단언 — 계약 위반 기록용)은 수정 후 의미가 없어 보존 단언으로 바꾸고, todo 는 정상 시험으로 전환.
 for (const [label, done] of [['hash 없음 stale', () => ({ t: 1, s: 'stale' })], ['t 정수 아님(형식 손상)', h => ({ t: 'x', hv: 2, h, s: 'stale' })]]) {
-  test(`N-2a strict H-SP-1 (해소): 무효 done(${label}) 이면 S-1 은 대기 키를 삭제하지 않고 결과를 귀속하지 않는다(missing)`, async () => {
+  // A2(2026-12-03): 비-import(patch) 는 request-scoped blocker W2(readback 확인) 뒤에만 pending 정리 — 이전 기대(pending 키 유지)는 A2 writer 이전 단계.
+  test(`N-2a strict H-SP-1 (해소): 무효 done(${label}) 이면 S-1 은 결과를 귀속하지 않고(missing) blocker 기록 전에는 대기 키를 지우지 않는다`, async () => {
     const storage = await storageWith({ done });
     const response = await apply(storage, R);
     assert.equal(response.result.status, 'missing');
-    assert.deepEqual(storage.keys('draftOp:'), [opKey(R)]);
+    assert.equal(Object.keys(storage.data.draft.unverifiableRequests || {}).length, 1, 'blocker 없이 pending 정리');
+    assert.equal(storage.keys('draftOp:').length, 0);
   });
-  test(`N-2a strict H-SP-1 (해소): 무효 done(${label}) 이면 pending 원문을 보존한다`, async () => {
+  test(`N-2a strict H-SP-1 (해소): 무효 done(${label}) 이면 pending 원문은 blocker.rawOp 에 그대로 보존된다`, async () => {
     const storage = await storageWith({ done });
     const before = JSON.parse(JSON.stringify(storage.data[opKey(R)]));
     await apply(storage, R);
-    assert.deepEqual(storage.keys('draftOp:'), [opKey(R)]);
-    assert.deepEqual(JSON.parse(JSON.stringify(storage.data[opKey(R)])), before);
+    const entry = Object.values(storage.data.draft.unverifiableRequests || {})[0];
+    assert.deepEqual(JSON.parse(JSON.stringify(entry.rawOp)), before);
   });
 }

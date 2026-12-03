@@ -44,13 +44,14 @@ test('A2 buildBlocker: 8필드 exact, blockerId·sourceRequestDigest 는 p0ids, 
   assert.equal(built.ok, true);
   const e = built.entry;
   assert.deepEqual(Object.keys(e).sort(), ['blockerId', 'createdAt', 'opType', 'rawOp', 'reason', 'recordDigest', 'sourceRequestDigest', 'sourceRequestId']);
-  const srd = u.p0ids.sourceRequestDigest(raw).digest;
+  const inRealm = value => u.a2.realmCopy(value).value; // 시험 값은 worker realm 으로 복사한 뒤 계산(SRV1 은 같은 realm 평범 객체만)
+  const srd = u.p0ids.sourceRequestDigest(inRealm(raw)).digest;
   assert.equal(e.sourceRequestDigest, srd);
-  assert.equal(e.blockerId, u.p0ids.blockerId({ opType: 'patch', sourceRequestId: R, sourceRequestDigest: srd, reason: 'request-replay-unverifiable' }).id);
+  assert.equal(e.blockerId, u.p0ids.blockerId(inRealm({ opType: 'patch', sourceRequestId: R, sourceRequestDigest: srd, reason: 'request-replay-unverifiable' })).id);
   assert.equal(e.reason, 'request-replay-unverifiable');
   assert.equal(e.createdAt, 1764374400000);
   assert.deepEqual(snapshot(e.rawOp), snapshot(raw));
-  const enc = u.srv1.encode({ domain: 'request-unverifiable-record:v1', blockerId: e.blockerId, opType: 'patch', sourceRequestId: R, sourceRequestDigest: srd, reason: 'request-replay-unverifiable', createdAt: 1764374400000, rawOp: e.rawOp });
+  const enc = u.srv1.encode(inRealm({ domain: 'request-unverifiable-record:v1', blockerId: e.blockerId, opType: 'patch', sourceRequestId: R, sourceRequestDigest: srd, reason: 'request-replay-unverifiable', createdAt: 1764374400000, rawOp: e.rawOp }));
   assert.equal(e.recordDigest, 's256:' + b64url(crypto.createHash('sha256').update(enc.text, 'utf8').digest()));
   assert.equal(u.a2.blockerEntryValid(e.blockerId, e), true);
   // import·알 수 없는 type·SRV1 불가 rawOp → 만들지 않음(fail-closed)
@@ -87,7 +88,7 @@ test('A2 audit: auditId 식(at 제외)·5필드 exact·event enum·subject 형�
   const subjectDigest = 's256:' + 'E'.repeat(43);
   const built = u.a2.buildAudit('request-unverifiable-blocked', subjectId, subjectDigest, 7);
   assert.equal(built.ok, true);
-  const enc = u.srv1.encode({ domain: 'audit-warning-id:v1', event: 'request-unverifiable-blocked', subjectId, subjectDigest });
+  const enc = u.srv1.encode(u.a2.realmCopy({ domain: 'audit-warning-id:v1', event: 'request-unverifiable-blocked', subjectId, subjectDigest }).value);
   assert.equal(built.entry.auditId, 'audit:v1:' + b64url(crypto.createHash('sha256').update(enc.text, 'utf8').digest()));
   assert.deepEqual(Object.keys(built.entry).sort(), ['at', 'auditId', 'event', 'subjectDigest', 'subjectId']);
   assert.equal(u.a2.buildAudit('request-unverifiable-blocked', subjectId, subjectDigest, 99).entry.auditId, built.entry.auditId, 'at 이 auditId 에 들어감');

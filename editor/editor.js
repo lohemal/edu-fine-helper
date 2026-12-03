@@ -386,6 +386,17 @@ function openExportDialog(report, items) {
   exportPending = true;
   $('exportDialog').showModal();
 }
+// A2(cond3:48·:81, E-B): 확인 필요 요청 blocker·그 기록 손상·audit 손상·검증 불가 대기 요청이 있으면 Excel 을 만들지 않는다.
+//  생성 직전(C1)과 확인 창에서 진행할 때(C2) 각각 저장소를 다시 읽어 판정한다(메모리 상태로 판단하지 않음). 조회 실패도 차단.
+async function storageExcelBlock() {
+  let all;
+  try { all = await chrome.storage.local.get(null); } catch (error) {
+    return `저장 상태를 확인하지 못해 Excel 생성을 중단했습니다(${error?.message || '저장소 조회 실패'}). 잠시 후 다시 시도해 주세요.`;
+  }
+  const reasons = HelperUtils.a2.excelGate(all);
+  if (!reasons.length) return null;
+  return `확인되지 않은 저장 요청 또는 손상된 저장 기록이 있어 Excel을 만들 수 없습니다(${reasons.join(', ')}). 확인 필요 요청을 다시 입력하거나 폐기해 해결한 뒤 다시 시도해 주세요.`;
+}
 async function exportExcel() {
   // R10-2 / P1-R6: 내보내기 직전에 저장소의 충돌 상태를 다시 조회한다(메모리 상태만으로 판단하지 않음).
   // 조회 실패, 정상 미해결 충돌, 상세 기록 누락 충돌 중 하나라도 있으면 내보내지 않는다.
@@ -400,6 +411,8 @@ async function exportExcel() {
     alert(`미해결 저장 충돌 ${pending.length}건이 있습니다${missing ? ` (그중 ${missing}건은 상세 기록이 누락되어 복구가 필요합니다)` : ''}. 충돌을 모두 해결한 뒤 Excel을 만들어 주세요.`);
     return openConflictDialog();
   }
+  const blocked = await storageExcelBlock(); // C1
+  if (blocked) return alert(blocked);
   const items = draft.items.map(HelperUtils.normalizeItem);
   const report = HelperUtils.inspect(items);
   if (report.errors.length) return alert(`다음 내용을 확인해 주세요.\n\n${report.errors.join('\n')}`);
@@ -415,10 +428,12 @@ $('exportBack').addEventListener('click', () => $('exportDialog').close('back'))
 // 브라우저는 close 이벤트를 비동기로 보내므로, 창이 실제로 열려 있는지도 함께 확인한다.
 $('exportDialog').addEventListener('cancel', () => { exportPending = false; });
 $('exportDialog').addEventListener('close', () => { exportPending = false; });
-$('exportAnyway').addEventListener('click', () => {
+$('exportAnyway').addEventListener('click', async () => {
   if (!exportPending || !$('exportDialog').open) return;
   exportPending = false;
   $('exportDialog').close('export');
+  const blocked = await storageExcelBlock(); // C2 — 확인 창이 열려 있는 동안 생긴 차단도 다시 확인
+  if (blocked) return alert(blocked);
   writeExcel(draft.items.map(HelperUtils.normalizeItem));
 });
 // 초기화도 저장 순서에 포함시켜, 진행 중이던 이전 저장이 늦게 끝나 지운 품목을 되살리지 않게 한다.

@@ -174,7 +174,8 @@ for (const [label, done] of [
     const storage = await storageWith({ done, pending: true });
     const response = await apply(storage, R);
     assert.equal(response.result.status, 'missing'); // 이전 기대값 'stale'(done.s 투영) — H-SP-1 로 무효 done 은 귀속 금지
-    assert.equal(storage.keys('draftOp:').length, 1, 'pending 보존');
+    // A2(2026-12-03): patch 는 blocker W2(원문 보존) 확인 뒤에만 pending 정리 — 이전 기대(pending 1건 유지)는 A2 writer 이전 단계
+    assert.equal(Object.keys(storage.data.draft.unverifiableRequests || {}).length, 1, 'blocker 없이 pending 정리');
     assert.equal(storage.data.draft.items.find(item => item.id === 'p1').name, originalName(), '재적용 없음');
   });
   test(`N-2a Q7 (H-SP-1 해소): S-1 — ${label}·opResults applied 여도 opResults 로 applied 를 돌려주지 않는다`, async () => {

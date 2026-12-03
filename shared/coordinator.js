@@ -882,6 +882,68 @@
         }
       }
     }
+    // ---- A2 비-import request-scoped blocker(cond3:48·:50, 사용자 승인 2026-12-03) ----
+    const A2_NON_IMPORT = ['patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup'];
+    const A2_BLOCKED_ERROR = '이 요청이 이미 반영됐는지 확인할 수 없어 적용하지 않고 확인 필요 요청으로 보관했습니다. 현재 목록을 확인한 뒤 다시 입력하거나 폐기해 주세요(Excel 생성은 해결 전까지 막힙니다).';
+    const A2_FAIL_ERROR = '확인 필요 요청 기록을 저장하지 못했습니다. 대기 중인 요청은 그대로 보존되며 다음 처리 때 다시 시도합니다.';
+    // 두 값이 SRV1 기준으로 정확히 같은가(realm 무관 — 판독 불가면 false)
+    const a2Same = (left, right) => {
+      const a = U().a2.realmCopy(left), b = U().a2.realmCopy(right);
+      if (!a.ok || !b.ok) return false;
+      const x = U().srv1.encode(a.value), y = U().srv1.encode(b.value);
+      return x.ok && y.ok && x.text === y.text;
+    };
+    async function a2Readback() {
+      try { const got = await S.get(KEY); return U().isPlainObject(got) ? got[KEY] : undefined; } catch (error) { return undefined; }
+    }
+    // audit entry 선택: 같은 auditId 유효 entry 가 있으면 그대로(원래 at), 없으면 새로(at = 현재 epoch ms). container 손상은 호출자가 먼저 거른다.
+    function a2AuditFor(auditState, event, subjectId, subjectDigest) {
+      const built = U().a2.buildAudit(event, subjectId, subjectDigest, Date.now());
+      if (!built.ok) return null;
+      const existing = auditState.entries[built.entry.auditId];
+      return existing !== undefined ? { auditId: built.entry.auditId, entry: existing } : { auditId: built.entry.auditId, entry: built.entry };
+    }
+    // 비-import 요청의 완료 여부를 검증할 수 없을 때(무효 done·appliedOps-only·만료): blocker + E1 audit 를 한 W2 로 쓰고 readback 확인 뒤에만 pending 삭제.
+    //  container·같은 blockerId entry·audit 손상, codec 실패, W2·readback 실패 → 쓰기·삭제 없이 error(pending·raw·기존 기록 보존). 원 done 은 수정하지 않는다.
+    async function writeUnverifiableBlocker(draft, op, status) {
+      const id = op.requestId;
+      const built = U().a2.buildBlocker(op, id, Date.now());
+      if (!built.ok) return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+      // 효과 0: 정규화된 draft 가 아니라 최신 원본 draft 에 두 container 만 더해 쓴다(다른 필드는 byte 그대로).
+      const raw = await a2Readback();
+      if (!U().isPlainObject(raw)) return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+      const blockersState = U().a2.containerState(raw, 'unverifiableRequests');
+      const auditState = U().a2.containerState(raw, 'auditWarnings');
+      if (blockersState.state === 'corrupt' || auditState.state === 'corrupt') return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+      const blockerId = built.entry.blockerId;
+      if (blockersState.entries[blockerId] !== undefined) {
+        // R0: 같은 요청(phase1 무관)의 유효 blocker 가 이미 있음 — 새 blocker·audit 없이 남은 pending 만 정리
+        await safeRemove(OP_PREFIX + id);
+        return { status, ...(status === 'error' ? { error: A2_BLOCKED_ERROR } : {}), requestId: id };
+      }
+      const audit = a2AuditFor(auditState, U().a2.EVENTS.blocked, blockerId, built.entry.recordDigest);
+      if (!audit) return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+      const next = { ...raw, unverifiableRequests: { ...blockersState.entries, [blockerId]: built.entry }, auditWarnings: { ...auditState.entries, [audit.auditId]: audit.entry } };
+      await S.set({ [KEY]: next });
+      const back = await a2Readback();
+      if (!U().isPlainObject(back) || !a2Same(back.unverifiableRequests?.[blockerId], built.entry) || !a2Same(back.auditWarnings?.[audit.auditId], audit.entry)) {
+        return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+      }
+      await safeRemove(OP_PREFIX + id);
+      return { status, ...(status === 'error' ? { error: A2_BLOCKED_ERROR } : {}), requestId: id };
+    }
+    // 해제 A(cond3:48 (a)·:50): 같은 op type 새 요청의 replacesUnverifiable {blockerId,recordDigest} 가 유효 blocker 와 정확히 맞을 때만,
+    //  그 요청이 applied 되는 같은 draft set 에서 blocker 를 뺀다. 맞지 않으면 아무것도 지우지 않는다(거짓 해제 없음).
+    function releaseByReplacement(draft, op) {
+      const token = op.replacesUnverifiable;
+      if (!U().isPlainObject(token) || Object.keys(token).length !== 2 || typeof token.blockerId !== 'string' || typeof token.recordDigest !== 'string') return;
+      const state = U().a2.containerState(draft, 'unverifiableRequests');
+      if (state.state !== 'ok') return;
+      const entry = state.entries[token.blockerId];
+      if (entry === undefined || entry.opType !== op.type || entry.recordDigest !== token.recordDigest) return;
+      const { [token.blockerId]: removed, ...rest } = state.entries;
+      draft.unverifiableRequests = rest;
+    }
     async function applyOne(op, context) {
       const id = op.requestId;
       const opKey = OP_PREFIX + id;
@@ -896,7 +958,11 @@
       // HEAD H-SP-1(cond3:48, 사용자 결정 2026-12-03): 이 requestId 의 done 항목이 있는데 strict-valid 가 아니면(hashless·hv1·형식 손상·
       //  null 등 falsy 값 포함) 완료 증거가 아니다 — 재적용·variant 증거 기록·충돌 정리·pending 삭제 없이 결과를 귀속하지 않는다(missing →
       //  store 회수 unverified). pending 원문은 A2 의 request-scoped blocker/rejection W2 가 성공할 때까지 보존(writer 는 후속 회차).
-      if (U().hasKey(draft.done, id) && !U().strictDoneStatus(done, U().isPlainObject(done) && typeof done.h === 'string' ? done.h : null)) {
+      //  A2(2026-12-03): 비-import 요청은 request-scoped blocker+audit W2 성공(readback 확인) 뒤에만 pending 정리. import 는 조건 ② rejection writer 전까지 보존.
+      //  done 항목이 없는데 appliedOps 에만 있는 요청도 완료 여부 불명 — 재적용하지 않는다.
+      const appliedOnly = !U().hasKey(draft.done, id) && Array.isArray(draft.appliedOps) && draft.appliedOps.includes(id);
+      if (appliedOnly || (U().hasKey(draft.done, id) && !U().strictDoneStatus(done, U().isPlainObject(done) && typeof done.h === 'string' ? done.h : null))) {
+        if (A2_NON_IMPORT.includes(op.type)) return writeUnverifiableBlocker(draft, op, 'missing');
         return { status: 'missing', requestId: id };
       }
       if (done) {
@@ -931,13 +997,17 @@
         if (!projected.ok && op.type === 'import') return { status: 'missing', requestId: id };
         return { ...(projected.ok ? projected.details : {}), status: 'duplicate', original: done.s, conflictKey: doneKey ?? null, requestId: id, draft };
       }
+      if (draft.doneWatermark !== null && requestTime(op) <= draft.doneWatermark && A2_NON_IMPORT.includes(op.type)) {
+        // cond3:48 끝 문장: 완료 기록이 prune 된 비-import 는 과거 적용 여부를 추정하지 않고 같은 request-scoped blocker
+        return writeUnverifiableBlocker(draft, op, 'error');
+      }
       if (draft.doneWatermark !== null && requestTime(op) <= draft.doneWatermark) {
         const reason = '처리 기록 보관 기간이 지난 오래된 요청이라 이미 적용됐는지 확인할 수 없어, 적용하지 않고 보관했습니다.';
         await quarantine(op, 'expired', reason);
         await safeRemove(opKey);
         return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
       }
-      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup'].includes(op.type)) {
+      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup', 'request-unverifiable-discard'].includes(op.type)) {
         const reason = `알 수 없는 요청 종류: ${op.type}`;
         await quarantine(op, 'invalid', reason);
         await safeRemove(opKey);
@@ -952,6 +1022,34 @@
         await safeRemove(opKey);
         return { ...result, draft };
       };
+      if (op.type === 'request-unverifiable-discard') {
+        // 해제 B(cond3:48 (b)·:50): {type,requestId,blockerId,recordDigest} 가 유효 blocker 와 정확히 맞을 때만 그 blocker 제거 + E2 audit +
+        //  done[requestId] applied 를 한 W2 로 쓰고 readback 확인 뒤 pending 삭제. 원 done[sourceRequestId] 는 수정하지 않는다.
+        const blockersState = U().a2.containerState(draft, 'unverifiableRequests');
+        const auditState = U().a2.containerState(draft, 'auditWarnings');
+        if (blockersState.state === 'corrupt' || auditState.state === 'corrupt') return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+        const entry = typeof op.blockerId === 'string' ? blockersState.entries[op.blockerId] : undefined;
+        if (entry === undefined || typeof op.recordDigest !== 'string' || entry.recordDigest !== op.recordDigest) {
+          return terminal({ status: 'stale', code: 'stale-version', requestId: id }); // 대상 blocker 없음·token 불일치 — 아무것도 지우지 않음
+        }
+        const audit = a2AuditFor(auditState, U().a2.EVENTS.discarded, op.blockerId, op.recordDigest);
+        if (!audit) return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+        const { [op.blockerId]: removed, ...rest } = blockersState.entries;
+        draft.unverifiableRequests = rest;
+        draft.auditWarnings = { ...auditState.entries, [audit.auditId]: audit.entry };
+        const result = { status: 'applied', requestId: id, conflictKey: null, conflicts: [], added: 0, skipped: 0 };
+        draft.updatedAt = now();
+        recordDone(draft, op, result, {}, h);
+        prune(draft, protectedOpsOf(context), context.conflictIds);
+        await S.set({ [KEY]: draft });
+        const back = await a2Readback();
+        if (!U().isPlainObject(back) || U().hasKey(back.unverifiableRequests || {}, op.blockerId) || !a2Same(back.auditWarnings?.[audit.auditId], audit.entry)
+          || !U().strictDoneStatus(back.done?.[id], h) || U().strictDoneStatus(back.done?.[id], h).status !== 'applied') {
+          return { status: 'error', error: A2_FAIL_ERROR, requestId: id };
+        }
+        await safeRemove(opKey);
+        return { ...result, draft };
+      }
       let observation = null;
       let clockMarkNext = null;
       let identityPlan = null;
@@ -1162,6 +1260,7 @@
           result.reviewId = id;
         }
       }
+      if (op.replacesUnverifiable !== undefined) releaseByReplacement(draft, op); // 해제 A — applied 와 같은 draft set
       recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId, ...(backupKey ? { b: backupKey } : {}) } : {}, h);
       prune(draft, protectedOpsOf(context), context.conflictIds);
       await S.set({ [KEY]: draft });

@@ -30,9 +30,14 @@ async function storageWith({ done, op = patchOp('N'), opResult, extra = {} }) {
   storage.worker.kill();
   return storage;
 }
+// A2(2026-12-03 승인) 이후: 이 파일의 무효 done 요청은 비-import(patch)이므로 pending 은 request-scoped blocker+audit W2 가 readback 으로 확인된 뒤에만 정리된다.
+//  이전 기대(pending 키 유지)는 A2 writer 가 없던 H-SP-1 단계 기준. 원문은 blocker.rawOp 에 byte 그대로 남아야 하고, 그 밖 불변식(done·품목·seq·격리)은 그대로.
 function expectPreserved(storage, before, label) {
-  assert.deepEqual(storage.keys('draftOp:'), [opKey(R)], `${label}: pending 키 삭제`);
-  assert.deepEqual(snapshot(storage.data[opKey(R)]), before.pending, `${label}: pending 원문 변경`);
+  const entries = Object.entries(storage.data.draft.unverifiableRequests || {});
+  assert.equal(entries.length, 1, `${label}: blocker 없음 — 권위 기록 없이 pending 이 정리됨`);
+  assert.deepEqual(snapshot(entries[0][1].rawOp), before.pending, `${label}: blocker 의 원문이 pending 원문과 다름`);
+  assert.equal(entries[0][1].sourceRequestId, R);
+  assert.equal(storage.keys('draftOp:').length, 0, `${label}: blocker 확인 뒤 pending 정리 안 됨`);
   assert.deepEqual(snapshot(storage.data.draft.done[R]), before.done, `${label}: done 변경(원 done 은 어느 경로에서도 수정 금지)`);
   assert.deepEqual(snapshot(storage.data.draft.items), before.items, `${label}: 품목 변경(재적용)`);
   assert.equal(storage.data.draft.seq, before.seq, `${label}: seq 변경`);
@@ -89,8 +94,11 @@ test('H-SP-1 S-3: 무효 applied done 의 해결 증거(c)로 충돌 기록을 �
   assert.ok(storage.keys('draftConflict:').includes(conflictKey), '충돌 기록 삭제');
   assert.deepEqual(snapshot(storage.data[conflictKey]), conflictBefore, '충돌 기록 변경');
   // 이 fixture 의 비정상 충돌 기록은 기존 충돌 키 분류(검토 격리 표식)로 draft 를 쓸 수 있어 seq 는 비교하지 않는다(H-SP-1 과 무관한 기존 동작).
-  assert.deepEqual(storage.keys('draftOp:'), [opKey(R)], 'pending 삭제');
-  assert.deepEqual(snapshot(storage.data[opKey(R)]), before.pending);
+  // A2 이후: pending 은 blocker 기록(원문 보존) 확인 뒤 정리.
+  const entries = Object.values(storage.data.draft.unverifiableRequests || {});
+  assert.equal(entries.length, 1);
+  assert.deepEqual(snapshot(entries[0].rawOp), before.pending);
+  assert.equal(storage.keys('draftOp:').length, 0);
   assert.deepEqual(snapshot(storage.data.draft.done[R]), before.done);
   assert.deepEqual(snapshot(storage.data.draft.items), before.items);
 });
@@ -113,13 +121,14 @@ for (const [label, done] of NON_STRICT_VARIANT) {
 }
 
 // ==== 반복 처리: 보존된 pending 이 회차마다 쓰기를 만들지 않는다 ==========================================
-test('H-SP-1 반복: 보존된 pending 을 여러 회차 처리해도 저장 상태(draft·pending·격리) 무변경', async () => {
+test('H-SP-1 반복: 첫 회차에 blocker 를 기록한 뒤 이후 회차는 저장 상태를 다시 쓰지 않는다', async () => {
   const storage = await storageWith({ done: () => ({ t: 0, h: null, s: 'applied' }) });
   const before = capture(storage);
-  const draftBefore = snapshot(storage.data.draft);
-  for (let i = 0; i < 3; i++) await processAll(storage);
+  await processAll(storage);
+  const draftAfterFirst = snapshot(storage.data.draft);
+  for (let i = 0; i < 2; i++) await processAll(storage);
   expectPreserved(storage, before, '반복');
-  assert.deepEqual(snapshot(storage.data.draft), draftBefore, 'draft 가 회차마다 다시 쓰임');
+  assert.deepEqual(snapshot(storage.data.draft), draftAfterFirst, 'draft 가 회차마다 다시 쓰임');
 });
 
 // ==== 대조: strict-valid done 은 기존대로 정리(회귀 없음) =================================================
