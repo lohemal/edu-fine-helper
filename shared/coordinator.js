@@ -905,20 +905,28 @@
         if (finished) await safeRemove(key);
       }
     }
+    // I2 완료 기록 prune 규칙(prune 과 import rejection W2 가 같은 함수를 쓴다, M-D-3): done 이 MAX_DONE 을 넘으면 t 오래된 순(같으면 id 순)으로
+    //  보호 집합 밖의 기록만 지우고, 지운 기록의 t 로만 watermark 를 올린다. t 가 유한수가 아닌 기록(손상)은 시각을 알 수 없어 지우지 않는다
+    //  (과거에는 null 항목에서 예외, t 누락 항목은 watermark NaN — 정상 기록의 동작은 같다). done 을 제자리에서 고치고 새 watermark 를 돌려준다.
+    function pruneDoneMap(done, watermark, protectedOps) {
+      const tOf = id => (done[id] !== null && typeof done[id] === 'object' && Number.isFinite(done[id].t) ? done[id].t : Infinity);
+      const ids = Object.keys(done);
+      if (ids.length <= MAX_DONE) return watermark;
+      const sorted = ids.sort((a, b) => (tOf(a) - tOf(b)) || a.localeCompare(b));
+      let excess = ids.length - MAX_DONE;
+      for (const id of sorted) {
+        if (excess <= 0) break;
+        if (protectedOps.has(id)) continue; // I2: 요청 키가 남아 있으면 지우지 않는다
+        if (tOf(id) === Infinity) continue;
+        watermark = Math.max(watermark ?? -1, done[id].t);
+        delete done[id];
+        excess--;
+      }
+      return watermark;
+    }
     function prune(draft, protectedOpsBase, presentConflicts) {
       const protectedOps = protectedForPrune(draft, protectedOpsBase);
-      const ids = Object.keys(draft.done);
-      if (ids.length > MAX_DONE) {
-        const sorted = ids.sort((a, b) => (draft.done[a].t - draft.done[b].t) || a.localeCompare(b));
-        let excess = ids.length - MAX_DONE;
-        for (const id of sorted) {
-          if (excess <= 0) break;
-          if (protectedOps.has(id)) continue; // I2: 요청 키가 남아 있으면 지우지 않는다
-          draft.doneWatermark = Math.max(draft.doneWatermark ?? -1, draft.done[id].t);
-          delete draft.done[id];
-          excess--;
-        }
-      }
+      if (Object.keys(draft.done).length > MAX_DONE) draft.doneWatermark = pruneDoneMap(draft.done, draft.doneWatermark, protectedOps);
       const resolvedIds = Object.keys(draft.resolved);
       if (resolvedIds.length > MAX_RESOLVED) {
         let excess = resolvedIds.length - MAX_RESOLVED;
@@ -1024,6 +1032,19 @@
         done: { ...rawDone, [rid.id]: doneEntry },
         auditWarnings: { ...auditState.entries, [audit.auditId]: audit.entry }
       };
+      // M-D-3: rejection W2 도 같은 prune 규칙(pruneDoneMap)으로 done 을 MAX_DONE 이하로. 이 W2 는 정규화하지 않은 원본 draft 를 쓰므로
+      //  done 만 다룬다(appliedOps·opResults·resolved 는 이 W2 가 늘리지 않음 — 건드리지 않는다). 보호 = 회차 pending·정리 실패 key ∪
+      //  새 importStatus 의 유효 실패 원소·ack requestId(retainedFailureOps — 새 rejectionId 포함) ∪ 이 rejectionId·sourceRequestId(복구 권위, 수정 없음).
+      //  아무것도 지우지 않으면 doneWatermark 원값(손상 값 포함)을 그대로 둔다.
+      {
+        const protectedIds = protectedForPrune(next, activeContext ? protectedOpsOf(activeContext) : null);
+        protectedIds.add(rid.id);
+        protectedIds.add(id);
+        const before = Object.keys(next.done).length;
+        const base = Number.isFinite(raw.doneWatermark) ? raw.doneWatermark : null;
+        const watermark = pruneDoneMap(next.done, base, protectedIds);
+        if (Object.keys(next.done).length !== before) next.doneWatermark = watermark;
+      }
       await S.set({ [KEY]: next });
       const back = await a2Readback();
       if (!U().isPlainObject(back) || !a2Same(back.importStatus?.[mall], element) || !a2Same(back.done?.[rid.id], doneEntry) || !a2Same(back.auditWarnings?.[audit.auditId], audit.entry)) {
@@ -1037,13 +1058,17 @@
     //  E4(import-quarantine-source-discard)는 미승인 — 구현하지 않는다(16KB 초과·SRV1 불가 원소는 원위치에 남고 import gate 유지).
     //  복구 op 는 applyOne 의 일반 done·variant 검사(hv2 정확 중복 멱등) 뒤에서 처리하고, 효과 W2 → readback 확인 → 보호 삭제(removePendingIfSame).
     //  token·세대·조건 불일치 = 종결 stale(stale-version, 효과 0). 대상 컨테이너 손상·W2 재확인 실패 = requestOnly error(쓰기·pending 삭제 없음).
-    //  한계(보고 대상): cond3:73 의 "정상 gate 보다 먼저, migrate 없이 raw copy-on-write" dispatcher 는 이번 범위에서 applyOne 안 처리로 대신한다 —
-    //   openConflicts 등 무관 컨테이너 손상으로 processPending 회차 전체가 멈추면 복구 op 도 처리되지 않는다(기존 D-2 동작 유지).
+    //  H-D-1(cond3:73 dispatcher 최상단): processPending 이 복구 op 4종을 일반 요청보다 먼저 처리한다. 손상 없는 회차는 applyOne(이 함수) 경로,
+    //   무관 컨테이너 손상 회차는 dispatchRecoveryRaw(원본 draft + 대상 필드 덮기, 손상 값 byte 보존)가 같은 판정을 쓴다.
     const P8_RECOVERY_OPS = ['import-ack', 'import-discard', 'import-recover', 'import-quarantine-discard', 'import-quarantine-rebuild'];
     const P8_DISPATCH_OPS = ['import-discard', 'import-recover', 'import-quarantine-discard', 'import-quarantine-rebuild']; // cond2 문구 6 의 recovery-only op(E4 source-discard 미승인 제외)
     const P8_QUARANTINE_CAP = 20; // cond2 문구 4
     const P8_VALUE_MAX_BYTES = 16384; // 보완 B: <= 16,384 이동 후보, 초과는 원위치
     const P8_BACKUP_PREFIX = 'draftQuarantineBackup:'; // D-6(a)
+    // M-D-1: 재구성 백업(draftQuarantineBackup:*) 보관 상한. 백업은 자동 삭제하지 않으므로(D-6) 반복 재구성의 저장소 증가를 이 개수에서 멈춘다.
+    //  5 = 정상 사용에서 재구성은 손상 1회당 1번이고 같은 원문은 재사용되므로, 서로 다른 손상이 5번 쌓일 일은 드물다는 판단의 고정값(정책 확인 대상).
+    //  상한에 닿으면 새 재구성은 거부(원 컨테이너·가져오기 차단 유지) — 사용자가 백업을 확인·정리해야 다시 재구성할 수 있다.
+    const P8_BACKUP_CAP = 5;
     const P8_UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/; // 보완 A canonical lowercase UUID v4
     const P8_FAIL_ERROR = '가져오기 상태 복구 기록을 저장·확인하지 못했습니다. 기존 기록과 대기 중인 요청은 그대로 보존됩니다(복구 필요).';
     const IMPORT_GATE_ERROR = '격리하지 못한 가져오기 상태 기록(또는 손상된 격리 저장소)이 있어 새 가져오기를 적용하지 않고 보관했습니다. 복구를 마친 뒤 자동으로 다시 처리합니다.';
@@ -1132,7 +1157,9 @@
       }
     }
     // 복구 op 처리(V24 §1-1·§4-3, cond2 문구 3·7). terminal 은 applyOne 의 종결 기록(효과 0) 함수.
-    async function applyP8Recovery(draft, op, h, context, terminal) {
+    //  write(target): 효과 W2 쓰기. 기본은 정규화된 draft 전체 쓰기(정상 회차). H-D-1 손상 회차 dispatcher 는 원본 draft 에 대상 필드만 덮는 쓰기를 넘기며,
+    //  false 를 돌려주면(덮을 필드의 원본이 손상) 쓰지 않은 것이므로 fail(requestOnly, pending 보존).
+    async function applyP8Recovery(draft, op, h, context, terminal, write = async target => { await S.set({ [KEY]: target }); }) {
       const id = op.requestId;
       const stale = () => terminal({ status: 'stale', code: 'stale-version', requestId: id });
       const invalid = code => terminal({ status: 'invalid', error: P8_TEXT[code], code, requestId: id });
@@ -1145,7 +1172,7 @@
         target.updatedAt = now();
         recordDone(target, op, result, extra, h);
         prune(target, protectedOpsOf(context), context.conflictIds);
-        await S.set({ [KEY]: target });
+        if ((await write(target)) === false) return fail();
         const back = await a2Readback();
         const done = U().isPlainObject(back) && U().isPlainObject(back.done) ? U().strictDoneStatus(back.done[id], h) : null;
         if (!done || done.status !== 'applied' || !verify(back)) return fail();
@@ -1153,6 +1180,8 @@
         return { ...result, draft: target };
       };
       const st = U().p8.importStatusState(draft);
+      // H-D-1: 대상 컨테이너(importStatus) 자체가 손상이면 그 op 만 효과 0(정상 회차에서는 회차 전체가 먼저 멈춰 이 경로에 오지 않는다)
+      if ((op.type === 'import-discard' || op.type === 'import-recover') && st.state === 'corrupt') return fail();
       const validOf = mall => (st.state === 'ok' && typeof mall === 'string' && U().hasKey(st.valid, mall) ? st.valid[mall] : null);
       if (op.type === 'import-ack') {
         // V24 §1-1: 허용 쇼핑몰의 현재 유효 incomplete·unsupported 원소 세대(statusRequestId)에 결속, 조정자가 다시 계산한 ack-items:v3 digest 일치일 때만.
@@ -1234,11 +1263,26 @@
         const sourceDigest = rawDigest(raw.importStatusQuarantine);
         if (!sourceDigest) return fail(); // digest 계산 불가 — 차단 유지
         if (typeof op.sourceDigest !== 'string' || op.sourceDigest !== sourceDigest) return stale();
-        const uuid = newUuid();
-        if (!uuid) return fail();
-        const backupKey = P8_BACKUP_PREFIX + uuid;
-        if (U().hasKey(await S.get(backupKey), backupKey)) return fail(); // 덮어쓰지 않음
-        await S.set({ [backupKey]: raw.importStatusQuarantine });
+        // M-D-1(D-6 보완): 새 영속 schema 없이 prefix scan 으로 결정. 같은 원문(SRV1 digest = sourceDigest)의 백업이 이미 있으면 그 key 를 재사용(새 쓰기 없음 — 멱등),
+        //  없으면 백업 key 가 P8_BACKUP_CAP 개 이상일 때 새 백업·재구성을 거부(requestOnly error, 원 컨테이너 유지). 백업은 어느 경우에도 지우지 않는다.
+        const stored = (await S.get(null)) || {};
+        const backupKeys = Object.keys(stored).filter(key => key.startsWith(P8_BACKUP_PREFIX)).sort();
+        const reuse = backupKeys.find(key => P8_UUID4.test(key.slice(P8_BACKUP_PREFIX.length)) && rawDigest(stored[key]) === sourceDigest);
+        let uuid, backupKey;
+        if (reuse) {
+          backupKey = reuse;
+          uuid = reuse.slice(P8_BACKUP_PREFIX.length);
+        } else {
+          if (backupKeys.length >= P8_BACKUP_CAP) {
+            safeLog('warn', '격리 저장소 백업 보관 상한 도달 — 재구성하지 않고 원 컨테이너 유지', undefined, id);
+            return fail();
+          }
+          uuid = newUuid();
+          if (!uuid) return fail();
+          backupKey = P8_BACKUP_PREFIX + uuid;
+          if (U().hasKey(await S.get(backupKey), backupKey)) return fail(); // 덮어쓰지 않음
+          await S.set({ [backupKey]: raw.importStatusQuarantine });
+        }
         const backupDigest = rawDigest((await S.get(backupKey))[backupKey]);
         if (backupDigest !== sourceDigest) return fail();
         const latest = await a2Readback();
@@ -1253,6 +1297,74 @@
         return await commit(next, {}, back => U().p8.quarantineState(back).state === 'ok' && a2Same(back.importStatusQuarantine?.entries?.[uuid], entry));
       } catch (error) {
         safeLog('warn', '격리 저장소 재구성 실패 — 원 컨테이너 유지', error, id);
+        return fail();
+      }
+    }
+    // ---- H-D-1: 손상 회차의 recovery-only dispatcher(cond3 문구 1·5, cond2 문구 6·7, m4 §6-8) ----
+    //  openConflicts·openLegacyReviews·openIdentityReviews·importStatus·metaTombstone 손상으로 일반 요청이 모두 멈춘 회차에서도
+    //  승인된 복구 op 4종(E4 제외)은 processPending 의 손상 조기 종료보다 먼저 여기서 하나씩 처리한다. 판정은 기존 applyP8Recovery 를 그대로 쓰고,
+    //  쓰기만 "최신 원본 draft + 대상 필드 덮기"(writeImportRejection·writeUnverifiableBlocker 와 같은 raw W2 + readback)로 바꿔
+    //  무관한 손상 컨테이너를 byte 그대로 둔다. 덮는 필드(P8_RAW_FIELDS)의 원본이 손상이면 쓰지 않고 그 op 만 requestOnly error(pending 보존).
+    //  멱등: 같은 requestId 의 strict-valid done 이 있으면 hv2 정확 중복은 저장 결과(새 쓰기 없음), 변형·무효 done·appliedOps-only·만료·판독 불가는
+    //  손상 회차에서는 증거를 새로 쓰지 않고 pending 보존(requestOnly error) — 손상 해소 뒤 정상 회차의 기존 경로가 처리한다.
+    const P8_RAW_FIELDS = { seq: null, updatedAt: null, importStatus: 'plain', importWarnings: 'array', importStatusQuarantine: null, done: 'plain', doneWatermark: null, appliedOps: 'array', opResults: 'plain' };
+    function rawOverlay(base, target) {
+      if (!U().isPlainObject(base)) return null;
+      const view = migrate(base);
+      const out = { ...base };
+      for (const [field, kind] of Object.entries(P8_RAW_FIELDS)) {
+        if (JSON.stringify(target[field]) === JSON.stringify(view[field])) continue; // 이 op 가 바꾸지 않은 필드는 원본 그대로(손상 값 포함)
+        const current = base[field];
+        if (current !== undefined && ((kind === 'plain' && !U().isPlainObject(current)) || (kind === 'array' && !Array.isArray(current)))) return null;
+        out[field] = target[field];
+      }
+      return out;
+    }
+    async function dispatchRecoveryRaw(op, context) {
+      const id = op.requestId;
+      const fail = () => ({ status: 'error', requestOnly: true, error: P8_FAIL_ERROR, requestId: id });
+      try {
+        const raw = await a2Readback();
+        if (!U().isPlainObject(raw) || (raw.done !== undefined && !U().isPlainObject(raw.done))) return fail();
+        const draft = migrate(raw); // 판정용 view — 이 객체를 통째로 쓰지 않는다
+        let h;
+        try { h = await hashOpV2(op); } catch (error) { if (!error?.canonCode) throw error; return fail(); }
+        const has = U().hasKey(draft.done, id);
+        const done = draft.done[id];
+        const appliedOnly = !has && Array.isArray(draft.appliedOps) && draft.appliedOps.includes(id);
+        if (appliedOnly || (has && !U().strictDoneStatus(done, U().isPlainObject(done) && typeof done.h === 'string' ? done.h : null))) return fail();
+        if (has) {
+          if (!sameAsOriginal(done, op, h)) return fail();
+          if (done.s !== 'applied') {
+            const terminalDone = terminalDoneOf(done, h);
+            if (!terminalDone) return fail();
+            await removePendingIfSame(op);
+            const { status, code } = terminalDone;
+            const projected = U().resultDetails(draft.opResults[id], { opType: op.type, status, e: code, requestId: id });
+            return { ...(projected.ok ? projected.details : {}), status, ...(code !== undefined ? { code } : {}), requestId: id };
+          }
+          await removePendingIfSame(op);
+          return { status: 'duplicate', original: done.s, conflictKey: null, requestId: id };
+        }
+        if (draft.doneWatermark !== null && requestTime(op) <= draft.doneWatermark) return fail();
+        const write = async target => {
+          const next = rawOverlay(await a2Readback(), target);
+          if (!next) return false;
+          await S.set({ [KEY]: next });
+          return true;
+        };
+        const terminal = async result => {
+          recordTerminal(draft, op, h, result, context);
+          if (!(await write(draft))) return fail();
+          const back = await a2Readback();
+          const stored = U().isPlainObject(back) && U().isPlainObject(back.done) ? U().strictDoneStatus(back.done[id], h) : null;
+          if (!stored || stored.status !== result.status) return fail();
+          await removePendingIfSame(op);
+          return result;
+        };
+        return await applyP8Recovery(draft, op, h, context, terminal, write);
+      } catch (error) {
+        safeLog('warn', '손상 회차 복구 요청 처리 실패 — 원값·대기 요청 보존', error, id);
         return fail();
       }
     }
@@ -1752,10 +1864,21 @@
         }
         noteReadRecovered();
         if (!lastStatus && all[QUEUE_STATUS_KEY]) lastStatus = all[QUEUE_STATUS_KEY];
-        const ops = Object.entries(all)
-          .filter(([key, value]) => key.startsWith(OP_PREFIX) && value && value.requestId)
+        const byTime = (a, b) => (requestTime(a) - requestTime(b)) || String(a.requestId).localeCompare(String(b.requestId));
+        // H-D-1(cond3 문구 1·5, m4 §6-8): raw value 가 평범한 객체이고 type 이 승인된 recovery 4종이면 dispatcher 후보로 먼저 분리한다.
+        //  실제 열거한 key 가 정확히 'draftOp:' + requestId(비어 있지 않은 문자열)일 때만 처리하고, 결속 실패 원소는 어느 경로에도 넣지 않고 보존한다.
+        const isRecoveryEntry = value => U().isPlainObject(value) && typeof value.type === 'string' && P8_DISPATCH_OPS.includes(value.type);
+        const recoveryEntries = Object.entries(all).filter(([key, value]) => key.startsWith(OP_PREFIX) && isRecoveryEntry(value));
+        const dispatchOps = recoveryEntries
+          .filter(([key, value]) => typeof value.requestId === 'string' && value.requestId !== '' && key === OP_PREFIX + value.requestId)
           .map(([, value]) => value)
-          .sort((a, b) => (requestTime(a) - requestTime(b)) || String(a.requestId).localeCompare(String(b.requestId)));
+          .sort(byTime);
+        const ops = Object.entries(all)
+          .filter(([key, value]) => key.startsWith(OP_PREFIX) && value && value.requestId && !isRecoveryEntry(value))
+          .map(([, value]) => value)
+          .sort(byTime);
+        // prune 보호(I2)용 대기 id: 결속 실패 복구 원소의 requestId 도 기존처럼 보호에 넣는다
+        const pendingIdList = [...dispatchOps, ...ops, ...recoveryEntries.map(([, value]) => value).filter(value => value.requestId)].map(op => op.requestId);
         // B①-R6(D-2): 열린 목록 컨테이너가 손상(평범한 객체 아님)이면 이 회차에 어떤 쓰기도 하지 않는다 — 원값 보존, 대기열 blocked.
         const rawDraft = all[KEY];
         //  B②(§14-7-15): openIdentityReviews(S1 포인터 목록) 손상도 같은 규칙(orphan 정리 포함 쓰기 없음).
@@ -1763,11 +1886,33 @@
         const corrupt = U().isPlainObject(rawDraft) ? ['openConflicts', 'openLegacyReviews', 'openIdentityReviews', 'importStatus'].filter(field => rawDraft[field] !== undefined && rawDraft[field] !== null && !U().isPlainObject(rawDraft[field])) : [];
         if (U().isPlainObject(rawDraft) && U().isCorruptTombstoneContainer(rawDraft.metaTombstone)) corrupt.push('metaTombstone'); // B④(§14-7-21 §9)
         if (corrupt.length) {
-          await writeStatus({ state: 'blocked', kind: 'corrupt-container', pending: ops.length, at: now(), reason: `저장 상태 목록(${corrupt.join(', ')})이 손상되어 저장을 멈췄습니다. 손상된 값은 그대로 보존되며 대기 중인 요청도 보관되어 있습니다(복구 필요).` });
-          return {};
+          // H-D-1: 일반 요청은 지금처럼 모두 보류하되, 승인된 복구 op 는 이 조기 종료보다 먼저 원본 draft 기준으로 하나씩 처리한다(무관 손상 byte 보존).
+          const results = {};
+          let left = ops.length;
+          if (dispatchOps.length) {
+            const context = {
+              pendingIds: new Set(pendingIdList),
+              conflictIds: new Set(Object.keys(all).filter(key => key.startsWith(CONFLICT_PREFIX)).map(key => key.slice(CONFLICT_PREFIX.length)))
+            };
+            activeContext = context;
+            try {
+              for (const op of dispatchOps) {
+                const result = await dispatchRecoveryRaw(op, context);
+                results[op.requestId] = result;
+                rememberResult(op.requestId, result);
+                if (result.status === 'error') left++;
+                // 문구 6: 복구 op 성공 뒤 최신 snapshot 에서 승인된 이동만(이동기는 원본 draft 에 importStatus·격리 컨테이너만 덮는다)
+                if (result.status === 'applied') await moveInvalidStatus();
+              }
+            } finally {
+              activeContext = null;
+            }
+          }
+          await writeStatus({ state: 'blocked', kind: 'corrupt-container', pending: left, at: now(), reason: `저장 상태 목록(${corrupt.join(', ')})이 손상되어 저장을 멈췄습니다. 손상된 값은 그대로 보존되며 대기 중인 요청도 보관되어 있습니다(복구 필요).` });
+          return results;
         }
         const context = {
-          pendingIds: new Set(ops.map(op => op.requestId)),
+          pendingIds: new Set(pendingIdList),
           conflictIds: new Set(Object.keys(all).filter(key => key.startsWith(CONFLICT_PREFIX)).map(key => key.slice(CONFLICT_PREFIX.length)))
         };
         // B①-R6(D-3): 정상 일반 충돌 기록이 아닌 키(P1-R2·판별 불능·손상 — 값이 falsy 여도 키가 있으면 포함)
@@ -1826,7 +1971,9 @@
         await moveInvalidStatus();
         const results = {};
         let blocked = null;
-        for (const [index, op] of ops.entries()) {
+        // H-D-1(cond3 문구 1): 손상 없는 회차에서도 승인된 복구 op 를 일반 요청보다 먼저(같은 applyOne 판정·쓰기) 처리한다.
+        const ordered = [...dispatchOps, ...ops];
+        for (const [index, op] of ordered.entries()) {
           const result = await applyWithRetry(op, context);
           results[op.requestId] = result;
           rememberResult(op.requestId, result);
@@ -1835,7 +1982,7 @@
           // A2·H-SP-1: requestOnly 오류(그 요청만 효과 0 — 판독 불가·확인 필요 요청·격리 확인 실패)는 회차를 막지 않고 다음 요청을 계속 처리한다(cond3:48).
           //  저장소 오류만 회차 blocked·재시도 예약.
           if (result.status === 'error' && !result.requestOnly) {
-            blocked = { result, pending: ops.length - index };
+            blocked = { result, pending: ordered.length - index };
             break;
           }
         }
