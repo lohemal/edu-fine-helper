@@ -973,6 +973,22 @@
       await safeRemove(key);
       return true;
     }
+    // 실제 Chrome 실측(2026-12-03 M6): 일반 적용·종결·중복·격리 경로의 pending 삭제도 A2 보호 원칙(처리한 원문과 현재 pending 이 같을 때만)으로.
+    //  processed = 회차에서 처리를 시작할 때의 원문 SRV1 digest(처리 중 메모리 변형과 무관). 현재 pending 이 다르면(다른 창이 같은 번호로 다른 내용을 씀)
+    //  지우지 않는다 — 다음 회차가 그 원문을 변형(같은 번호·다른 내용)으로 처리해 보존한다. 조회 실패도 지우지 않는다(다음 회차 중복 경로가 다시 정리).
+    //  processed 를 계산할 수 없는 원문(SRV1 불가)은 기존 동작(무조건 삭제)을 유지한다 — 남겨 두면 매 회차 다시 처리되어 정리할 수 없다.
+    //  남는 한계: chrome.storage 에 조건부 삭제가 없어 이 조회와 삭제 사이(한 번의 IPC)의 경쟁은 남는다.
+    async function removeProcessedPending(op, processed) {
+      const key = OP_PREFIX + op.requestId;
+      if (!processed) { await safeRemove(key); return true; }
+      let got;
+      try { got = await S.get(key); } catch (error) { return false; }
+      if (!U().isPlainObject(got) || !U().hasKey(got, key)) return true;
+      const current = rawDigest(got[key]);
+      if (!current || current !== processed) return false;
+      await safeRemove(key);
+      return true;
+    }
     // ---- P-8 조건 ② import rejection writer(cond3:54·56, m4 §6-1·6-2, 사용자 승인 2026-12-03) ----
     //  importStatus[mall] 7필드 + done[rejectionId]{t,s,q,f,rv,rd} + E3 audit 를 최신 원본 draft 에 한 W2, readback exact 확인 뒤에만 7필드 rejected 응답·pending 정리.
     //  저장 key(draftOp:<id>)가 이 원문을 담고 있음을 확인할 수 없거나 digest·ID 를 계산할 수 없으면 null(호출자 기존 경로 — ID 창작 없음).
@@ -1453,6 +1469,7 @@
     async function applyOne(op, context) {
       const id = op.requestId;
       const opKey = OP_PREFIX + id;
+      const processedDigest = rawDigest(op); // 실측 M6: 이 회차가 처리하는 원문(pending 삭제 보호 기준)
       const draft = await readDraft();
       let h;
       try { h = await hashOpV2(op); }
@@ -1476,7 +1493,7 @@
         if (!sameAsOriginal(done, op, h)) return recordVariant(draft, op, h);
         if (done.s && done.s !== 'applied') {
           // 종결 결과(invalid·stale·rejected·missing-conflict) 재전송 → 저장 결과(재평가 없음).
-          await safeRemove(opKey);
+          await removeProcessedPending(op, processedDigest);
           const terminalDone = terminalDoneOf(done, h);
           if (terminalDone) {
             // HEAD N-2a: status·code 는 유효 종결 done 의 판독 스냅샷에서만. opResults 는 같은 status 일 때만 상세로 쓴다
@@ -1496,7 +1513,7 @@
           const left = await S.get(leftKey);
           if (U().hasKey(left, leftKey) && U().isRegularConflictRecord(left[leftKey], done.c)) await safeRemove(leftKey);
         }
-        await safeRemove(opKey);
+        await removeProcessedPending(op, processedDigest);
         // HEAD N-2b: S-3 상세도 S-1·store 와 같은 투영 규칙(utils.resultDetails). conflictKey 는 done.k 만 권위.
         //  import 인데 검증된 상세가 없으면(prune·상충) 성공 문구를 만들 수 없으므로 missing 으로 내려 store 회수(unverified)에 맡긴다.
         const doneKey = typeof done.k === 'string' && done.k ? done.k : undefined;
@@ -1529,7 +1546,7 @@
       const terminal = async (result, doneStatus, extraKeys = {}) => {
         recordTerminal(draft, op, h, result, context, doneStatus);
         await S.set({ ...extraKeys, [KEY]: draft });
-        await safeRemove(opKey);
+        await removeProcessedPending(op, processedDigest);
         return { ...result, draft };
       };
       if (op.type === 'request-unverifiable-discard') {
@@ -1608,7 +1625,7 @@
             const fresh = await readDraft(); // 메모리 draft 는 버린다(효과·clockMark 없음)
             recordTerminal(fresh, op, h, { status: 'rejected', kind: identityPlan.code, reason, code: identityPlan.code, requestId: id }, context);
             await S.set({ [KEY]: fresh });
-            await safeRemove(opKey);
+            await removeProcessedPending(op, processedDigest);
             return { ...fresh.opResults[id], draft: fresh };
           }
           outcome = { conflicts: [], added: 0, skipped: 0 };
@@ -1655,7 +1672,7 @@
             const notOpenTerminal = async () => {
               recordTerminal(draft, op, h, { status: 'missing-conflict', code: 'missing-conflict', requestId: id }, context, 'invalid');
               await S.set({ [KEY]: draft });
-              await safeRemove(opKey);
+              await removeProcessedPending(op, processedDigest);
             };
             if (resolvedEvidence(draft, op.conflictId)) {
               await notOpenTerminal();
@@ -1716,7 +1733,7 @@
           const fresh = await readDraft(); // 적용 계산으로 바뀐 메모리 draft 는 버린다(효과 없음)
           recordTerminal(fresh, op, h, { status: 'rejected', kind: 'conflict-key-occupied', reason, code: 'conflict-key-occupied', requestId: id }, context);
           await S.set({ [KEY]: fresh });
-          await safeRemove(opKey);
+          await removeProcessedPending(op, processedDigest);
           return { ...fresh.opResults[id], draft: fresh };
         }
       }
@@ -1743,7 +1760,7 @@
             const fresh = await readDraft(); // 적용 계산으로 바뀐 메모리 draft 는 버린다(효과 없음)
             recordTerminal(fresh, op, h, { status: 'rejected', kind: 'backup-key-occupied', reason, code: 'backup-key-occupied', requestId: id }, context);
             await S.set({ [KEY]: fresh });
-            await safeRemove(opKey);
+            await removeProcessedPending(op, processedDigest);
             return { ...fresh.opResults[id], draft: fresh };
           }
         } else {
@@ -1787,7 +1804,7 @@
       await S.set({ [KEY]: draft });
       // 3) 정리 (실패해도 다음 처리 때 다시 정리, 완료 기록은 I2 로 보호)
       if (op.type === 'resolve') await safeRemove(CONFLICT_PREFIX + op.conflictId);
-      await safeRemove(opKey);
+      await removeProcessedPending(op, processedDigest);
       return { ...result, draft };
     }
     async function applyWithRetry(op, context) {
