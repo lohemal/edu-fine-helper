@@ -6,7 +6,7 @@
 //      또한 predicate 이전에 sameAsOriginal(done.h·hv)·done.s 분기가 복제본을 일반 판독한다(범위 밖, 변경 없음).
 // 한계(사용자 결정 UD-SP-3): 일관되게 응답하는 Proxy(거짓 prototype 포함)는 reflection 만으로 식별할 수 없다 — 시험은
 //      이를 안전으로 단언하지 않고 한계로 기록한다. 수용 범위는 JSON 복제 뒤 S-1 로 한정.
-// 범위 밖·병합 차단: H-SP-1(cond3:48 — 무효 done 에서 pending 삭제), H-SP-2(N-2b 거짓 성공) — todo 로 기록.
+// 범위 밖·병합 차단: H-SP-1(cond3:48 — 무효 done 에서 pending 삭제, 2026-12-03 해소 — 아래 시험 전환), H-SP-2(N-2b 거짓 성공) — todo 로 기록.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -315,16 +315,20 @@ test('N-2a strict T-b: 유효 done 이면 대기 키 정리, done·opResults 원
   assert.equal(storage.keys('draftOp:').length, 0);
   assert.deepEqual(JSON.parse(JSON.stringify({ done: storage.data.draft.done, opResults: storage.data.draft.opResults })), before);
 });
-// ---- H-SP-1 (High·병합 차단, 이번 범위 밖): cond3:48 — 최소 형식 불충족 done 이면 pending 원문을 지우지 않아야 한다 ----
+// ---- H-SP-1 (사용자 승인 2026-12-03 으로 해소): cond3:48 — 최소 형식 불충족 done 이면 pending 원문을 지우지 않는다 ----
+//  이전 "현재 동작 기록"(삭제를 단언 — 계약 위반 기록용)은 수정 후 의미가 없어 보존 단언으로 바꾸고, todo 는 정상 시험으로 전환.
 for (const [label, done] of [['hash 없음 stale', () => ({ t: 1, s: 'stale' })], ['t 정수 아님(형식 손상)', h => ({ t: 'x', hv: 2, h, s: 'stale' })]]) {
-  test(`N-2a strict H-SP-1 현재 동작 기록: 무효 done(${label}) 에서도 S-1 은 대기 키를 삭제한다(cond3:48 위반, 기존)`, async () => {
+  test(`N-2a strict H-SP-1 (해소): 무효 done(${label}) 이면 S-1 은 대기 키를 삭제하지 않고 결과를 귀속하지 않는다(missing)`, async () => {
     const storage = await storageWith({ done });
-    await apply(storage, R);
-    assert.equal(storage.keys('draftOp:').length, 0, '현재 동작 — 계약 위반 상태 기록(PASS 아님)');
+    const response = await apply(storage, R);
+    assert.equal(response.result.status, 'missing');
+    assert.deepEqual(storage.keys('draftOp:'), [opKey(R)]);
   });
-  test(`N-2a strict H-SP-1 (High·병합 차단): 무효 done(${label}) 이면 pending 원문을 보존해야 한다`, { todo: 'H-SP-1 — cond3:48 pending/raw 보존·blocker 는 이번 범위 밖(pending 삭제 경로 변경 금지). N-2a/N-2b 원자 병합 전 필수 해결' }, async () => {
+  test(`N-2a strict H-SP-1 (해소): 무효 done(${label}) 이면 pending 원문을 보존한다`, async () => {
     const storage = await storageWith({ done });
+    const before = JSON.parse(JSON.stringify(storage.data[opKey(R)]));
     await apply(storage, R);
     assert.deepEqual(storage.keys('draftOp:'), [opKey(R)]);
+    assert.deepEqual(JSON.parse(JSON.stringify(storage.data[opKey(R)])), before);
   });
 }
