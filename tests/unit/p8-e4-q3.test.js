@@ -45,7 +45,9 @@ test('E4-DIGEST: sourceRecordDigest = SRV1 SHA-256(quarantine-source:v1, full so
   assert.equal(r.digest, expectedDigest(storage, 'size-over', BIG).digest);
   assert.notEqual(r.digest, snapshot(u.p8.sourceRecordDigest('size-over2', BIG)).digest, 'sourceKey 미결속');
   assert.notEqual(r.digest, u.srv1.digest(u.a2.realmCopy({ domain: 'quarantine-entry:v1', sourceKey: 'size-over', value: BIG }).value).digest, 'domain 미분리');
-  assert.equal(snapshot(u.p8.sourceRecordDigest('bad', '\uD800' + BIG)).ok, false, '짝 없는 서로게이트인데 digest 계산');
+  // 시험 정정(구현 전 전제 오류): SRV1(codec 850fe4f)은 짝 없는 서로게이트를 escape 해 결정적으로 인코딩한다 — digest 불가 예는 비유한 수(NaN).
+  assert.equal(snapshot(u.p8.sourceRecordDigest('bad', '\uD800' + BIG)).ok, true, '짝 없는 서로게이트는 SRV1 escape 로 계산 가능');
+  assert.equal(snapshot(u.p8.sourceRecordDigest('bad', [NaN, BIG])).ok, false, '비유한 수인데 digest 계산');
   assert.equal(snapshot(u.p8.sourceRecordDigest('', BIG)).ok, false, '빈 sourceKey');
 });
 test('E4-AUDIT: A2 audit event 허용 목록에 import-quarantine-source-discarded — subjectId = 비어 있지 않은 full sourceKey, subjectDigest = digest', async () => {
@@ -69,7 +71,11 @@ test('E4-ELIGIBLE: 16KB 초과 + digest 계산 가능 무효 원소만 대상 �
   assert.equal(check('size-over').ok, true);
   assert.equal(check('size-over').digest, expectedDigest(storage, 'size-over', BIG).digest);
   assert.equal(check('k20').ok, false, '상한 초과분(≤16KB)은 대상 아님');
-  assert.equal(check('bad-text').ok, false, 'digest 불가 원소는 대상 아님');
+  // 시험 정정: 짝 없는 서로게이트 원소는 SRV1 escape 로 digest 계산 가능 → 대상. digest 불가 원소(비유한 수 — 저장소 JSON 에는 남지 않아 판정 함수에 직접 주입)는 대상 아님.
+  assert.equal(check('bad-text').ok, true, '짝 없는 서로게이트 원소(16KB 초과)는 대상');
+  const injected = snapshot(storage.data.draft);
+  injected.importStatus['bad-num'] = [NaN, BIG];
+  assert.equal(snapshot(u.p8.sourceDiscardCheck(injected, 'bad-num')).ok, false, 'digest 불가 원소는 대상 아님');
   assert.equal(check(MALL).ok, false, '유효 원소는 대상 아님');
   assert.equal(check('absent').ok, false);
 });
@@ -121,7 +127,8 @@ test('E4-STALE: digest 불일치·source 부재·처리 전 값 변경 → stale
     assert.equal(audits(storage).length, 0, `${label}: audit 기록`);
   }
 });
-test('E4-INELIGIBLE: 이동 가능 원소·digest 불가 원소·유효 원소에 대한 요청은 효과 0(원소 보존)', async () => {
+// 시험 정정: bad-text(짝 없는 서로게이트)는 SRV1 escape 로 대상이 되므로 이 경우는 "잘못된 token" 대조로 남는다(digest 불가는 E4-ELIGIBLE 에서 주입 판정).
+test('E4-INELIGIBLE: 이동 가능 원소·잘못된 token·유효 원소에 대한 요청은 효과 0(원소 보존)', async () => {
   const small = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${String(i).padStart(2, '0')}`, i]));
   const storage = await storageWithStatus({ ...small, 'bad-text': '\uD800' + BIG, [MALL]: { state: 'incomplete', requestId: 'r1-e4-v002', seq: 1, itemEffect: 0 } });
   const cases = [['k20', expectedDigest(storage, 'k20', 20).digest], ['bad-text', 's256:' + 'B'.repeat(43)], [MALL, expectedDigest(storage, MALL, snapshot(storage.data.draft.importStatus[MALL])).digest]];
