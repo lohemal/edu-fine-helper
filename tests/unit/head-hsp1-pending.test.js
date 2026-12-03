@@ -148,7 +148,8 @@ test('H-SP-1 대조(잔여 경로 기록): strict hv2 done 과 digest 가 다른
   const storage = await storageWith({ done: () => ({ t: 1, hv: 2, h: 's256:' + 'Q'.repeat(43), s: 'applied' }) });
   const response = await apply(storage, R);
   assert.equal(response.result.status, 'rejected');
-  assert.equal(storage.keys('draftOp:').length, 0, '현재 동작 기록 — A2 writer 회차에서 W2 성공 전 삭제 금지로 바꿀 잔여 경로');
+  // 사용자 승인 2026-12-03 §3: variant 는 pending 을 지우지 않는다(이전 "현재 동작 기록" = 격리 후 삭제). 응답은 rejected 그대로.
+  assert.equal(storage.keys('draftOp:').length, 1, 'variant pending 이 삭제됨');
 });
 
 // ==== HVLESS-LOST 종단(SAME·CHANGED) — 실제 popup 저장 흐름 ============================================

@@ -717,9 +717,17 @@
       const reason = '이미 처리된 요청 번호로 다른 내용이 다시 제출되어 적용하지 않고 보관했습니다.';
       const x = done.x || {};
       let kind;
-      if (x[h]) { x[h].n = (x[h].n || 1) + 1; kind = 'conflicting-duplicate'; }
-      else if (done.xs?.[h]) { done.xs[h].n = (done.xs[h].n || 1) + 1; kind = 'variant-limit'; }
-      else if (done.capped) { done.capped.rn = (done.capped.rn || 0) + 1; kind = 'variant-capped'; }
+      // 사용자 승인 2026-12-03 §3: variant 는 적용·성공·pending 삭제 없이 원문 보존(Excel 은 variant-pending 으로 차단).
+      //  pending 이 남으므로 회차마다 다시 오게 된다 — 이 digest 의 증거가 이미 있으면(또는 요약 상한) 아무것도 쓰지 않는다(계수 증가 없음).
+      if (x[h]) kind = 'conflicting-duplicate';
+      else if (done.xs?.[h]) kind = 'variant-limit';
+      else if (done.capped) kind = 'variant-capped';
+      //  import variant 는 조건 ② request-id-reused rejection writer(D) 전까지 기존 동작(계수 증가·격리 후 pending 정리) — 잔여 경로.
+      const keepPending = op.type !== 'import';
+      if (kind && keepPending) return { status: 'rejected', kind, reason, requestId: id, draft };
+      if (kind === 'conflicting-duplicate') x[h].n = (x[h].n || 1) + 1;
+      else if (kind === 'variant-limit') done.xs[h].n = (done.xs[h].n || 1) + 1;
+      else if (kind === 'variant-capped') done.capped.rn = (done.capped.rn || 0) + 1;
       else {
         let keepOriginal = Object.keys(x).length < VARIANT_CAP;
         if (keepOriginal) {
@@ -743,8 +751,8 @@
       }
       if (Object.keys(x).length) done.x = x;
       await S.set({ [KEY]: draft });
-      await safeRemove(OP_PREFIX + id);
-      return { status: 'rejected', kind, reason, requestId: id, draft };
+      if (!keepPending) await safeRemove(OP_PREFIX + id); // import 만(잔여 — D 에서 rejection writer 로 대체)
+      return { status: 'rejected', kind, reason, requestId: id, draft }; // 비-import 는 pending 보존
     }
     // 저장소에서 읽은 요청이 canonical 입력 도메인 밖(구버전·외부 기록) → rejected(invalid-payload), 1회 격리(§14-3-10-1).
     async function rejectInvalidPayload(draft, op, code, context) {
@@ -922,6 +930,20 @@
       const existing = auditState.entries[built.entry.auditId];
       return existing !== undefined ? { auditId: built.entry.auditId, entry: existing } : { auditId: built.entry.auditId, entry: built.entry };
     }
+    // A2 pending 삭제 보호(사용자 승인 2026-12-03 §2): W2 성공(효과 권위)과 pending 삭제 권위를 분리한다. 삭제 직전 현재 pending 을 다시 읽어
+    //  처리한 원문과 SRV1 digest 가 같을 때만 삭제하고, 불일치·판독 불가·조회 실패면 삭제하지 않는다(덮어쓰기·원래 요청 복원 없음).
+    //  보장 범위: chrome.storage 에 조건부 삭제가 없어 이 조회와 삭제 사이의 경쟁은 남는다(완전한 경쟁 해결 아님).
+    async function removePendingIfSame(op) {
+      const key = OP_PREFIX + op.requestId;
+      let got;
+      try { got = await S.get(key); } catch (error) { return false; }
+      if (!U().isPlainObject(got) || !U().hasKey(got, key)) return true; // 이미 없음
+      const current = rawDigest(got[key]);
+      const processed = rawDigest(op);
+      if (!current || !processed || current !== processed) return false;
+      await safeRemove(key);
+      return true;
+    }
     // 비-import 요청의 완료 여부를 검증할 수 없을 때(무효 done·appliedOps-only·만료): blocker + E1 audit 를 한 W2 로 쓰고 readback 확인 뒤에만 pending 삭제.
     //  container·같은 blockerId entry·audit 손상, codec 실패, W2·readback 실패 → 쓰기·삭제 없이 error(pending·raw·기존 기록 보존). 원 done 은 수정하지 않는다.
     async function writeUnverifiableBlocker(draft, op, status) {
@@ -936,8 +958,8 @@
       if (blockersState.state === 'corrupt' || auditState.state === 'corrupt') return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
       const blockerId = built.entry.blockerId;
       if (blockersState.entries[blockerId] !== undefined) {
-        // R0: 같은 요청(phase1 무관)의 유효 blocker 가 이미 있음 — 새 blocker·audit 없이 남은 pending 만 정리
-        await safeRemove(OP_PREFIX + id);
+        // R0: 같은 요청(phase1 무관)의 유효 blocker 가 이미 있음 — 새 blocker·audit 없이 남은 pending 만 정리(동일 원문일 때만)
+        await removePendingIfSame(op);
         return { status, ...(status === 'error' ? { error: A2_BLOCKED_ERROR, requestOnly: true } : {}), requestId: id };
       }
       const audit = a2AuditFor(auditState, U().a2.EVENTS.blocked, blockerId, built.entry.recordDigest);
@@ -948,7 +970,7 @@
       if (!U().isPlainObject(back) || !a2Same(back.unverifiableRequests?.[blockerId], built.entry) || !a2Same(back.auditWarnings?.[audit.auditId], audit.entry)) {
         return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
       }
-      await safeRemove(OP_PREFIX + id);
+      await removePendingIfSame(op);
       return { status, ...(status === 'error' ? { error: A2_BLOCKED_ERROR, requestOnly: true } : {}), requestId: id };
     }
     // 해제 A(cond3:48 (a)·:50): 같은 op type 새 요청의 replacesUnverifiable {blockerId,recordDigest} 가 유효 blocker 와 정확히 맞을 때만,
@@ -1068,7 +1090,7 @@
           || !U().strictDoneStatus(back.done?.[id], h) || U().strictDoneStatus(back.done?.[id], h).status !== 'applied') {
           return { status: 'error', requestOnly: true, error: A2_FAIL_ERROR, requestId: id };
         }
-        await safeRemove(opKey);
+        await removePendingIfSame(op);
         return { ...result, draft };
       }
       let observation = null;

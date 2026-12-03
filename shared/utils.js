@@ -907,6 +907,16 @@
           if (!strictDoneStatus(entry, isPlainObject(entry) && typeof entry.h === 'string' ? entry.h : null)) reasons.add('unverifiable-pending');
         } else if (appliedOps.includes(id)) reasons.add('unverifiable-pending');
         if (keys.some(other => other === 'draftOpRejected:' + id || other.startsWith('draftOpRejected:' + id + ':'))) reasons.add('quarantined-pending');
+        // variant: strict done 이 있는데 대기 요청의 hv2 digest 가 다름(같은 requestId·다른 내용) — 적용되지 않은 원문이 대기 중
+        if (done && hasKey(done, id)) {
+          const entry = done[id];
+          const strict = strictDoneStatus(entry, isPlainObject(entry) && typeof entry.h === 'string' ? entry.h : null);
+          if (strict) {
+            let h = null;
+            try { h = canonDigestSync('op:v1', opContent(all[key])); } catch (error) { h = null; }
+            if (h !== entry.h) reasons.add('variant-pending');
+          }
+        }
       }
     } catch (error) { reasons.add('unverifiable-corrupt'); }
     return [...reasons];

@@ -46,11 +46,13 @@ test('N-1 #3: 같은 requestId·다른 내용이 variant 로 거부된 뒤 재�
   const storage = await storageWithDone(async s => ({ t: 1, h: await v2Hash(s, patchOp(R, 'A')), hv: 2, s: 'applied' }));
   storage.data[opKey(R)] = patchOp(R, 'B');
   await processAll(storage);
-  assert.equal(storage.keys('draftOp:').length, 0, '이전 worker 가 처리·정리함');
+  // 사용자 승인 2026-12-03 §3: 비-import variant 는 pending 원문을 보존하고 재처리마다 같은 rejected(성공 아님)를 돌려준다 — 이전 기대(정리 뒤 재시작 응답 missing).
+  assert.deepEqual(storage.keys('draftOp:'), [opKey(R)], '이전 worker 가 variant pending 을 삭제함');
   storage.worker.kill();
   const response = await apply(storage, R);
   assert.notEqual(response.result.status, 'duplicate', '거부된 다른 내용 요청이 성공으로 보고됨');
-  assert.equal(response.result.status, 'missing');
+  assert.equal(response.result.status, 'rejected');
+  assert.equal(storage.data.draft.items.find(item => item.id === 'p1').name, P1_ITEMS()[0].name, '다른 내용이 적용됨');
 });
 
 // ---- 사례 3(store 종단): 페이지 제출 → 이전 worker 처리 → 응답 전 재시작 -------------------------
@@ -80,9 +82,9 @@ test('N-1 #3 종단: 같은 requestId 로 다른 내용을 제출하고 처리 �
   armRestartBeforeApply(storage);
   const result = await DS.submit(patchOp(R, 'B'));
   assert.ok(!['applied', 'duplicate'].includes(result.status), `거짓 성공: ${result.status}`);
-  // HEAD N-2b RB-5: digest 불일치(variant 증거 x[h2] 포함)는 응답 유실 회수에서 귀속하지 않고 unverified(원자 설계 v3 §1 동작 변경 — 이전 기대값 rejected·conflicting-duplicate)
-  assert.equal(result.status, 'error');
-  assert.equal(result.unverified, true);
+  // 사용자 승인 2026-12-03 §3: 비-import variant 는 pending 원문을 보존하고 재처리마다 같은 rejected(성공 아님)를 돌려준다. pending 이 남아 재시작 뒤 조정자가 다시 처리해 rejected 를 직접 돌려준다(이전 기대값: N-2b RB-5 회수 경로의 error·unverified).
+  assert.equal(result.status, 'rejected');
+  assert.equal(storage.keys('draftOp:').length, 1, 'variant pending 삭제');
   assert.equal(storage.data.draft.items.find(item => item.id === 'p1').name, P1_ITEMS()[0].name, '다른 내용이 적용되지 않음');
 });
 

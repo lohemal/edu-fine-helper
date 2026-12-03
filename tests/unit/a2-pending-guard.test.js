@@ -26,6 +26,12 @@ async function unverifiableStorage(op = patchOp('원래')) {
   return storage;
 }
 // blocker W2(draft 에 unverifiableRequests 가 처음 들어가는 set) 직후 1회 실행
+// 교체된 원문이 사라지지 않았는지: pending 으로 남아 있거나, 다음 회차에서 그 원문 자체의 blocker(rawOp)로 보존됐어야 한다.
+const replacementPreserved = (storage, replacement) => {
+  const pending = storage.data[opKey(R)];
+  if (pending !== undefined && JSON.stringify(snapshot(pending)) === JSON.stringify(snapshot(replacement))) return 'pending';
+  return Object.values(blockers(storage)).some(entry => JSON.stringify(snapshot(entry.rawOp)) === JSON.stringify(snapshot(replacement))) ? 'blocker' : null;
+};
 const afterBlockerW2 = (storage, fn) => {
   let fired = false;
   storage.afterSet = value => { if (!fired && value.draft?.unverifiableRequests && Object.keys(value.draft.unverifiableRequests).length) { fired = true; fn(); } };
@@ -44,9 +50,10 @@ test('A2 삭제 보호 #2: W2 직후 다른 내용으로 교체된 pending 은 �
   afterBlockerW2(storage, () => { storage.data[opKey(R)] = snapshot(replacement); });
   await apply(storage, R);
   storage.afterSet = null;
-  assert.deepEqual(snapshot(storage.data[opKey(R)]), snapshot(replacement), '교체된 pending 이 삭제·복원됨');
-  const entry = Object.values(blockers(storage))[0];
-  assert.equal(entry.rawOp.changes[0].item.name, '원래', 'blocker 원문이 바뀜');
+  // 처리한 원문(원래)과 다르므로 이 회차의 삭제 대상이 아니다. 교체 원문은 그대로 남거나 이후 회차에서 자기 blocker 로 보존된 뒤에만 정리된다.
+  assert.ok(replacementPreserved(storage, replacement), '교체된 pending 원문이 사라짐(덮어쓰기·삭제)');
+  assert.ok(Object.values(blockers(storage)).some(entry => entry.rawOp.changes[0].item.name === '원래'), '원래 원문 blocker 가 없음·바뀜');
+  assert.ok(!Object.values(blockers(storage)).some(entry => entry.rawOp.changes[0].item.name === '원래' && entry.rawOp.createdAt !== '2026-11-28T00:00:00.000Z'));
   storage.worker.kill();
 });
 test('A2 삭제 보호 #3: 삭제 직전 pending 조회가 실패하면 삭제하지 않는다', async () => {
@@ -69,13 +76,12 @@ test('A2 삭제 보호 #4: 같은 requestId·같은 요청 내용(hv2)이어도 
   afterBlockerW2(storage, () => { storage.data[opKey(R)] = snapshot(sameContentOtherRaw); });
   await apply(storage, R);
   storage.afterSet = null;
-  assert.deepEqual(snapshot(storage.data[opKey(R)]), snapshot(sameContentOtherRaw));
+  assert.ok(replacementPreserved(storage, sameContentOtherRaw), '원문이 다른 pending 이 삭제됨');
   storage.worker.kill();
 });
 test('A2 삭제 보호 #5: W2 성공 뒤 pending 삭제가 실패하고 재시작·재처리되면 새 blocker·audit 없이(R0) 같은 원문 pending 만 정리', async () => {
   const storage = await unverifiableStorage();
-  let failOnce = true;
-  storage.failRemove = key => { if (failOnce && key === opKey(R)) { failOnce = false; return true; } return false; };
+  storage.failRemove = key => key === opKey(R); // 첫 회차 동안 pending 삭제가 계속 실패(회차 안 재시도 포함)
   await apply(storage, R);
   assert.equal(storage.keys('draftOp:').length, 1, '전제: 삭제 실패로 pending 남음');
   const after = snapshot({ b: storage.data.draft.unverifiableRequests, a: storage.data.draft.auditWarnings });
