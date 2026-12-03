@@ -978,13 +978,19 @@
     //  지우지 않는다 — 다음 회차가 그 원문을 변형(같은 번호·다른 내용)으로 처리해 보존한다. 조회 실패도 지우지 않는다(다음 회차 중복 경로가 다시 정리).
     //  processed 를 계산할 수 없는 원문(SRV1 불가)은 기존 동작(무조건 삭제)을 유지한다 — 남겨 두면 매 회차 다시 처리되어 정리할 수 없다.
     //  남는 한계: chrome.storage 에 조건부 삭제가 없어 이 조회와 삭제 사이(한 번의 IPC)의 경쟁은 남는다.
+    //  비교에서 phase1 만 뺀다 — 조정자 자신이 처리 중 대기 원문에 쓰는 1단계 표지(B①-R6·B②, hv2 입력 밖)이며 요청 내용이 아니다.
+    const pendingDigest = value => {
+      if (!U().isPlainObject(value) || !Object.prototype.hasOwnProperty.call(value, 'phase1')) return rawDigest(value);
+      const { phase1, ...rest } = value;
+      return rawDigest(rest);
+    };
     async function removeProcessedPending(op, processed) {
       const key = OP_PREFIX + op.requestId;
       if (!processed) { await safeRemove(key); return true; }
       let got;
       try { got = await S.get(key); } catch (error) { return false; }
       if (!U().isPlainObject(got) || !U().hasKey(got, key)) return true;
-      const current = rawDigest(got[key]);
+      const current = pendingDigest(got[key]);
       if (!current || current !== processed) return false;
       await safeRemove(key);
       return true;
@@ -1404,8 +1410,21 @@
           return { status: 'duplicate', original: done.s, conflictKey: null, requestId: id };
         }
         if (draft.doneWatermark !== null && requestTime(op) <= draft.doneWatermark) return fail();
+        // Codex 3aeb716 High H-E4-1(cond2 문구 4 "최신 snapshot 의 현재 raw value digest 일치"): 쓰기 직전 최신 snapshot 에서, 이 op 가 덮을 필드가
+        //  판정에 쓴 원본(raw)과 여전히 같은지 확인한다(필드 단위 CAS — SRV1 digest 비교). 하나라도 바뀌었으면 쓰지 않는다(효과 0, pending 보존) —
+        //  다음 회차가 최신 snapshot 으로 다시 판정한다(E4 는 token 불일치면 stale). 판독·digest 불가도 쓰지 않는다. 덮지 않는 필드는 기존대로 원본 그대로.
+        //  남는 한계: chrome.storage 에 조건부 쓰기가 없어 이 재조회와 set 사이의 경쟁은 남는다(조정자는 단일 writer — 다른 실행 맥락의 draft 쓰기 없음).
+        const fieldKey = value => (value === undefined ? 'absent' : rawDigest(value));
         const write = async target => {
-          const next = rawOverlay(await a2Readback(), target);
+          const latest = await a2Readback();
+          if (!U().isPlainObject(latest)) return false;
+          for (const field of Object.keys(P8_RAW_FIELDS)) {
+            const before = field === 'seq' && raw.seq === undefined ? 0 : rawBefore(raw, field);
+            if (JSON.stringify(target[field]) === JSON.stringify(before)) continue; // 이 op 가 바꾸지 않는 필드
+            const current = fieldKey(latest[field]);
+            if (!current || current !== fieldKey(raw[field])) return false;
+          }
+          const next = rawOverlay(latest, target);
           if (!next) return false;
           await S.set({ [KEY]: next });
           return true;
@@ -1469,7 +1488,7 @@
     async function applyOne(op, context) {
       const id = op.requestId;
       const opKey = OP_PREFIX + id;
-      const processedDigest = rawDigest(op); // 실측 M6: 이 회차가 처리하는 원문(pending 삭제 보호 기준)
+      const processedDigest = pendingDigest(op); // 실측 M6: 이 회차가 처리하는 원문(pending 삭제 보호 기준)
       const draft = await readDraft();
       let h;
       try { h = await hashOpV2(op); }
