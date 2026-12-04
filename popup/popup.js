@@ -92,6 +92,17 @@ function terminalMessage(result, delayed = false) {
   if ((result.status === 'applied' || result.status === 'duplicate') && result.observation === 'out-of-order') return { done: true, error: true, text: '저장하지 않음(확인 대상으로 보관): 관측 순서를 확인할 수 없어 품목을 저장하지 않았습니다. 잠시 뒤 다시 가져올 수 있지만, 기존 보류 기록은 자동으로 해제되지 않습니다.' }; // R2(2026-11-19): 관측 순서 보류에서만
   // P2-2d3 d3-1(13-19 ②, §14-7-26 15절): 판독 불완전·관측 모순(S3)은 목록을 바꾸지 않았으므로 저장 성공 문구와 구분한다. 다음 시도는 새 요청.
   if ((result.status === 'applied' || result.status === 'duplicate') && result.importStatus === 'incomplete') return { done: true, error: true, text: '장바구니 일부를 읽지 못해 적용하지 않았습니다.' };
+  // P2-2d3 1차(Codex M-D3P1-2): 품목 대응이 같은 상품 확인(S1)을 만든 결과 — 전부 보류면 저장 문구 없이, 일부면 반영 수와 함께 확인 필요를 알린다.
+  if ((result.status === 'applied' || result.status === 'duplicate') && typeof result.reviewId === 'string' && result.observation === undefined && Number.isInteger(result.held)) {
+    const added = result.added ?? 0;
+    const updated = Number.isInteger(result.updated) ? result.updated : 0;
+    if (added + updated === 0 && result.held > 0) return { done: true, error: true, text: `저장하지 않음(같은 상품 확인 필요): 가져온 품목 ${result.held}개가 목록의 품목과 같은 상품인지 확인이 필요해 목록에 넣지 않았습니다. 편집기에서 확인해 주세요.` };
+    const conflicts = (result.conflicts || []).length;
+    return { done: true, error: false, text: `가져온 품목 중 ${added}개를 추가하고 ${updated}개를 갱신했습니다.`
+      + (result.held ? ` 같은 상품인지 확인이 필요한 ${result.held}개는 목록에 넣지 않았습니다.` : '')
+      + ' 장바구니와의 대응 확인이 필요한 품목이 있어 지우거나 바꾸지 않고 보관했습니다. 편집기에서 확인해 주세요.'
+      + (conflicts ? ` 값 확인이 필요한 품목 ${conflicts}개도 편집기에서 확인해 주세요.` : '') };
+  }
   if ((result.status === 'applied' || result.status === 'duplicate') && result.unchanged === true) return { done: true, error: false, text: '변경 사항이 없습니다(확인 시각만 갱신).' };
   if (result.status === 'applied' || result.status === 'duplicate') return { done: true, error: false, text: importedMessage(result, delayed) };
   if (result.status === 'rejected') return { done: true, error: true, text: `저장되지 않음: ${result.reason || '요청이 적용되지 않고 보관되었습니다.'} 장바구니를 다시 가져와 주세요.` };

@@ -201,25 +201,34 @@
   // 열린 상태(§13-15): 열린 S1·S2·기존 충돌이 가리키는 품목 id. 기록을 읽을 수 없으면 판단할 수 없어 그 쇼핑몰 품목 전부를 열린 것으로 본다(교환 가능 판정 보수적).
   function openItemIdsOf(draft, all, mall) {
     const ids = new Set();
-    const everything = () => new Set(draft.items.filter(item => item.source === mall).map(item => item.id));
+    let allOpen = false;
+    let damaged = false;
     for (const conflictId of Object.keys(draft.openConflicts || {})) {
       const record = all[CONFLICT_PREFIX + conflictId];
-      if (!U().isRegularConflictRecord(record, conflictId)) return everything();
+      if (!U().isRegularConflictRecord(record, conflictId)) { allOpen = true; continue; }
       for (const entry of record.items) ids.add(entry.itemId);
     }
-    if (U().isPlainObject(draft.openLegacyReviews) && Object.keys(draft.openLegacyReviews).length) return everything();
+    if (U().isPlainObject(draft.openLegacyReviews) && Object.keys(draft.openLegacyReviews).length) allOpen = true;
     const pointers = draft.openIdentityReviews;
-    if (pointers !== undefined && pointers !== null) {
-      if (!U().isPlainObject(pointers)) return everything();
+    if (pointers !== undefined && pointers !== null && !U().isPlainObject(pointers)) allOpen = true;
+    else if (pointers) {
       for (const [reviewId, pointer] of Object.entries(pointers)) {
-        const key = U().isPlainObject(pointer) && typeof pointer.gen === 'string' ? `${U().IDENTITY_PREFIX}${reviewId}:${pointer.gen}` : null;
+        const key = U().isPlainObject(pointer) && typeof pointer.gen === 'string' ? U().IDENTITY_PREFIX + reviewId + ':' + pointer.gen : null;
         const detail = key ? all[key] : undefined;
-        if (!key || !U().isRegularIdentityDetail(detail, key)) return everything();
-        const groups = Array.isArray(detail.groups) ? detail.groups : [detail];
+        if (!key || !U().isRegularIdentityDetail(detail, key)) { allOpen = true; continue; } // 상세 자체 손상·누락: 기존대로 전부 열린 상태(교환 가능 판정 보수적)
+        // Codex M-D3P1-5: groups 가 있으면 정확 형식(isIdentityGroups)일 때만 판독한다. 손상이면 이 쇼핑몰(또는 쇼핑몰을 알 수 없는) 상세일 때 대응 보류(damaged).
+        if (U().hasKey(detail, 'groups') && !U().isIdentityGroups(detail.groups)) {
+          if (typeof detail.mall !== 'string' || detail.mall === mall) damaged = true;
+          allOpen = true;
+          continue;
+        }
+        const groups = U().hasKey(detail, 'groups') ? detail.groups : [detail];
         for (const group of groups) for (const candidate of (Array.isArray(group?.candidates) ? group.candidates : [])) if (typeof candidate?.itemId === 'string') ids.add(candidate.itemId);
       }
     }
-    return ids;
+    const result = allOpen ? new Set(draft.items.filter(item => item.source === mall).map(item => item.id)) : ids;
+    result.damaged = damaged;
+    return result;
   }
   // 반환 { conflicts(S2·import-replace), added, skipped, groups(S1 묶음 — 비어 있으면 S1 없음) }. draft(메모리)를 고친다 — 저장은 호출자.
   function reconcileImport(draft, op, seq, provenance, openIds) {
@@ -308,7 +317,8 @@
       touch(draft, item.id, seq, true);
       added++;
     }
-    return { conflicts, added, skipped, groups };
+    const held = groups.reduce((sum, group) => sum + group.incoming.filter(item => !U().isShipping(item)).length, 0);
+    return { conflicts, added, skipped, groups, held, updated: plan.pairs.length + promotions.length };
   }
   // 품목 대응 경로 대상: 모든 새 상품 품목(배송비 제외)에 식별 근거 origin.product 가 있음. 아니면 이전(P1) 경로 그대로(D3-Q1 보류 — 1차 보고).
   //  실제 추출기는 상품 링크가 없으면 confidence low → coverage.complete false(S3)라, 정상 완전 판독 요청은 모두 이 조건을 만족한다.
@@ -1370,6 +1380,7 @@
     const P8_BACKUP_CAP = 5;
     const P8_UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/; // 보완 A canonical lowercase UUID v4
     const P8_FAIL_ERROR = '가져오기 상태 복구 기록을 저장·확인하지 못했습니다. 기존 기록과 대기 중인 요청은 그대로 보존됩니다(복구 필요).';
+    const IDENTITY_GROUPS_DAMAGED = '같은 상품 확인 기록(묶음 목록)이 손상되어 이 쇼핑몰 가져오기를 적용하지 않고 보관했습니다. 기록을 복구한 뒤 다시 처리합니다(목록은 바뀌지 않았습니다).';
     const IMPORT_GATE_ERROR = '격리하지 못한 가져오기 상태 기록(또는 손상된 격리 저장소)이 있어 새 가져오기를 적용하지 않고 보관했습니다. 복구를 마친 뒤 자동으로 다시 처리합니다.';
     const P8_TEXT = {
       'ack-digest-mismatch': '확인한 목록과 저장된 목록이 달라 확인을 기록하지 않았습니다. 목록을 다시 확인해 주세요.',
@@ -1918,7 +1929,10 @@
         if (observation.mode === 'apply' && importForm?.form === 'new' && !importForm.s3 && reconcilable(op)) {
           // P2-2d3 1차(§14-7-26 3·4·6절): 신규 형식 완전 판독 apply 는 품목 대응(reconcile). S1 묶음은 planIdentityGeneration 하나로만(상세+phase1 선기록 → 같은 draft set 에 포인터)
           const all = (await S.get(null)) || {};
-          outcome = reconcileImport(draft, op, seq, provenance, openItemIdsOf(draft, all, op.mall));
+          const openIds = openItemIdsOf(draft, all, op.mall);
+          // Codex M-D3P1-5: 같은 쇼핑몰의 열린 S1 상세 groups 가 손상이면 대응 관련 품목을 판독할 수 없다 — 효과·완료 기록 없이 요청 보존(requestOnly, 기존 결과 형식)
+          if (openIds.damaged) return { status: 'error', requestOnly: true, error: IDENTITY_GROUPS_DAMAGED, requestId: id };
+          outcome = reconcileImport(draft, op, seq, provenance, openIds);
           if (outcome.groups.length) {
             identityPlan = planIdentityGeneration({ all, draft, op, h, reviewId: id, body: identityBodyOf(op, outcome.groups) });
             if (!identityPlan.ok) return identityRejected();
@@ -2106,8 +2120,12 @@
           result.observation = 'out-of-order';
           result.reviewId = id;
         } else if (identityPlan?.ok) {
-          // P2-2d3 1차: 품목 대응 S1 포인터(B② 형식)는 효과·완료 기록과 같은 draft set(SI1). 결과 상세 형식은 기존 그대로(reviewId 는 관측 보류 전용)
+          // P2-2d3 1차: 품목 대응 S1 포인터(B② 형식)는 효과·완료 기록과 같은 draft set(SI1).
+          //  Codex M-D3P1-2: 결과 표지 reviewId·held(S1 에만 둔 새 품목 수)·updated(대응 갱신 수) — 팝업이 저장 성공만으로 표시하지 않게(utils.resultDetails 가 같은 규칙으로 투영)
           draft.openIdentityReviews = { ...(U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {}), [id]: identityPlan.pointer };
+          result.reviewId = id;
+          result.held = outcome.held ?? 0;
+          result.updated = outcome.updated ?? 0;
         }
       }
       if (op.replacesUnverifiable !== undefined) releaseByReplacement(draft, op); // 해제 A — applied 와 같은 draft set

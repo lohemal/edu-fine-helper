@@ -531,7 +531,7 @@
   // 결과 상세 투영: cached(opResults[R]) 를 권위가 아니라 검증된 상세로만. 반환 { ok:true, details } / { ok:false }(상세 전체 폐기).
   //  status(권위)는 strict done 에서. code·status·requestId 는 투영하지 않는다(호출자가 done 으로 채움).
   //  HEAD N-2b 정정(M-N2B-2): 스키마 밖 own key 가 있으면 상세 전체 폐기. requestId 는 필수·일치, terminal code 는 필수·done e 와 일치.
-  const APPLIED_FIELDS = ['status', 'requestId', 'conflictKey', 'conflicts', 'added', 'skipped', 'importStatus', 'observation', 'unchanged', 'reviewId'];
+  const APPLIED_FIELDS = ['status', 'requestId', 'conflictKey', 'conflicts', 'added', 'skipped', 'importStatus', 'observation', 'unchanged', 'reviewId', 'held', 'updated'];
   function resultDetails(cached, { opType, status, e, k, requestId }) {
     try {
       const read = ownDataView(cached, status === 'applied' ? APPLIED_FIELDS : ['status', 'requestId', 'code', ...N2B_DETAIL_FIELDS]);
@@ -564,9 +564,16 @@
         if ('importStatus' in fields && fields.importStatus !== 'incomplete') return { ok: false };
         if ('unchanged' in fields && fields.unchanged !== true) return { ok: false };
         if ('observation' in fields && (fields.observation !== 'out-of-order' || fields.reviewId !== requestId)) return { ok: false };
-        if ('reviewId' in fields && !('observation' in fields)) return { ok: false };
+        // P2-2d3 1차(Codex M-D3P1-2): 품목 대응 S1 표지 — reviewId(= 요청 id)·held(S1 에만 둔 새 품목 수)·updated(대응 갱신 수)가 함께 있을 때만, import 만, 다른 표지와 섞지 않음
+        const marks = {};
+        for (const name of ['held', 'updated']) { const r = read(name); if (r.present) marks[name] = r.value; }
+        const reconcileMark = 'held' in marks || 'updated' in marks;
+        if (reconcileMark) {
+          if (opType !== 'import' || extras.length || !safeNonNegative(marks.held) || !safeNonNegative(marks.updated) || fields.reviewId !== requestId) return { ok: false };
+        } else if ('reviewId' in fields && !('observation' in fields)) return { ok: false };
         const details = { added: fields.added, skipped: fields.skipped, conflicts: list };
         for (const name of ['importStatus', 'observation', 'unchanged', 'reviewId']) if (name in fields) details[name] = fields[name];
+        if (reconcileMark) Object.assign(details, marks);
         return { ok: true, details };
       }
       const rows = terminalRows(opType, status, e);
@@ -1101,6 +1108,18 @@
     const parsed = parseIdentityKey(key);
     return Boolean(parsed) && isPlainObject(value) && value.id === parsed.reviewId && value.gen === parsed.gen
       && typeof value.creator === 'string' && Boolean(value.creator) && Number.isInteger(value.createdSeq);
+  }
+  // P2-2d3 1차(Codex M-D3P1-5, §14-7-26 6절·§13-8): S1 상세 묶음 목록 groups 의 정확 형식 — 비어 있지 않은 배열, 원소는 정확히
+  //  { groupKey: 문자열, reason: §13-8 허용 사유, incoming: 배열, candidates: [{ itemId: 비어 있지 않은 문자열, current: 객체|null, currentRev: 정수|null }] }.
+  //  하나라도 어긋나면 손상(조정자는 그 쇼핑몰 품목 대응을 보류 — 대응 관련 품목을 판독할 수 없음).
+  const IDENTITY_GROUP_REASONS = ['multi-candidate', 'count-mismatch', 'order-unstable', 'partial-not-unique', 'legacy-unmatched', 'removal-unconfirmed', 'key-changed', 'shipping-group', 'observation-out-of-order', 'origin-product-missing'];
+  function isIdentityGroups(groups) {
+    const keysOf = (object, fields) => Object.keys(object).length === fields.length && fields.every(field => hasKey(object, field));
+    if (!Array.isArray(groups) || !groups.length) return false;
+    return groups.every(group => isPlainObject(group) && keysOf(group, ['groupKey', 'reason', 'incoming', 'candidates'])
+      && typeof group.groupKey === 'string' && IDENTITY_GROUP_REASONS.includes(group.reason) && Array.isArray(group.incoming) && Array.isArray(group.candidates)
+      && group.candidates.every(c => isPlainObject(c) && keysOf(c, ['itemId', 'current', 'currentRev']) && typeof c.itemId === 'string' && Boolean(c.itemId)
+        && (c.current === null || isPlainObject(c.current)) && (c.currentRev === null || Number.isInteger(c.currentRev))));
   }
   // canonical 동일 비교(사본 중복 확인). canonical 계산이 안 되는 값은 JSON 문자열로 비교한다.
   function sameCanonical(a, b) {
@@ -1707,5 +1726,5 @@
   });
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, reconcilePlan, reconcileGroupKey, legacyProductOf, isImportUpdateEntry, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, reconcilePlan, reconcileGroupKey, legacyProductOf, isImportUpdateEntry, isIdentityGroups, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
 })();
