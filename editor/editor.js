@@ -273,6 +273,13 @@ const s2Value = (field, value) => {
 };
 function s2Fieldset(entry, index) {
   const item = (draft?.items || []).find(candidate => candidate.id === entry.itemId);
+  if (!item) {
+    // 삭제된 품목의 S2(사용자 승인 2026-12-04): 고를 값이 없으므로 이 확인 기록만 닫는 선택(discard)만 보여 준다 — 품목·값을 되살리지 않는다.
+    const name = entry.observed?.name || '품목';
+    return `<fieldset data-item="${escapeHtml(entry.itemId)}" data-kind="import-update" data-absent="1"><legend>${escapeHtml(name)} — 현재 목록에 없는 품목의 장바구니 값 확인 기록</legend>
+      <p>이 품목은 현재 목록에 없습니다(목록에서 지운 품목). 남길 값을 고를 수 없으며, 이 확인 기록만 닫을 수 있습니다. 품목이나 값을 되살리지 않습니다. 원래 기록은 백업(draftBackup)에 보관됩니다.</p>
+      <label><input type="radio" name="conflict-${index}-discard" value="discard"> 이 확인 기록만 닫기(품목·값을 되살리지 않음)</label></fieldset>`;
+  }
   const rows = s2ChoiceKeys(entry.fields).map(field => {
     // Codex M-D3P2-3: 한 선택이 함께 바꾸는 종속 필드(quantity+quantityStatus, totalPrice+shipping)의 기준·현재·장바구니 값을 모두 보여 준다
     const unit = [field, ...Object.keys(S2_UNIT_OF).filter(dep => S2_UNIT_OF[dep] === field && Object.prototype.hasOwnProperty.call(entry.fields, dep))];
@@ -297,6 +304,12 @@ $('conflictApply').addEventListener('click', () => {
   const choices = {};
   let incomplete = false;
   for (const fieldset of $('conflictBody').querySelectorAll('fieldset')) {
+    if (fieldset.dataset.kind === 'import-update' && fieldset.dataset.absent) {
+      const entry = record.items.find(candidate => candidate.itemId === fieldset.dataset.item);
+      if (!entry || !fieldset.querySelector('input[type=radio][value="discard"]:checked')) { incomplete = true; continue; }
+      choices[fieldset.dataset.item] = Object.fromEntries(s2ChoiceKeys(entry.fields).map(field => [field, 'discard']));
+      continue;
+    }
     if (fieldset.dataset.kind === 'import-update') {
       const entry = record.items.find(candidate => candidate.itemId === fieldset.dataset.item);
       const picked = {};
@@ -312,8 +325,44 @@ $('conflictApply').addEventListener('click', () => {
     conflictMessage = '모든 품목마다 남길 값을 선택해 주세요. 선택하기 전에는 어느 쪽도 버리지 않습니다.';
     return renderConflictDialog();
   }
+  const discards = Object.values(choices).filter(choice => choice && typeof choice === 'object' && Object.values(choice).includes('discard')).length;
+  if (discards) return resolveWithDiscard(record, choices, discards);
   resolveCurrent(choices);
 });
+// 삭제된 품목의 S2 닫기(사용자 승인 2026-12-04): 2단계 확인 → 저장소 새 판독으로 기록 세대(gen)·품목 부재 재확인 → 제출(seenGen 필수) →
+//  응답 applied + 새 판독에서 표식 부재·해결 증거(resolved[conflictId].r = 이 요청) 확인 시에만 성공으로 표시.
+async function resolveWithDiscard(record, choices, discards) {
+  if (!confirm(`목록에 없는(지운) 품목 ${discards}개의 장바구니 값 확인 기록을 닫을까요?\n\n품목이나 값을 되살리지 않습니다. 원래 기록은 백업에 보관됩니다.`)) return;
+  if (!confirm('다시 확인합니다: 지운 품목은 되살리지 않고 이 확인 기록만 닫습니다. 닫을까요?')) return;
+  const discarded = Object.keys(choices).filter(itemId => Object.values(choices[itemId] || {}).includes('discard'));
+  let fresh;
+  let freshDraft;
+  try {
+    fresh = await DraftStore.listConflicts();
+    freshDraft = (await chrome.storage.local.get('draft')).draft;
+  } catch (error) { conflictMessage = `저장 상태를 다시 확인하지 못해 요청을 보내지 않았습니다(${error?.message || '저장소 조회 실패'}).`; return renderConflictDialog(); }
+  const current = fresh.find(entry => !entry.identityReview && !entry.legacyReview && entry.id === record.id);
+  const items = Array.isArray(freshDraft?.items) ? freshDraft.items : null;
+  if (!current || typeof record.gen !== 'string' || current.gen !== record.gen || !items || discarded.some(itemId => items.some(item => item?.id === itemId))) {
+    conflictMessage = '그사이 이 기록이나 품목이 바뀌었거나 이미 처리되어 요청을 보내지 않았습니다. 목록을 다시 불러왔습니다.';
+    try { await sync.refreshConflicts(); } catch (error) { /* 표시 갱신 실패 */ }
+    return renderConflictDialog();
+  }
+  const result = await sync.resolve(record.id, choices, record.gen);
+  let closed = false;
+  try {
+    const draftNow = (await chrome.storage.local.get('draft')).draft;
+    closed = ['applied', 'duplicate'].includes(result?.status) && draftNow && !(draftNow.openConflicts && Object.prototype.hasOwnProperty.call(draftNow.openConflicts, record.id))
+      && draftNow.resolved?.[record.id]?.r === result.requestId;
+  } catch (error) { closed = false; }
+  conflictMessage = closed ? ''
+    : result?.status === 'stale' ? '그사이 이 기록이나 품목이 바뀌어 적용하지 않았습니다. 최신 내용으로 다시 표시했으니 다시 골라 주세요.'
+    : result?.status === 'invalid' ? '목록에 있는 품목에는 "기록만 닫기"를 쓸 수 없습니다. 적용하지 않았습니다.'
+    : `처리 결과를 확인하지 못했습니다(${result?.error || result?.status || '응답 없음'}). 기록은 그대로 보존됩니다. 잠시 후 다시 확인해 주세요.`;
+  try { await sync.refreshConflicts(); } catch (error) { /* 표시 갱신 실패 */ }
+  renderConflictDialog();
+  if (closed) showSyncNotice('목록에 없는 품목의 확인 기록을 닫았습니다(품목은 되살리지 않음, 원래 기록은 백업에 보관).');
+}
 $('conflictKeepCurrent').addEventListener('click', () => resolveCurrent(choicesFor('current')));
 $('conflictUseIncoming').addEventListener('click', () => resolveCurrent(choicesFor('incoming')));
 $('conflictLater').addEventListener('click', () => $('conflictDialog').close('later'));

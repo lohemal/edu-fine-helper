@@ -718,14 +718,21 @@
     if (field === 'quantityStatus') return n.quantityStatus === 'unknown' ? 'unknown' : '';
     return n[field];
   }
+  // 삭제된 품목의 S2 기록 닫기(사용자 승인 2026-12-04): import-update 항목의 선택 값 'discard' — choices[itemId] 가 { <선택 필드 전부>: 'discard' }.
+  //  허용 조건: 그 항목의 품목이 최신 draft 에 없음 + 요청 seenGen 이 기록 gen 과 정확히 같음(필수 — 기록 gen 은 기록 전체 digest, gen 없는 기록은 거부).
+  //  효과: 품목·값을 만들거나 되살리지 않고(tombstone·rev 무변경) 그 S2 표식만 닫는다. 원 기록·선택(닫은 사유 'discard')은 기존 정상 백업 형식
+  //  draftBackup:<conflictId>:<requestId> 에 남는다(새 키 계열 없음). 품목이 있으면 invalid(choice-missing), discard 와 current/incoming 섞기·일부 누락도 invalid,
+  //  seenGen 누락·불일치는 stale(기록 갱신 없음). 'discard' 가 없는 요청은 기존 규칙 그대로(품목이 없으면 stale).
+  const hasDiscard = choice => choice === 'discard' || (U().isPlainObject(choice) && Object.values(choice).includes('discard'));
   function resolveImportUpdate(draft, op, record, seq) {
     const find = id => draft.items.find(item => item.id === id) || null;
+    const discardIntent = record.items.some(entry => hasDiscard(op.choices?.[entry.itemId]));
     let stale = false;
     const items = record.items.map(entry => {
       const current = find(entry.itemId);
       const rev = current ? revOf(draft, entry.itemId) : null;
       if (entry.kind === 'import-update') {
-        if (!current) { stale = true; return entry; } // 품목이 없으면 S2 형식으로 표현할 수 없어 항목은 그대로 두고 적용만 막는다
+        if (!current) { if (!hasDiscard(op.choices?.[entry.itemId])) stale = true; return entry; } // 품목이 없으면 S2 형식으로 표현할 수 없어 항목은 그대로 두고 적용만 막는다(discard 는 아래 검사)
         const fields = {};
         for (const [field, value] of Object.entries(entry.fields)) {
           const now = s2FieldValue(current, field);
@@ -741,17 +748,27 @@
       const refreshed = { ...record, refreshedAt: now(), items };
       return U().isRegularConflictRecord(refreshed, record.id) ? { stale: true, refreshed } : { stale: true, refreshed: null };
     }
-    if (record.gen !== undefined) {
+    if (discardIntent) {
+      // discard 는 최신 기록 세대 token 필수(보정·gen0 대체 없음)
+      if (typeof record.gen !== 'string' || typeof op.seenGen !== 'string' || op.seenGen !== record.gen) return { stale: true, refreshed: null };
+    } else if (record.gen !== undefined) {
       const seen = op.seenGen;
       const seenOk = seen !== undefined && seen !== null ? seen === record.gen : Boolean(record.gen0) && record.gen0 === record.gen;
       if (!seenOk) return { stale: true, refreshed: null };
     }
     const missing = { invalid: U().TERMINAL_TEXT.choiceMissing, code: 'choice-missing' };
+    const discarded = new Set();
     for (const entry of record.items) {
       const choice = op.choices?.[entry.itemId];
       if (entry.kind === 'import-update') {
         if (!U().isPlainObject(choice)) return missing;
-        if (!s2ChoiceKeys(entry.fields).every(field => choice[field] === 'current' || choice[field] === 'incoming')) return missing;
+        const keys = s2ChoiceKeys(entry.fields);
+        if (keys.every(field => choice[field] === 'discard')) {
+          if (find(entry.itemId)) return missing; // 품목이 있으면 discard 불가
+          discarded.add(entry.itemId);
+          continue;
+        }
+        if (!keys.every(field => choice[field] === 'current' || choice[field] === 'incoming')) return missing;
       } else if (choice !== 'incoming' && choice !== 'current') return missing;
     }
     for (const entry of record.items) {
@@ -762,6 +779,7 @@
         if (choice === 'incoming' && !entry.incoming && index >= 0) { appendTombstone(draft, draft.items[index], seq, op.requestId, 'resolve-delete'); draft.items.splice(index, 1); forget(draft, entry.itemId); }
         continue;
       }
+      if (discarded.has(entry.itemId)) continue; // 품목 없음 — 아무것도 만들거나 되살리지 않는다
       const current = draft.items[index];
       const next = clone(current);
       for (const key of s2ChoiceKeys(entry.fields)) {
@@ -779,7 +797,7 @@
       draft.items[index] = normalized;
       touch(draft, entry.itemId, seq);
     }
-    return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: op.createdAt ?? null, requestId: op.requestId } };
+    return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: op.createdAt ?? null, requestId: op.requestId }, ...(discarded.size ? { discard: true } : {}) };
   }
   // 충돌 해결: 기록 이후 현재 값이 또 바뀌었으면(stale) 적용하지 않고 기록을 최신으로 갱신한다.
   // P2-2 B①(§14-3-3): 기록에 세대(gen)가 있으면 요청이 본 세대(seenGen)가 현재 세대와 같을 때만 적용한다.
@@ -1466,6 +1484,7 @@
     //  보류 incoming 값은 어디에도 적용하지 않는다. readback(포인터 부재·증거 일치·done applied·품목 불변) 뒤에만 pending 정리·상세 키 정리(SI8).
     //  token 불일치 = stale-review(SI3), 허용 범위 밖 = invalid identity-discard-reason, 컨테이너 손상·digest 불가·저장/readback 실패 = requestOnly error.
     const IDENTITY_DISCARD_FAIL = '같은 상품 확인 기록을 정리하지 못했습니다. 기록과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 시도해 주세요.';
+    const S2_DISCARD_FAIL = '목록에 없는 품목의 확인 기록을 닫지 못했습니다(저장 확인 실패). 기록과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 시도해 주세요.';
     const IDENTITY_DISCARD_SCOPE = '이 요청은 순서를 판정할 수 없어 보류된 장바구니 기록에만 쓸 수 있습니다. 적용하지 않았습니다.';
     async function applyIdentityDiscard(draft, op, h, context, terminal) {
       const id = op.requestId;
@@ -2562,6 +2581,14 @@
       recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId, ...(backupKey ? { b: backupKey } : {}) } : observation?.mode === 's3' ? { q: seq, f: { m: op.mall, k: 'incomplete' } } : {}, h); // P-8 조건 ②(V24:60): S3 실패 done 의 q·f 결속
       prune(draft, protectedOpsOf(context), context.conflictIds);
       await S.set({ [KEY]: draft });
+      if (op.type === 'resolve' && outcome.discard) {
+        // 삭제된 품목의 S2 닫기(discard): 다시 읽어 완료 기록·표식 제거·해결 증거가 저장된 것을 확인한 뒤에만 성공 — 아니면 pending·충돌 기록을 남기고
+        //  성공으로 응답하지 않는다(다음 회차 재처리 — 백업은 phase1 표지로 재사용, 효과 1회).
+        const back = await a2Readback();
+        const doneBack = U().isPlainObject(back) && U().isPlainObject(back.done) ? U().strictDoneStatus(back.done[id], h) : null;
+        if (!U().isPlainObject(back) || !doneBack || doneBack.status !== 'applied' || (U().isPlainObject(back.openConflicts) && U().hasKey(back.openConflicts, op.conflictId))
+          || !U().isPlainObject(back.resolved) || back.resolved[op.conflictId]?.r !== id) return { status: 'error', requestOnly: true, error: S2_DISCARD_FAIL, requestId: id };
+      }
       // 3) 정리 (실패해도 다음 처리 때 다시 정리, 완료 기록은 I2 로 보호)
       if (op.type === 'resolve') await safeRemove(CONFLICT_PREFIX + op.conflictId);
       if (si2Refresh && identityPlan?.ok) {
