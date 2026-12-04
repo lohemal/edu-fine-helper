@@ -119,7 +119,42 @@ function renderIdentityPanel(record) {
   const current = record.candidates.map(entry => `<li data-candidate="${escapeHtml(entry.itemId)}">${escapeHtml(describeItem(entry.current))}</li>`).join('');
   $('conflictBody').innerHTML = `<section data-section="s1-incoming"><h3>보류된 장바구니 값(${record.incoming.length}개)</h3><ul>${incoming || '<li>없음</li>'}</ul></section>`
     + `<section data-section="s1-current"><h3>현재 목록 값(${record.candidates.length}개)</h3><ul>${current || '<li>없음</li>'}</ul></section>`
-    + `<div class="dialog-actions" id="identityActions" data-review="${escapeHtml(record.reviewId)}"></div>`;
+    + `<div class="dialog-actions" id="identityActions" data-review="${escapeHtml(record.reviewId)}">${record.reason === 'observation-out-of-order' && record.recordDigest
+      ? `<button type="button" class="secondary" data-action="s1-discard" data-review="${escapeHtml(record.reviewId)}" data-gen="${escapeHtml(record.gen)}" data-digest="${escapeHtml(record.recordDigest)}">보류된 장바구니 폐기</button>`
+      : ''}</div>`
+    + (record.reason === 'observation-out-of-order' ? '<p class="note">현재 목록이 맞다면 [보류된 장바구니 폐기]를 누르세요. 보류된 오래된 장바구니 값은 적용되지 않고 버려지며 현재 목록은 바뀌지 않습니다. 보류된 값이 맞다면 폐기한 뒤 장바구니를 다시 가져오세요.</p>' : '');
+}
+// S1 수동 폐기(2026-12-04 승인): 2단계 확인 → 저장소 새 판독으로 token(gen·recordDigest) 재검증 → 제출 → 응답 applied + 새 판독에서 표식 부재·해결 증거 확인 시에만 성공.
+async function discardHeldS1(button) {
+  const { review, gen, digest } = button.dataset;
+  const shown = conflictList.find(entry => entry.identityReview && entry.reviewId === review);
+  if (!shown) return;
+  if (!confirm(`보류된 장바구니 기록을 폐기할까요?\n\n${shown.mall} · 보류된 값 ${shown.incoming.length}개 / 현재 목록 값 ${shown.candidates.length}개`)) return;
+  if (!confirm('다시 확인합니다: 보류된 오래된 장바구니 값은 적용되지 않고 버려집니다. 현재 목록은 바뀌지 않습니다. 폐기할까요?')) return;
+  let fresh;
+  try { fresh = await DraftStore.listConflicts(); } catch (error) { conflictMessage = `저장 상태를 다시 확인하지 못해 요청을 보내지 않았습니다(${error?.message || '저장소 조회 실패'}).`; return renderConflictDialog(); }
+  const current = fresh.find(entry => entry.identityReview && entry.reviewId === review);
+  if (!current || current.gen !== gen || current.recordDigest !== digest) {
+    conflictMessage = '그사이 이 기록이 바뀌었거나 이미 처리되어 요청을 보내지 않았습니다. 목록을 다시 불러왔습니다.';
+    try { await sync.refreshConflicts(); } catch (error) { /* 표시 갱신 실패 */ }
+    return renderConflictDialog();
+  }
+  let result;
+  try { result = await DraftStore.submit({ type: 'identity-resolve', source: 'editor', reviewId: review, gen, recordDigest: digest, resolution: 'discard-held' }); } catch (error) { result = { status: 'error', error: error?.message }; }
+  let closed = false;
+  try {
+    const all = await chrome.storage.local.get('draft');
+    const draftNow = all.draft;
+    closed = result?.status === 'applied' && draftNow && !(draftNow.openIdentityReviews && Object.prototype.hasOwnProperty.call(draftNow.openIdentityReviews, review))
+      && draftNow.identityResolved?.[review]?.how === 'user';
+  } catch (error) { closed = false; }
+  conflictMessage = closed ? ''
+    : result?.status === 'stale' ? '그사이 이 기록이 바뀌어 처리하지 않았습니다. 목록을 다시 불러왔습니다.'
+    : result?.status === 'invalid' ? (result.error || '이 기록에는 폐기를 쓸 수 없습니다.')
+    : `처리 결과를 확인하지 못했습니다(${result?.error || result?.status || '응답 없음'}). 기록은 그대로 보존됩니다. 잠시 후 다시 확인해 주세요.`;
+  try { await sync.refreshConflicts(); } catch (error) { /* 표시 갱신 실패 */ }
+  if (closed) showSyncNotice('보류된 장바구니 기록을 폐기했습니다(현재 목록 유지).');
+  renderConflictDialog();
 }
 function renderConflictDialog() {
   const record = conflictList[0];
@@ -216,6 +251,10 @@ $('queueRetry').addEventListener('click', async () => {
   try { showQueueStatus(await DraftStore.retryQueue()); sync.flush(); } finally { $('queueRetry').disabled = false; }
 });
 $('conflictOpen').addEventListener('click', openConflictDialog);
+$('conflictBody').addEventListener('click', event => {
+  const button = event.target.closest('button[data-action="s1-discard"]');
+  if (button) discardHeldS1(button);
+});
 function escapeHtml(value) { const d = document.createElement('div'); d.textContent = value; return d.innerHTML; }
 function list(className, lines) { return `<ul class="${className}">${lines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`; }
 function groupLabel(item, items = draft.items) {

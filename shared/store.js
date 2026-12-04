@@ -314,7 +314,10 @@
       const key = U.isPlainObject(pointer) && typeof pointer.gen === 'string' && pointer.gen ? `${U.IDENTITY_PREFIX}${reviewId}:${pointer.gen}` : null;
       if (key && U.hasKey(all, key) && U.isRegularIdentityDetail(all[key], key)) {
         const detail = all[key];
-        list.push({ key, id: `identity:${reviewId}`, identityReview: true, reviewId, gen: pointer.gen, mall: typeof detail.mall === 'string' ? detail.mall : '', reason: typeof detail.reason === 'string' ? detail.reason : '',
+        // S1 수동 폐기 token(2026-12-04 승인): 상세 원값의 SRV1 digest(조정자 rawDigest 와 같은 정의). 계산할 수 없으면 null(폐기 버튼 없음).
+        let recordDigest = null;
+        try { const copy = U.a2.realmCopy(detail); const r = copy.ok ? U.srv1.digest(copy.value) : { ok: false }; recordDigest = r.ok ? r.digest : null; } catch (error) { recordDigest = null; }
+        list.push({ key, id: `identity:${reviewId}`, identityReview: true, reviewId, gen: pointer.gen, recordDigest, mall: typeof detail.mall === 'string' ? detail.mall : '', reason: typeof detail.reason === 'string' ? detail.reason : '',
           incoming: Array.isArray(detail.incoming) ? detail.incoming : [], candidates: Array.isArray(detail.candidates) ? detail.candidates : [], createdAt: typeof detail.createdAt === 'string' ? detail.createdAt : '' });
         continue;
       }

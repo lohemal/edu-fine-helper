@@ -1016,6 +1016,58 @@
       await safeRemove(key);
       return true;
     }
+    // ---- 관측 순서 보류 S1 수동 폐기(2026-12-04 사용자 승인 — docs/release-gate/2026-12-04-s1-discard-d3-gate.md §1-2·§5-1) ----
+    //  {type:'identity-resolve', reviewId, gen, recordDigest, resolution:'discard-held'} 만 처리한다(짝 지정 등 다른 형식은 미구현 — 허용 범위 밖).
+    //  최신 snapshot 의 열린 포인터 gen·상세 원값 SRV1 digest 가 화면 token 과 같고 사유가 observation-out-of-order 일 때만, 열린 표식 제거 +
+    //  identityResolved[reviewId]{how:'user',seq,requestId} + hv2 done 을 한 draft set 으로 쓴다. 품목·clockMark·provenance·다른 S1·S2·importStatus 불변,
+    //  보류 incoming 값은 어디에도 적용하지 않는다. readback(포인터 부재·증거 일치·done applied·품목 불변) 뒤에만 pending 정리·상세 키 정리(SI8).
+    //  token 불일치 = stale-review(SI3), 허용 범위 밖 = invalid identity-discard-reason, 컨테이너 손상·digest 불가·저장/readback 실패 = requestOnly error.
+    const IDENTITY_DISCARD_FAIL = '같은 상품 확인 기록을 정리하지 못했습니다. 기록과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 시도해 주세요.';
+    const IDENTITY_DISCARD_SCOPE = '이 요청은 순서를 판정할 수 없어 보류된 장바구니 기록에만 쓸 수 있습니다. 적용하지 않았습니다.';
+    async function applyIdentityDiscard(draft, op, h, context, terminal) {
+      const id = op.requestId;
+      const fail = () => ({ status: 'error', requestOnly: true, error: IDENTITY_DISCARD_FAIL, requestId: id });
+      const outOfScope = () => terminal({ status: 'invalid', code: 'identity-discard-reason', error: IDENTITY_DISCARD_SCOPE, requestId: id });
+      const stale = () => terminal({ status: 'stale', code: 'stale-review', requestId: id });
+      if (op.resolution !== 'discard-held' || Object.prototype.hasOwnProperty.call(op, 'pairs') || Object.prototype.hasOwnProperty.call(op, 'leftovers')) return outOfScope();
+      if (typeof op.reviewId !== 'string' || !op.reviewId || typeof op.gen !== 'string' || !op.gen || typeof op.recordDigest !== 'string') return stale();
+      const pointers = draft.openIdentityReviews;
+      if (pointers !== undefined && pointers !== null && !U().isPlainObject(pointers)) return fail();
+      const pointer = U().isPlainObject(pointers) && Object.prototype.hasOwnProperty.call(pointers, op.reviewId) ? pointers[op.reviewId] : null;
+      if (!U().isPlainObject(pointer) || pointer.gen !== op.gen) return stale();
+      const key = `${U().IDENTITY_PREFIX}${op.reviewId}:${op.gen}`;
+      let got;
+      try { got = await S.get(key); } catch (error) { return fail(); }
+      const detail = U().isPlainObject(got) && Object.prototype.hasOwnProperty.call(got, key) ? got[key] : undefined;
+      if (detail === undefined || !U().isRegularIdentityDetail(detail, key)) return stale();
+      const digest = rawDigest(detail);
+      if (!digest) return fail();
+      if (digest !== op.recordDigest) return stale();
+      if (detail.reason !== 'observation-out-of-order') return outOfScope();
+      const resolvedContainer = draft.identityResolved;
+      if (resolvedContainer !== undefined && resolvedContainer !== null && !U().isPlainObject(resolvedContainer)) return fail();
+      const itemsBefore = rawDigest(draft.items);
+      if (!itemsBefore) return fail();
+      const seq = draft.seq + 1;
+      const rest = {};
+      for (const reviewId of Object.keys(pointers)) if (reviewId !== op.reviewId) rest[reviewId] = pointers[reviewId];
+      const evidence = { how: 'user', seq, requestId: id };
+      draft.openIdentityReviews = rest;
+      draft.identityResolved = { ...(U().isPlainObject(resolvedContainer) ? resolvedContainer : {}), [op.reviewId]: evidence };
+      draft.seq = seq;
+      const result = { status: 'applied', requestId: id, conflictKey: null, conflicts: [], added: 0, skipped: 0 };
+      draft.updatedAt = now();
+      recordDone(draft, op, result, {}, h);
+      prune(draft, protectedOpsOf(context), context.conflictIds);
+      await S.set({ [KEY]: draft });
+      const back = await a2Readback();
+      const done = U().isPlainObject(back) && U().isPlainObject(back.done) ? U().strictDoneStatus(back.done[id], h) : null;
+      if (!U().isPlainObject(back) || (U().isPlainObject(back.openIdentityReviews) && Object.prototype.hasOwnProperty.call(back.openIdentityReviews, op.reviewId))
+        || !a2Same(back.identityResolved?.[op.reviewId], evidence) || !done || done.status !== 'applied' || rawDigest(back.items) !== itemsBefore) return fail();
+      await removePendingIfSame(op);
+      await safeRemove(key); // SI8 — 실패해도 cleanupOrphanIdentity 가 생성 요청 완료 증거로 다음 회차에 정리(SI7 a)
+      return { ...result, draft };
+    }
     // ---- P-8 조건 ② import rejection writer(cond3:54·56, m4 §6-1·6-2, 사용자 승인 2026-12-03) ----
     //  importStatus[mall] 7필드 + done[rejectionId]{t,s,q,f,rv,rd} + E3 audit 를 최신 원본 draft 에 한 W2, readback exact 확인 뒤에만 7필드 rejected 응답·pending 정리.
     //  저장 key(draftOp:<id>)가 이 원문을 담고 있음을 확인할 수 없거나 digest·ID 를 계산할 수 없으면 null(호출자 기존 경로 — ID 창작 없음).
@@ -1575,7 +1627,7 @@
         if (!kept.ok) return { status: 'error', requestOnly: true, error: QUARANTINE_FAIL, requestId: id };
         return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
       }
-      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup', 'request-unverifiable-discard', ...P8_RECOVERY_OPS].includes(op.type)) {
+      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup', 'request-unverifiable-discard', 'identity-resolve', ...P8_RECOVERY_OPS].includes(op.type)) {
         const reason = `알 수 없는 요청 종류: ${op.type}`;
         // H-SP-1 잔여: 알 수 없는 종류는 멱등 격리 + pending 보존(권위 있는 종결 기록 형식이 없음 — developer recovery)
         const kept = await quarantineIdempotent(op, 'invalid', reason);
@@ -1591,6 +1643,7 @@
         await removeProcessedPending(op, processedDigest, processedCopy);
         return { ...result, draft };
       };
+      if (op.type === 'identity-resolve') return applyIdentityDiscard(draft, op, h, context, terminal);
       if (op.type === 'request-unverifiable-discard') {
         // 해제 B(cond3:48 (b)·:50): {type,requestId,blockerId,recordDigest} 가 유효 blocker 와 정확히 맞을 때만 그 blocker 제거 + E2 audit +
         //  done[requestId] applied 를 한 W2 로 쓰고 readback 확인 뒤 pending 삭제. 원 done[sourceRequestId] 는 수정하지 않는다.
