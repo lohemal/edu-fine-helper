@@ -291,7 +291,8 @@
       promotedIncoming.add(hits[0]);
     }
     const promotedIds = new Set(promotions.map(([item]) => item.id));
-    const unmatchedLegacy = legacy.filter(item => !promotedIds.has(item.id));
+    // M-UPGRADE-1(사용자 승인 2026-12-04): 사용자가 같은 관측(oh)에서 S1 해결로 유지한 이전 버전 품목은 다시 묻지 않는다(다른 oh 면 keptIds 에 없어 재판정).
+    const unmatchedLegacy = legacy.filter(item => !promotedIds.has(item.id) && !keptIds.has(item.id));
     const remaining = left.filter(item => !promotedIncoming.has(item));
     if (unmatchedLegacy.length) {
       groups.push({ groupKey: 'legacy-unmatched', reason: 'legacy-unmatched', incoming: remaining, candidates: unmatchedLegacy.map(item => s1Candidate(draft, item)) });
@@ -451,6 +452,21 @@
       if (!U().isPlainObject(entry) || !U().isPlainObject(entry.kept)) continue;
       for (const [itemId, oh] of Object.entries(entry.kept)) if (oh === op.oh) ids.add(itemId);
     }
+    return ids;
+  }
+  // M-UPGRADE-1(사용자 승인 2026-12-04): 출처 혼재 보류 판정에서 뺄 품목 — 이 쇼핑몰의 관측 provenance 없는 품목 중 사용자가 S1 해결에서 명시 유지한
+  //  증거(identityResolved[*] how 'user'·kept[itemId] = 비어 있지 않은 oh 문자열)가 있는 것. oh 와 무관하게 빼되(관측이 바뀌어도 보류하지 않고 대응 경로에서
+  //  다시 판정 — keptIdsOf 는 같은 oh 일 때만 억제), 출처를 만들지 않는다. 컨테이너·증거가 손상이면 빼지 않는다(기존 보류 유지).
+  function keptLegacyIdsOf(draft, mall) {
+    const ids = new Set();
+    const container = draft.identityResolved;
+    if (!mall || !U().isPlainObject(container)) return ids;
+    const kept = new Set();
+    for (const entry of Object.values(container)) {
+      if (!U().isPlainObject(entry) || entry.how !== 'user' || !U().isPlainObject(entry.kept)) continue;
+      for (const [itemId, oh] of Object.entries(entry.kept)) if (typeof oh === 'string' && oh) kept.add(itemId);
+    }
+    for (const item of draft.items) if (item.source === mall && kept.has(item.id) && !U().isObservationProvenance(item.provenance)) ids.add(item.id);
     return ids;
   }
   // SI2·SI4 대상: 이 쇼핑몰의 열린 대응 S1(정상 상세, 관측 순서 보류 제외 — Q6). groups 가 없으면(이전 단일 형식) 묶음 키는 비교하지 않는다.
@@ -617,9 +633,10 @@
     return Boolean(incoming && current) && incoming.length === current.length && incoming.every((value, index) => value === current[index]);
   }
   // 요청 × 쇼핑몰 단위 판정(Q7): apply(전체 적용) / unchanged(전체 변경 없음) / hold(전체 보류 + S1).
-  function observationPlan(draft, op, receivedMs) {
+  //  ignore(M-UPGRADE-1): 판정에서 뺄 품목 id — 신규 형식 완전 판독(대응 경로)일 때 사용자가 명시 유지한 출처 없는 이전 품목만(keptLegacyIdsOf).
+  function observationPlan(draft, op, receivedMs, ignore = new Set()) {
     const clock = clockOf(op, receivedMs, draft.clockMark);
-    const mallItems = op.mall ? draft.items.filter(item => item.source === op.mall) : [];
+    const mallItems = op.mall ? draft.items.filter(item => item.source === op.mall && !ignore.has(item.id)) : [];
     const refs = mallItems.map(item => item.provenance).filter(prov => U().isObservationProvenance(prov)); // B④(Q5): 관측 provenance 만(생성 기록만 있는 행 제외)
     // B③-R(B3-N1, 사용자 결정 2026-11-19): 판정 우선순위 ① 출처 기록 혼재 ② 출처 기록 전혀 없음(P1 호환) ③ 모두 있음(B③ 순서 판정).
     //  같은 쇼핑몰에 provenance 있는 행과 없는 행이 섞이면, 새 관측이 출처 없는 행을 포함하는지(품목 대응)는 P2-2d3 없이 증명할 수 없다 —
@@ -1674,7 +1691,7 @@
       const conflicts = [];
       let added = 0;
       // 새 품목: 그 S1 을 만든 가져오기의 관측 provenance(같은 요청으로 반영된 품목에서) + 그 가져오기의 생성 기록 — 추정이 아니라 원래 관측의 반영
-      const creatorProv = draft.items.map(item => item.provenance).find(prov => U().isObservationProvenance(prov) && prov.requestId === detail.creator);
+      const creatorProv = draft.items.filter(item => item.source === detail.mall).map(item => item.provenance).find(prov => U().isObservationProvenance(prov) && prov.requestId === detail.creator);
       for (const index of indexes.sort((a, b) => Number(a) - Number(b))) {
         const x = clone(incoming[Number(index)]);
         const target = pairs[index];
@@ -1688,8 +1705,11 @@
         }
         const current = draft.items.find(item => item.id === target);
         if (!current) return fail();
-        const entry = U().isShipping(current) ? inheritShipping(draft, current, x, seq, observationOnly(current.provenance))
-          : updateMatched(draft, current, x, seq, observationOnly(current.provenance), { restore: U().isExcludedRecord(current.excluded) });
+        // M-UPGRADE-1(사용자 승인 2026-12-04): 관측 provenance 가 없는 이전 품목(v1.1.2 등)을 사용자가 명시로 짝 지으면 그 S1 을 만든 관측의 provenance 를 승계한다
+        //  (추정 아님 — 그 관측의 품목과 같은 상품이라는 사용자 확인). 생성 관측 provenance 를 찾을 수 없으면 만들지 않는다. 이미 출처가 있으면 기존 것 유지.
+        const prov = observationOnly(current.provenance) ?? (creatorProv ? U().observationOf(creatorProv) : null);
+        const entry = U().isShipping(current) ? inheritShipping(draft, current, x, seq, prov)
+          : updateMatched(draft, current, x, seq, prov, { restore: U().isExcludedRecord(current.excluded) });
         if (entry) conflicts.push(entry);
       }
       const kept = {};
@@ -1698,7 +1718,8 @@
         const choice = leftovers[itemId];
         if (choice === 'keep') {
           const reason = candidates.find(c => c.itemId === itemId).reason;
-          if (reason === 'removal-unconfirmed' && creatorProv && typeof creatorProv.oh === 'string' && creatorProv.oh) kept[itemId] = creatorProv.oh;
+          // M-UPGRADE-1: 대응되지 않은 이전 버전 품목(legacy-unmatched)의 유지도 같은 형식으로 기록 — 같은 oh 에서 다시 묻지 않고 출처 혼재 보류에서 뺀다(출처는 만들지 않음)
+          if ((reason === 'removal-unconfirmed' || reason === 'legacy-unmatched') && creatorProv && typeof creatorProv.oh === 'string' && creatorProv.oh) kept[itemId] = creatorProv.oh;
           continue;
         }
         if (index < 0) continue; // 이미 없는 후보(삭제됨) — 바꿀 것이 없다
@@ -2398,7 +2419,10 @@
       } else if (op.type === 'import') {
         // B③(§14-7-18): 관측 시각·순서 판정 → 전체 적용 / 변경 없음 / 보류(S1 observation-out-of-order)
         const receivedMs = Date.now();
-        observation = observationPlan(draft, op, receivedMs);
+        // M-UPGRADE-1: 출처 혼재 판정에서 유지한 이전 품목을 빼는 것은 신규 형식 완전 판독 요청(대응 경로 — 이전 품목을 지우지 않고 다시 판정)에만.
+        //  이전 형식 요청(P1 교체 경로)은 출처 없는 행을 지울 수 있어 기존대로 보류한다.
+        const ignoreIds = importForm?.form === 'new' && !importForm.s3 ? keptLegacyIdsOf(draft, op.mall) : new Set();
+        observation = observationPlan(draft, op, receivedMs, ignoreIds);
         clockMarkNext = nextClockMark(draft.clockMark, receivedMs, seq);
         const provenance = { requestId: id, appliedSeq: seq, extractedAt: typeof op.extractedAt === 'string' ? op.extractedAt : null, clock: observation.clock, receivedAt: new Date(receivedMs).toISOString(), oh: typeof op.oh === 'string' ? op.oh : null, ohv: op.ohv === U().OH_VERSION ? op.ohv : null };
         // 관측 S1 상세 키 점유 등으로 S1 을 만들 수 없으면 효과 없이 확정 거부(원문 격리) — 관측 순서 보류·품목 대응 S1 공용
@@ -2441,7 +2465,7 @@
         } else if (observation.mode === 'apply') outcome = applyImport(draft, op, seq, provenance); // 이전 형식(①) — 기존 계약 경로 그대로
         else if (observation.mode === 'unchanged') {
           // B④(Q5): 관측 필드만 전진하고 기존 생성 기록은 보존 — B④-R2: 복원 증거도 함께 보존(지우면 다음 삭제 기록의 계보가 끊김)
-          if (observation.advance) for (const item of draft.items) if (item.source === op.mall) item.provenance = { ...clone(provenance), ...lifecycleOf(item.provenance) };
+          if (observation.advance) for (const item of draft.items) if (item.source === op.mall && !ignoreIds.has(item.id)) item.provenance = { ...clone(provenance), ...lifecycleOf(item.provenance) };
           outcome = { conflicts: [], added: 0, skipped: 0 };
         } else {
           const all = (await S.get(null)) || {};
