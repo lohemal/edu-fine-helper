@@ -623,7 +623,9 @@
   }
   // A1/MISS-3 필드 단위 rebase(storage-design §13-7 3, 사용자 승인 2026-12-04): baseItem 기준 세대·상품은 확인됐지만 그사이 현재 품목의 사용자 필드도 바뀐 경우.
   //  사용자 편집 단위(name·option·quantity+quantityStatus·totalPrice+배송비 status·confirmedByUser)마다 편집기만 바꿈 → 편집기 값, 현재만 바꿈 → 현재 유지,
-  //  같게 바꿈 → 그 값, 다르게 바꿈 → null(자동 병합 없음 — 호출자가 기존 품목 단위 충돌로 보존). 숨은 메타데이터·그 밖 필드·provenance 는 현재 값(M8·X1).
+  //  같게 바꿈 → 그 값, 다르게 바꿈 → conflict(자동 병합 없음 — 호출자가 기존 품목 단위 충돌로 보존). 숨은 메타데이터·그 밖 필드·provenance 는 현재 값(M8·X1).
+  //  반환: null(필드 단위 판단 불가 — 기준 원문 없음·다른 세대/상품·배송비 행 형태 다름) 또는 { item, conflict }.
+  //   item = 현재 품목 + 편집기가 바꾼 사용자 단위(충돌 단위 포함)의 편집기 값. conflict 이면 item 은 충돌 기록의 편집기 쪽 값(rebaseProposal)에만 쓴다.
   const REBASE_UNITS = [
     ['name', n => n.name],
     ['option', n => n.option],
@@ -638,17 +640,30 @@
     const [b, e, c] = [norm(base), norm(incoming), norm(current)];
     if (Boolean(b.shipping) !== Boolean(c.shipping) || Boolean(e.shipping) !== Boolean(c.shipping)) return null;
     const raw = clone(current);
+    let conflict = false;
     for (const [unit, get] of REBASE_UNITS) {
       const [bv, ev, cv] = [JSON.stringify(get(b)), JSON.stringify(get(e)), JSON.stringify(get(c))];
       if (ev === bv || ev === cv) continue; // 편집기 변경 없음 또는 같은 값으로 수렴 → 현재 값
-      if (cv !== bv) return null;           // 같은 단위를 서로 다르게 바꿈
+      if (cv !== bv) conflict = true;       // 같은 단위를 서로 다르게 바꿈 — 자동 병합 없음(편집기 값은 충돌 기록에만)
       if (unit === 'quantity') { raw.quantity = e.quantity; if (e.quantityStatus === 'unknown') raw.quantityStatus = 'unknown'; else delete raw.quantityStatus; }
       else if (unit === 'totalPrice') { raw.totalPrice = e.totalPrice; if (e.shipping) raw.shipping = { ...clone(current.shipping), status: e.shipping.status, confirmedByUser: e.shipping.confirmedByUser === true }; }
       else raw[unit] = e[unit];
     }
     const next = U().normalizeItem(raw);
     keepProvenance(next, current);
-    return next;
+    return { item: next, conflict };
+  }
+  // 격리 Chrome 시나리오 e(Medium) 수정: rebase 가 만든 같은 단위 충돌의 편집기 쪽 값(incoming). 편집기 사본의 옛 숨은 메타데이터(extracted 기준선 등)를
+  //  담으면, 현재 품목과 origin 이 같아도 extracted 만 달라 [저장하려던 값] 선택이 resolveIncomingMeta 에서 거부되고(meta-conflict) 화면이 "식별 정보가 다름"으로 잘못 안내했다.
+  //  §13-7 4(숨은 메타데이터는 patch·resolve 로 되돌리지 않음)에 따라 incoming 을 현재 품목 기준 + 편집기가 바꾼 사용자 단위로 만든다 — 그러면 그 선택은 사용자 단위만 바꾼다.
+  //  편집기 사본의 식별 정보(origin·배송 그룹)가 현재와 진짜로 다르면 바꾸지 않고 편집기 사본 그대로 둔다(기존대로 meta-conflict 거부 — 완화 없음).
+  //  provenance 는 기록에 담지 않는다(조정자 전용 — 해결 시 현재 품목 것 유지, X1).
+  function rebaseProposal(proposal, current, incoming) {
+    const fits = (mine, now) => mine === undefined || mine === null || U().sameCanonical(mine, now ?? null);
+    if (!fits(incoming.origin, current.origin) || !fits(incoming.shipping?.group, current.shipping?.group)) return incoming;
+    const out = clone(proposal);
+    delete out.provenance;
+    return out;
   }
   function rebased(incoming, current) {
     const next = clone(incoming);
@@ -763,16 +778,16 @@
         continue;
       }
       // A1/MISS-3(§13-7 3): 그사이 사용자 필드도 바뀌었으면 필드 단위로 합친다 — 같은 단위 충돌이면 아래 품목 단위 충돌(기존 체계)로 보존
-      const merged = current && incoming ? fieldRebased(draft, id, change, current, incoming) : null;
-      if (merged) {
-        if (!same(merged, current)) { draft.items[index] = merged; touch(draft, id, seq); }
+      const plan = current && incoming ? fieldRebased(draft, id, change, current, incoming) : null;
+      if (plan && !plan.conflict) {
+        if (!same(plan.item, current)) { draft.items[index] = plan.item; touch(draft, id, seq); }
         applied++;
         continue;
       }
       conflicts.push({
         itemId: id,
         kind: !current ? 'deleted-elsewhere' : !incoming ? 'deleted-here' : 'both-modified',
-        incoming, current: clone(current), currentRev,
+        incoming: plan ? rebaseProposal(plan.item, current, incoming) : incoming, current: clone(current), currentRev,
         ...(!current && Number.isInteger(change.baseRev) ? { baseRev: change.baseRev } : {}) // B④: 세대 검사용(증거는 조정자 tombstone)
       });
     }
