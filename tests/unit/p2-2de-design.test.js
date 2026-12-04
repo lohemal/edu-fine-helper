@@ -4553,7 +4553,7 @@ test('P2DE-B3-HV2-COMPAT (D01·D03·Q1): oh·ohv 는 OP_CONTENT_FIELDS 끝에 �
   assert.deepEqual(clone(U.OP_CONTENT_FIELDS.slice(0, before.length)), before, '기존 hash 필드·순서가 바뀜');
   // A2(cond3:50): 해제 결속 필드(replacesUnverifiable·blockerId·recordDigest)가 oh·ohv 뒤에 추가됨 — 없는 필드는 opContent 에서 빠지므로 기존 hash 불변. 이전 기대값 ['oh','ohv'].
   // P-8 조건 ② D-8(a, 사용자 결정 2026-12-03): 복구·확인 op 결속 필드 7개가 recordDigest 뒤에 추가됨 — 없는 필드는 opContent 에서 빠지므로 아래 기존 import hash 단언은 그대로 통과(기존 hash 불변). 이전 기대값 ['oh','ohv','replacesUnverifiable','blockerId','recordDigest'].
-  assert.deepEqual(clone(U.OP_CONTENT_FIELDS.slice(before.length)), ['oh', 'ohv', 'replacesUnverifiable', 'blockerId', 'recordDigest', 'statusRequestId', 'digestVersion', 'itemsDigest', 'entryId', 'sourceKey', 'sourceRecordDigest', 'sourceDigest']);
+  assert.deepEqual(clone(U.OP_CONTENT_FIELDS.slice(before.length)), ['oh', 'ohv', 'replacesUnverifiable', 'blockerId', 'recordDigest', 'statusRequestId', 'digestVersion', 'itemsDigest', 'entryId', 'sourceKey', 'sourceRecordDigest', 'sourceDigest', 'resolution']); // 기대 변경(2026-12-04 승인): S1 수동 폐기 resolution 끝 추가
   const legacy = { type: 'import', source: 'popup', requestId: 'r1-x-1', createdAt: '2026-11-19T00:00:00.000Z', mall: 'G마켓', baseSeq: 3, extractedAt: '2026-11-19T00:00:00.000Z', items: [{ id: 'a', name: '풀', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }], coverage: { complete: true } };
   assert.equal(U.canonDigestSync('op:v1', U.opContent(legacy)), 's256:licfqAeBjhrWUzswcao92YOtISOsd1WtzPFmh_iBqVg', 'oh 없는 기존 import 의 hv:2 가 바뀜');
   const withOh = { ...legacy, oh: 's256:abc', ohv: 1 };
