@@ -471,3 +471,98 @@ test('D3P1-READBACK-FAIL: 적용 뒤 대기 요청 재판독이 실패하면 요
   assert.deepEqual(clone(storage.data.draft.items), items);
   assert.equal(itemOf(storage, 'eraser').totalPrice, 3400);
 });
+
+// ================================ Codex 9a93cb9 검증 보완(M-D3P1-5·M-D3P1-2) ================================
+// M-D3P1-5: 열린 S1 상세의 groups(§14-7-26 6절 exact 형식)가 손상이면 그 쇼핑몰 품목 대응을 적용하지 않고 보류(pending 보존, 효과 0)
+async function seedOpenS1(storage, { mall = MALL, groups }) {
+  const rid = 'r1-seeded-s1';
+  const gen = 's256:seededgen';
+  const draft = clone(storage.data.draft);
+  draft.openIdentityReviews = { ...(draft.openIdentityReviews || {}), [rid]: { gen, createdSeq: draft.seq, mall } };
+  await storage.set({ draft, [`draftIdentityReview:${rid}:${gen}`]: { id: rid, gen, creator: rid, createdSeq: draft.seq, mall, reason: 'multi', createdAt: '', groups } });
+}
+const goodGroup = itemId => ({ groupKey: 'k', reason: 'key-changed', incoming: [], candidates: [{ itemId, current: null, currentRev: 1 }] });
+for (const [label, groups] of [
+  ['NOT-ARRAY', 'x'],
+  ['EMPTY', []],
+  ['ELEMENT-NOT-OBJECT', [1]],
+  ['CANDIDATES-MISSING', [{ groupKey: 'k', reason: 'key-changed', incoming: [] }]],
+  ['CANDIDATE-ITEMID-INVALID', [{ groupKey: 'k', reason: 'key-changed', incoming: [], candidates: [{ itemId: 7, current: null, currentRev: 1 }] }]],
+  ['EXTRA-KEY', [{ ...goodGroup('pen'), extra: true }]],
+  ['REASON-UNKNOWN', [{ ...goodGroup('pen'), reason: 'whatever' }]]
+]) {
+  test(`D3P1-S1-GROUPS-DAMAGED [${label}] (M-D3P1-5): 같은 쇼핑몰의 열린 S1 상세 groups 가 손상이면 품목 대응을 적용하지 않고 요청을 보존한다(효과 0)`, async () => {
+    const html = price => eCart(eSeller([eItem({ seq: 1501, product: 6501, name: '[테스트] 압정', price })]));
+    const { storage, DS } = await firstImport(html('3,000'), ['pin']);
+    await seedOpenS1(storage, { groups });
+    const before = { items: clone(storage.data.draft.items), revs: clone(storage.data.draft.revs), seq: storage.data.draft.seq, keys: Object.keys(storage.data).sort() };
+    const op = importOp(cart(html('3,300'), ['n1']), { at: at(1), tag: 'dmg', baseSeq: storage.data.draft.seq });
+    const result = await Promise.race([DS.submit(op).then(clone, () => null), new Promise(resolve => setTimeout(() => resolve('pending'), 800))]);
+    assert.notEqual(result?.status, 'applied', `손상 S1 이 있는데 적용됨 ${JSON.stringify(result)}`);
+    assert.deepEqual(clone(storage.data.draft.items), before.items, '품목이 바뀜');
+    assert.deepEqual(clone(storage.data.draft.revs), before.revs);
+    assert.equal(storage.data.draft.seq, before.seq, 'seq 가 바뀜(효과)');
+    assert.equal(storage.data.draft.done?.[op.requestId], undefined, '완료 기록이 생김');
+    assert.ok(storage.data[`draftOp:${op.requestId}`], '대기 요청이 지워짐');
+    assert.deepEqual(Object.keys(storage.data).filter(key => key !== `draftOp:${op.requestId}` && key !== 'draftQueueStatus').sort(), before.keys.filter(key => key !== 'draftQueueStatus'), '다른 저장 키가 생기거나 사라짐');
+  });
+}
+test('D3P1-S1-GROUPS-DAMAGED 대조: 다른 쇼핑몰의 손상 groups 는 이 쇼핑몰 대응을 막지 않고, 정상 groups 는 그대로 대응한다', async () => {
+  const html = price => eCart(eSeller([eItem({ seq: 1511, product: 6511, name: '[테스트] 클립보드', price })]));
+  for (const [mall, groups] of [['G마켓', 'x'], [MALL, [goodGroup('other-id')]]]) {
+    const { storage, DS } = await firstImport(html('3,000'), ['board']);
+    await seedOpenS1(storage, { mall, groups });
+    const op = importOp(cart(html('3,300'), ['n1']), { at: at(1), tag: 'ok', baseSeq: storage.data.draft.seq });
+    await submit(storage, DS, op);
+    assert.ok(applyPath(storage, op), `${mall}: 대응 경로가 막힘`);
+    assert.equal(itemOf(storage, 'board').totalPrice, 3300, `${mall}: 대응 미적용`);
+  }
+});
+
+// M-D3P1-2: 품목 대응이 S1 을 만들면 결과에 표지(reviewId·held·updated)가 있고, 팝업은 "저장했습니다"만으로 표시하지 않는다
+test('D3P1-RESULT-MARK (M-D3P1-2): 대응 S1 을 만든 가져오기 결과는 reviewId·held(보류된 새 품목 수)·updated(갱신 수)를 담고, 재전송(duplicate)·응답 회수 투영에서도 유지된다', async () => {
+  const html = (seqB, price) => eCart(eSeller([eItem({ seq: 1601, product: 6601, name: '[테스트] 스테이플러', price }), eItem({ seq: seqB, product: 6602, name: '[테스트] 심' })]));
+  const { storage, DS } = await firstImport(html(1602, '3,000'), ['stapler', 'refill']);
+  const op = importOp(cart(html(1603, '3,300'), ['n1', 'n2']), { at: at(1), tag: 'mark', baseSeq: storage.data.draft.seq });
+  const result = await submit(storage, DS, op);
+  assert.equal(result.status, 'applied');
+  assert.equal(result.reviewId, op.requestId, '결과에 S1 표지(reviewId) 없음');
+  assert.equal(result.held, 1, '보류된 새 품목 수');
+  assert.equal(result.updated, 1, '대응 갱신 수');
+  assert.equal(result.observation, undefined, '관측 순서 보류와 섞음');
+  const again = await submit(storage, DS, clone(op));
+  assert.equal(again.status, 'duplicate');
+  assert.deepEqual([again.reviewId, again.held, again.updated], [op.requestId, 1, 1], '재전송 응답에서 표지가 사라짐');
+  const U = loadUtils();
+  const cached = clone(storage.data.draft.opResults[op.requestId]);
+  const projected = U.resultDetails(cached, { opType: 'import', status: 'applied', requestId: op.requestId });
+  assert.equal(projected.ok, true, '응답 회수 투영(resultDetails)이 표지 있는 결과를 거부');
+  assert.deepEqual([projected.details.reviewId, projected.details.held, projected.details.updated], [op.requestId, 1, 1]);
+  const bad = (patch, label) => assert.equal(U.resultDetails({ ...cached, ...patch }, { opType: 'import', status: 'applied', requestId: op.requestId }).ok, false, label);
+  bad({ reviewId: 'other' }, 'reviewId 불일치');
+  bad({ held: -1 }, 'held 형식');
+  bad({ updated: 1.5 }, 'updated 형식');
+  bad({ observation: 'out-of-order' }, '관측 보류 표지와 대응 표지 혼합');
+  const { reviewId, ...noReview } = cached;
+  assert.equal(U.resultDetails(noReview, { opType: 'import', status: 'applied', requestId: op.requestId }).ok, false, 'reviewId 없이 held·updated');
+});
+test('D3P1-POPUP-HONEST (M-D3P1-2): 팝업은 일부 보류면 반영 수와 "같은 상품 확인" 안내를, 전부 보류면 저장 문구 없이 확인 필요를 표시한다', async () => {
+  const storage = createStorage();
+  const popup = await openPopup(storage, { ok: true, mall: MALL, items: [] }, { url: ELEVENST.url });
+  const msg = result => popup.window.terminalMessage(result);
+  const base = { status: 'applied', requestId: 'r', conflictKey: null, conflicts: [], added: 0, skipped: 0, reviewId: 'r' };
+  const partial = msg({ ...base, held: 1, updated: 1 });
+  assert.match(partial.text, /같은 상품/, '일부 보류 안내 없음');
+  assert.match(partial.text, /목록에 넣지 않았/);
+  assert.doesNotMatch(partial.text, /^0개 품목을 저장했습니다/, '반영 0개처럼 표시');
+  const all = msg({ ...base, held: 2, updated: 0 });
+  assert.doesNotMatch(all.text, /저장했습니다/, '전부 보류인데 저장 문구');
+  assert.match(all.text, /같은 상품/);
+  assert.equal(all.error, true, '전부 보류는 성공 표시가 아님');
+  const removal = msg({ ...base, held: 0, updated: 1 });
+  assert.match(removal.text, /확인/, '부재 S1 만 있어도 확인 안내 없음');
+  for (const status of ['applied', 'duplicate']) assert.doesNotMatch(msg({ ...base, status, held: 1, updated: 0 }).text, /저장했습니다/, `${status}: 전부 보류인데 저장 문구`);
+  // 표지 없는 기존 결과 문구는 그대로
+  assert.equal(msg({ status: 'applied', requestId: 'r', conflictKey: null, conflicts: [], added: 2, skipped: 0 }).text, '2개 품목을 저장했습니다.');
+  popup.close();
+});
