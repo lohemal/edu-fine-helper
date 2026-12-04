@@ -579,7 +579,8 @@ test('P8C2-BLOCKER: 사유별 차단 — 손상·미지 key·형식 위반·미�
 test('P8C2-OPCONTENT: 끝에 7필드 추가 — 기존 필드·순서·기존 hash 불변, 새 필드는 hash 에 포함', () => {
   const fields = plainOut(U.OP_CONTENT_FIELDS);
   // 기대 변경(2026-12-04 사용자 승인): S1 수동 폐기 resolution 을 끝에 추가(앞 필드·순서·기존 hash 불변은 그대로 단언)
-  const tail = ['statusRequestId', 'digestVersion', 'itemsDigest', 'entryId', 'sourceKey', 'sourceRecordDigest', 'sourceDigest', 'resolution'];
+  // 기대 변경(2026-12-04 사용자 승인, M-81-2 excluded-repair): itemId·choice 를 끝에 추가(앞 필드·순서·기존 hash 불변은 그대로 단언)
+  const tail = ['statusRequestId', 'digestVersion', 'itemsDigest', 'entryId', 'sourceKey', 'sourceRecordDigest', 'sourceDigest', 'resolution', 'itemId', 'choice'];
   assert.deepEqual(fields.slice(-tail.length), tail);
   assert.deepEqual(fields.slice(0, -tail.length), ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest', 'oh', 'ohv', 'replacesUnverifiable', 'blockerId', 'recordDigest']);
   const legacy = { type: 'import', source: 'popup', requestId: 'r1-x-1', createdAt: '2026-11-19T00:00:00.000Z', mall: 'G마켓', baseSeq: 3, extractedAt: '2026-11-19T00:00:00.000Z', items: [{ id: 'a', name: '풀', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '' }], coverage: { complete: true } };

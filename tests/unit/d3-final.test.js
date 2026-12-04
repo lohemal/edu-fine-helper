@@ -249,3 +249,188 @@ test('D3F-S2-DISCARD-EDITOR-STALE: 확인하는 사이 기록 세대가 바뀌�
   assert.ok(storage.data.draft.openConflicts?.[record.id]);
   editor.close();
 });
+
+// ================================ 3. M-81-2 손상 excluded 복구(excluded-repair) ================================
+//  요청 { type:'excluded-repair', itemId, recordDigest, choice:'active'|'excluded' } — recordDigest = 그 품목 저장 원값 excluded 의 SRV1 digest
+//  (HelperUtils.srv1.digest(a2.realmCopy(item.excluded).value).digest). excluded 가 있는데 isExcludedRecord 가 아닌 품목에만 — 정상 제외·활성 품목은 invalid.
+//  active = excluded 제거(Excel 포함), excluded = { reason:'unchecked', since:<새 seq>, requestId }. 원 손상 값은 기존 정상 백업 형식 draftBackup:<requestId>:<requestId> 에 보존.
+const CORRUPT = { reason: 'bogus', since: 'x' };
+const repairSeed = (corrupt = CORRUPT) => seedDraft([
+  { id: 'bad', selected: true, name: '[테스트] 손상 제외', option: 'BOX', quantity: 2, totalPrice: 1200, source: MALL, url: '', excluded: corrupt },
+  { id: 'ok', selected: true, name: '[테스트] 정상', option: 'EA', quantity: 1, totalPrice: 1000, source: MALL, url: '' },
+  { id: 'ex', selected: true, name: '[테스트] 정상 제외', option: 'EA', quantity: 1, totalPrice: 700, source: MALL, url: '', excluded: { reason: 'unchecked', since: 1, requestId: 'r1-x' } },
+  { id: 'ship', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 2500, source: MALL, sellerKey: 's1', url: '', shipping: { status: 'paid', sellerKey: 's1', evidence: '2,500원', confirmedByUser: true } }
+]);
+const digestOf = (storage, value) => { const u = storage.ensureWorker().context.HelperUtils; return u.srv1.digest(u.a2.realmCopy(value).value).digest; };
+async function repairSetup(corrupt) {
+  const storage = createStorage(repairSeed(corrupt));
+  const DS = await client(storage);
+  await waitFor(() => Array.isArray(storage.data.draft?.items), 2000);
+  return { storage, DS };
+}
+const repairOp = (storage, choice, extra = {}) => ({ type: 'excluded-repair', source: 'editor', itemId: 'bad', recordDigest: digestOf(storage, itemOf(storage, 'bad')?.excluded), choice, ...extra });
+const others = storage => clone((storage.data.draft.items || []).filter(item => item.id !== 'bad'));
+const userView = item => { const { excluded, provenance, ...rest } = item; return rest; };
+for (const [choice, expectExcluded, names] of [['active', false, ['[테스트] 손상 제외', '[테스트] 정상', '배송비']], ['excluded', true, ['[테스트] 정상', '배송비']]]) {
+  test(`D3F-REPAIR-${choice.toUpperCase()}: 손상 excluded 품목을 ${choice} 로 복구 — id·사용자 값 유지, 다른 품목·배송비 행 불변, 원 손상 값 백업, Excel 행·금액 = 목록 상태`, async () => {
+    const { storage, DS } = await repairSetup();
+    assert.equal((await exportFiles(storage)).length, 0, '전제: 손상 excluded 로 Excel 차단');
+    const before = itemOf(storage, 'bad');
+    const rest = others(storage);
+    const op = { ...repairOp(storage, choice), requestId: rid(`rep-${choice}`) };
+    const result = await submit(storage, DS, op);
+    assert.equal(result.status, 'applied', JSON.stringify(result));
+    const after = itemOf(storage, 'bad');
+    assert.deepEqual(userView(after), userView(before), 'id·사용자 값이 바뀜');
+    if (expectExcluded) {
+      assert.equal(U.isExcludedRecord(after.excluded), true, JSON.stringify(after.excluded));
+      assert.deepEqual(after.excluded, { reason: 'unchecked', since: storage.data.draft.revs.bad, requestId: op.requestId }, 'since 가 이번 seq·requestId 가 아님');
+    } else assert.equal(Object.prototype.hasOwnProperty.call(after, 'excluded'), false, 'excluded 가 남음');
+    assert.deepEqual(others(storage), rest, '다른 품목·배송비 행이 바뀜');
+    const backupKey = `draftBackup:${op.requestId}:${op.requestId}`;
+    assert.deepEqual(storage.keys('draftBackup:'), [backupKey], '감사 백업 없음');
+    const backup = storage.data[backupKey];
+    assert.equal(U.isRegularBackup(backup, op.requestId, op.requestId), true, '정상 백업 형식이 아님');
+    assert.deepEqual(clone(backup.conflict.items[0].current.excluded), CORRUPT, '원 손상 값이 보존되지 않음');
+    assert.equal(storage.data.draft.done[op.requestId]?.s, 'applied');
+    const files = await exportFiles(storage);
+    assert.equal(files.length, 1, '복구 뒤 Excel 차단');
+    assert.deepEqual(files[0].rows.slice(1).map(row => row[0]), names);
+    assert.deepEqual(files[0].rows, clone(U.exportRows(storage.data.draft.items)), 'Excel 행·금액이 목록 상태와 다름');
+  });
+}
+test('D3F-REPAIR-INVALID: 정상 제외·활성 품목·배송비 행 excluded·잘못된 choice·itemId 누락은 invalid — 효과 없음', async () => {
+  const { storage, DS } = await repairSetup();
+  const snap = () => clone(storage.data.draft.items);
+  const before = snap();
+  const cases = [
+    { itemId: 'ex', recordDigest: digestOf(storage, itemOf(storage, 'ex').excluded), choice: 'active' },
+    { itemId: 'ok', recordDigest: digestOf(storage, null), choice: 'excluded' },
+    { choice: 'deleted' },
+    { choice: undefined },
+    { itemId: '' },
+    { recordDigest: 7 }
+  ];
+  for (const extra of cases) {
+    const op = repairOp(storage, 'active', extra);
+    for (const key of Object.keys(op)) if (op[key] === undefined) delete op[key];
+    const result = await submit(storage, DS, op);
+    assert.equal(result.status, 'invalid', `${JSON.stringify(extra)}: ${JSON.stringify(result)}`);
+    assert.deepEqual(snap(), before, `${JSON.stringify(extra)}: 효과 발생`);
+  }
+  assert.deepEqual(storage.keys('draftBackup:'), []);
+  // 배송비 행의 손상 excluded 를 'excluded' 로 복구하는 것은 invalid(배송비 행은 Excel 제외 불가 — active 만)
+  const ship = createStorage(seedDraft([{ id: 'bship', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 2500, source: MALL, sellerKey: 's1', url: '', shipping: { status: 'paid', sellerKey: 's1', evidence: '2,500원' }, excluded: CORRUPT }]));
+  const SDS = await client(ship);
+  await waitFor(() => Array.isArray(ship.data.draft?.items), 2000);
+  const shipResult = await submit(ship, SDS, { type: 'excluded-repair', source: 'editor', itemId: 'bship', recordDigest: digestOf(ship, CORRUPT), choice: 'excluded' });
+  assert.equal(shipResult.status, 'invalid', JSON.stringify(shipResult));
+  assert.deepEqual(clone(itemOf(ship, 'bship').excluded), CORRUPT);
+});
+test('D3F-REPAIR-STALE: recordDigest 불일치·품목 없음은 stale — 효과 없음', async () => {
+  const { storage, DS } = await repairSetup();
+  const before = clone(storage.data.draft.items);
+  const wrong = await submit(storage, DS, repairOp(storage, 'active', { recordDigest: digestOf(storage, { reason: 'other' }) }));
+  assert.equal(wrong.status, 'stale', JSON.stringify(wrong));
+  const gone = await submit(storage, DS, repairOp(storage, 'active', { itemId: 'nope' }));
+  assert.equal(gone.status, 'stale', JSON.stringify(gone));
+  assert.deepEqual(clone(storage.data.draft.items), before);
+  assert.deepEqual(storage.keys('draftBackup:'), []);
+});
+test('D3F-REPAIR-DUP: 같은 요청 재전송은 duplicate(다시 적용 없음), 복구 뒤 같은 token 의 새 요청은 효과 없음', async () => {
+  const { storage, DS } = await repairSetup();
+  const op = { ...repairOp(storage, 'excluded'), requestId: rid('repdup') };
+  assert.equal((await submit(storage, DS, op)).status, 'applied');
+  const seq = storage.data.draft.seq;
+  const items = clone(storage.data.draft.items);
+  assert.equal((await submit(storage, DS, clone(op))).status, 'duplicate');
+  assert.equal(storage.data.draft.seq, seq, '재전송이 다시 적용됨');
+  const { requestId, ...rest } = op;
+  const again = await submit(storage, DS, { ...rest, choice: 'active' });
+  assert.ok(['invalid', 'stale'].includes(again.status), JSON.stringify(again));
+  assert.deepEqual(clone(storage.data.draft.items), items, '다시 적용됨');
+  assert.equal(storage.keys('draftBackup:').length, 1, '백업 중복');
+});
+test('D3F-REPAIR-FAIL: draft 쓰기가 재시도 끝까지 실패하면 성공 응답 없음·품목 무변경 → 다음 회차 1회 적용, readback 되돌림이면 성공 응답 없음·pending 보존 → 1회 적용', async () => {
+  const { storage, DS } = await repairSetup();
+  const op = { ...repairOp(storage, 'active'), requestId: rid('repfail'), createdAt: new Date().toISOString() };
+  let failed = false;
+  storage.failWhen = value => { if (Object.prototype.hasOwnProperty.call(value, 'draft')) { failed = true; return true; } return false; };
+  const first = await submit(storage, DS, op);
+  await waitFor(() => storage.data.draftQueueStatus?.state === 'blocked', 8000);
+  storage.failWhen = null;
+  assert.ok(failed, '전제: 실패 주입');
+  assert.notEqual(first.status, 'applied', JSON.stringify(first));
+  assert.deepEqual(clone(itemOf(storage, 'bad').excluded), CORRUPT, '쓰기 실패인데 품목이 바뀜');
+  assert.equal(storage.data.draft.done[op.requestId], undefined);
+  assert.equal((await exportFiles(storage)).length, 0, '쓰기 실패인데 Excel 허용');
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(storage);
+  assert.equal(storage.data.draft.done[op.requestId]?.s, 'applied', '재처리 뒤 미적용');
+  assert.equal(itemOf(storage, 'bad').excluded, undefined);
+  assert.equal(storage.keys('draftBackup:').length, 1, '백업 중복');
+  const second = await repairSetup();
+  const op2 = { ...repairOp(second.storage, 'excluded'), requestId: rid('reprb'), createdAt: new Date().toISOString() };
+  const prior = clone(second.storage.data.draft);
+  let reverted = false;
+  second.storage.afterSet = value => { if (!reverted && Object.prototype.hasOwnProperty.call(value, 'draft') && value.draft.done?.[op2.requestId]) { reverted = true; second.storage.data.draft = clone(prior); } };
+  second.storage.data[`draftOp:${op2.requestId}`] = op2;
+  const result = (await second.storage.ensureWorker().deliver({ type: 'DRAFT_APPLY', requestId: op2.requestId })).result;
+  second.storage.afterSet = null;
+  assert.ok(reverted, '전제: readback 되돌림 주입');
+  assert.notEqual(result.status, 'applied', `저장이 되돌려졌는데 성공 응답 ${JSON.stringify(result)}`);
+  assert.deepEqual(second.storage.keys(`draftOp:${op2.requestId}`), [`draftOp:${op2.requestId}`], 'pending 소실');
+  await second.storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(second.storage);
+  assert.equal(second.storage.data.draft.done[op2.requestId]?.s, 'applied');
+  assert.equal(U.isExcludedRecord(itemOf(second.storage, 'bad').excluded), true);
+  assert.equal(second.storage.keys('draftBackup:').length, 1);
+});
+test('D3F-REPAIR-HASH: itemId·choice 는 OP_CONTENT_FIELDS 끝에 추가 — 요청 hash 에 들어가고 기존 필드·순서는 그대로', () => {
+  const W = createStorage().ensureWorker().context.HelperUtils; // 실제 utils(배열 상수 포함)
+  const fields = clone(W.OP_CONTENT_FIELDS);
+  assert.deepEqual(fields.slice(-2), ['itemId', 'choice']);
+  assert.equal(fields.indexOf('resolution'), fields.length - 3, '기존 끝 필드 뒤에 추가되지 않음');
+  const op = { type: 'excluded-repair', requestId: 'r1-a', itemId: 'bad', recordDigest: 's256:' + 'A'.repeat(43), choice: 'active' };
+  const h = W.canonDigestSync('op:v1', W.opContent(op));
+  assert.notEqual(W.canonDigestSync('op:v1', W.opContent({ ...op, choice: 'excluded' })), h, 'choice 가 hash 에 없음');
+  assert.notEqual(W.canonDigestSync('op:v1', W.opContent({ ...op, itemId: 'other' })), h, 'itemId 가 hash 에 없음');
+});
+test('D3F-REPAIR-EDITOR: "제외 상태 손상" 품목에 복구 선택(포함·제외 유지)을 보여 주고, 2단계 확인(두 번째 취소면 요청 없음)·새 판독 token 재검증·readback 확인 뒤에만 성공 — 그 뒤 Excel 허용', async () => {
+  const { storage } = await repairSetup();
+  let n = 0;
+  const cancel = await openEditor(storage, { confirmAnswer: () => (++n % 2 === 1) });
+  await waitFor(() => cancel.window.document.querySelector('button[data-repair="active"]'), 2000);
+  const button = cancel.window.document.querySelector('button[data-repair="active"]');
+  assert.ok(button, '복구 버튼 없음');
+  assert.ok(cancel.window.document.querySelector('button[data-repair="excluded"]'), 'Excel 제외 유지 버튼 없음');
+  cancel.click(button);
+  await sleep(300);
+  assert.equal(cancel.calls.confirm.length, 2, '확인이 두 번이 아님');
+  assert.equal(storage.keys('draftOp:').length, 0, '취소했는데 요청을 보냄');
+  cancel.close();
+  // 확인 중 저장 값이 바뀌면(token 불일치) 요청 없음
+  const stale = await openEditor(storage, { confirmAnswer: () => {
+    storage.data.draft = { ...storage.data.draft, items: storage.data.draft.items.map(item => (item.id === 'bad' ? { ...item, excluded: { reason: 'changed' } } : item)) };
+    return true;
+  } });
+  await waitFor(() => stale.window.document.querySelector('button[data-repair="active"]'), 2000);
+  const doneBefore = Object.keys(storage.data.draft.done || {}).length;
+  stale.click(stale.window.document.querySelector('button[data-repair="active"]'));
+  await sleep(400);
+  assert.equal(storage.keys('draftOp:').length, 0, '바뀐 값에 요청을 보냄');
+  assert.equal(Object.keys(storage.data.draft.done || {}).length, doneBefore, '요청이 처리됨');
+  stale.close();
+  storage.data.draft = { ...storage.data.draft, items: storage.data.draft.items.map(item => (item.id === 'bad' ? { ...item, excluded: CORRUPT } : item)) };
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.window.document.querySelector('button[data-repair="excluded"]'), 2000);
+  editor.click(editor.window.document.querySelector('button[data-repair="excluded"]'));
+  assert.ok(await waitFor(() => U.isExcludedRecord(itemOf(storage, 'bad')?.excluded), 4000), '편집기 복구가 적용되지 않음');
+  assert.equal(editor.calls.confirm.length, 2);
+  await waitFor(() => !editor.window.document.querySelector('button[data-repair]'), 2000);
+  assert.equal(editor.window.document.querySelector('button[data-repair]'), null, '복구 뒤에도 손상 표시');
+  editor.close();
+  const files = await exportFiles(storage);
+  assert.equal(files.length, 1, '복구 뒤 Excel 차단');
+  assert.deepEqual(files[0].rows, clone(U.exportRows(storage.data.draft.items)), 'Excel 행·금액이 목록 상태와 다름');
+});
