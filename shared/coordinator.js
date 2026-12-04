@@ -1727,6 +1727,9 @@
       }
       const conflictKey = conflicts.length ? CONFLICT_PREFIX + id : null;
       if (conflictKey) {
+        // 결정 확인(2026-12-04, item 5): 짝 지정이 만든 S2 기록의 opType 은 'import' 로 둔다 — isRegularConflictRecord 가 import-update 항목을 opType 'import' 기록에서만
+        //  정상으로 판별하기 때문(다른 값이면 손상 기록으로 격리·Excel 차단). 기록의 incoming(장바구니 값)은 실제로 그 S1 을 만든 가져오기 관측이라 'import' 가 값의 출처를
+        //  정확히 나타내며, 해결 주체·시점은 source('editor')·requestId(이 identity-resolve 요청)·createdAt 으로 따로 남는다(편집기 표시는 source 기준).
         const created = { id, createdAt: op.createdAt || now(), source: op.source || '', requestId: id, opType: 'import', items: conflicts, v: 2, createdSeq: seq, metaSchema: 1 };
         try { created.gen = await genOf(created); created.gen0 = created.gen; } catch (error) { if (!error?.canonCode) throw error; delete created.v; }
         if (U().hasKey(all, conflictKey)) { if (!(await phase1Matches(op, h, all[conflictKey], created))) return fail(); }

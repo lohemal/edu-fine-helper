@@ -111,3 +111,28 @@
 **결론:** `{ itemId: oh }` 그대로 안전하므로 필드를 넓히지 않는다.
 
 **구현 시점:** `removal-unconfirmed` S1 을 만드는 쪽이 d3 이므로 d3 와 함께 구현한다. 사용자가 "유지"를 고른 해결 요청에서만 기록한다(자동 유지 없음).
+
+## 6. d3 남은 승인 항목 구현 기록 (2026-12-04 사용자 승인)
+
+### 6-1. 구현한 계약(요약)
+
+| 항목 | 요청·규칙 | 저장 형식 |
+|---|---|---|
+| SI2 | 신규 형식 완전 판독 apply 의 S1 묶음이 같은 쇼핑몰 열린 대응 S1 과 묶음 기본 키(1차 묶음 키) 또는 후보 품목을 공유하면, 가장 오래된 review 를 같은 reviewId 새 세대로 갱신(`refreshedAt` = 갱신 요청 createdAt). 나머지 같은 묶음 review 는 `identityResolved{how:'superseded'}`. 관측 순서 보류 S1 은 대상 아님(Q6). | 기존 상세 키·포인터 형식(새 키 없음). 상세에 `refreshedAt` 필드(§13-16 SI2 설계 값) |
+| 삭제된 품목 S2 | `resolve` choices `{<itemId>:{<선택 필드 전부>:'discard'}}` — 품목이 최신 draft 에 없고 `seenGen === 기록 gen` 일 때만. S2 표식만 닫음. | 기존 백업 `draftBackup:<conflictId>:<requestId>`(원 기록·선택). OP_CONTENT_FIELDS 무변경 |
+| M-81-2 | `excluded-repair {itemId, recordDigest, choice:'active'\|'excluded'}` — recordDigest = 품목 저장 원값 `excluded` 의 SRV1 digest(`a2.realmCopy` → `srv1.digest`). 손상 값 품목에만. | 원 손상 값은 기존 백업 형식 `draftBackup:<requestId>:<requestId>`(`choices.excludedRepair`). OP_CONTENT_FIELDS 끝에 `itemId`·`choice`(기존 hv:2 불변) |
+| 제외 뒤 배송 그룹 | 사용자 확정 배송비 행 p 의 정확 대응 그룹이라도, rev(p) 뒤 Excel 제외된 상품(`excluded.since > rev(p)`)이 p·q members 에 있으면 자동 승계 대신 S1 `shipping-group`. | 없음 |
+
+감사 기록 선택 근거(M-81-2): A2 `auditWarnings` 항목은 `{auditId,event,subjectId,subjectDigest,at}` 5필드 고정이라 원 손상 값을 담을 수 없다. 원값 보존이 요구 조건이므로 이미 쓰는 정상 백업 형식(identity-resolve 삭제 백업과 같은 `conflict.items[{kind:'both-modified', current, incoming}]`)을 썼다. restore-backup 은 사용자 입력 필드만 되돌리므로 이 백업으로 손상 값을 다시 만들지 않는다.
+
+### 6-2. 확인한 결정(재설계 없음)
+
+- **짝 지정이 만든 S2 기록의 `opType:'import'` 유지.** `isRegularConflictRecord` 는 `import-update` 항목을 `opType === 'import'` 기록에서만 정상으로 본다 — 다른 값이면 정상 기록이 아니어서 격리·Excel 차단(데이터 위험)된다. 기록의 incoming 은 실제로 그 S1 을 만든 가져오기의 장바구니 관측 값이므로 `import` 는 값의 출처를 정확히 나타낸다. 해결 주체는 `source:'editor'`·`requestId`(identity-resolve 요청)로 따로 남고, 편집기 요약 문구는 `source` 기준("편집기")이다. 시험 `D3F-PAIR-S2-OPTYPE`.
+- **restore-backup 은 삭제된 품목을 되살리지 않는다(범위 유지).** 복구 대상은 "현재 목록에 있는 품목의 사용자 입력 필드(name·option·optionText·quantity·quantityStatus·totalPrice, 배송비 status·confirmedByUser)"뿐이고, 목록에 없는 품목은 `restore-item-missing`(아무것도 복구하지 않음)이다. 삭제된 품목의 값은 백업 키(`draftBackup:*`)에 그대로 남으며 지우는 경로가 없다(데이터 손실 경로 없음). 편집기·README·결과 문구 어디에도 "전체 복원"을 약속하는 문구가 없음을 확인했다(README 는 "백업에 남습니다"만 안내).
+- **`identity-pairs-invalid` 는 잘못된 짝 지정 요청에만.** 사용처는 `applyIdentityPairs` 의 선택 검증(기록 밖 itemId·순번, 중복 짝, 누락, 짝 지은 후보 leftovers, 배송비 exclude, 종류 불일치, 관측 순서 보류 S1 에 짝 지정) 하나뿐이다. 편집기는 조정자 문구(직접 응답) 또는 고정 한국어 문구(상세 없는 종결 결과)로 표시하고 코드를 노출하지 않는다. 시험 `D3F-PAIRS-INVALID-MESSAGE` 2건.
+
+### 6-3. 남은 한계
+
+- SI2 의 "같은 묶음" 은 기본 키 공유 또는 후보 품목 공유로 넓게 본다(묶음 키가 2차 연결로 합쳐져도 같은 품목을 두 review 가 가리키지 않게). 그래서 서로 다른 모호 묶음이 한 review 로 합쳐질 수 있다(정보 손실 없음 — 새 관측 기준으로 모든 후보가 다시 기록됨).
+- 제외 뒤 배송 그룹은 "rev(p) 이후 제외" 기준이다. 이 규칙 도입 전에 이미 제외된 상품과 함께 자동 승계된 행은 다시 묻지 않는다.
+- 기존 실패 시험 `R-M1 SI2`·`R-M1 SI4` 는 관측 간격 없이 연속 가져와 두 번째부터 관측 순서 보류 S1(Q6)이 되므로 SI2 구현과 무관하게 실패로 남는다(시험 전제 문제, 기존 시험 단언 변경 금지 범위).

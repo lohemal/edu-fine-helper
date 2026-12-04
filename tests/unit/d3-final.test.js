@@ -513,3 +513,61 @@ test('D3F-SHIP-EXCLUDED-CONTROL: 제외 변화 없이 같은 구성 그룹을 �
   assert.equal(shipS1(storage), undefined);
   assert.deepEqual(shippingRows(storage).map(item => ({ id: item.id, totalPrice: item.totalPrice })), [{ id: shipId, totalPrice: 3000 }]);
 });
+
+// ================================ 5. identity-pairs-invalid 편집기 문구(확인) ================================
+//  잘못된 짝 지정 요청(invalid identity-pairs-invalid)은 편집기에 코드가 아니라 이해할 수 있는 한국어 문구로 보이고, S1·품목은 그대로다.
+//  조정자 응답에 error 문구가 있는 경우(직접 응답)와 없는 경우(재전송 회수 등 상세 없는 종결 결과) 모두.
+async function keyChangedS1() {
+  const { storage, DS } = await firstImport(eCart(eSeller([eItem({ seq: 4801, product: 9801, name: '[테스트] 색연필' })])), ['old']);
+  await edit(storage, DS, 'old', { option: 'BOX' });
+  await importAt(storage, DS, eCart(eSeller([eItem({ seq: 4802, product: 9801, name: '[테스트] 색연필', price: '3,300' })])), ['inc'], 1, 'kc');
+  const [s1] = openS1(storage);
+  assert.equal(s1?.detail?.reason, 'key-changed', '전제: S1(key-changed)');
+  return { storage, reviewId: s1.id };
+}
+for (const [label, wrap] of [
+  ['조정자 응답 문구', orig => op => orig({ ...op, pairs: { ...op.pairs, 7: 'new' } })], // 기록에 없는 순번 → 실제 조정자 invalid(identity-pairs-invalid + 문구)
+  ['문구 없는 종결 결과', () => async op => ({ status: 'invalid', code: 'identity-pairs-invalid', requestId: op.requestId || 'r1-x' })]
+]) {
+  test(`D3F-PAIRS-INVALID-MESSAGE [${label}]: identity-pairs-invalid 는 편집기에 한국어 안내로 표시(코드 노출 없음) — S1·품목 불변`, async () => {
+    const { storage, reviewId } = await keyChangedS1();
+    const items = clone(storage.data.draft.items);
+    const editor = await openEditor(storage);
+    await waitFor(() => editor.$('conflictBody').querySelector('select[data-pair="0"]'), 2000);
+    const DSW = editor.window.DraftStore;
+    DSW.submit = wrap(DSW.submit.bind(DSW));
+    const select = editor.$('conflictBody').querySelector('select[data-pair="0"]');
+    select.value = 'old';
+    select.dispatchEvent(new editor.window.Event('change', { bubbles: true }));
+    editor.click(editor.$('conflictBody').querySelector('button[data-action="s1-resolve"]'));
+    assert.ok(await waitFor(() => /맞지 않/.test(editor.$('conflictSummary').textContent), 3000), `안내 문구 없음: ${editor.$('conflictSummary').textContent}`);
+    assert.doesNotMatch(editor.$('conflictSummary').textContent, /identity-pairs-invalid/, '코드가 그대로 노출됨');
+    assert.match(editor.$('conflictSummary').textContent, /적용하지 않았습니다/);
+    assert.ok(storage.data.draft.openIdentityReviews?.[reviewId], 'S1 이 닫힘');
+    assert.deepEqual(clone(storage.data.draft.items), items, '품목이 바뀜');
+    editor.close();
+  });
+}
+test('D3F-PAIR-S2-OPTYPE (확인): 짝 지정이 만든 S2 기록은 opType "import"(장바구니 관측 값)·source "editor"·requestId = 해결 요청 — 정상 충돌 기록으로 판별되고 편집기 필드 선택으로 해결된다', async () => {
+  const { storage, DS } = await firstImport(eCart(eSeller([eItem({ seq: 4901, product: 9901, name: '[테스트] 지우개' })])), ['old']);
+  await edit(storage, DS, 'old', { totalPrice: 2000 });
+  await importAt(storage, DS, eCart(eSeller([eItem({ seq: 4902, product: 9901, name: '[테스트] 지우개', price: '3,300' })])), ['inc'], 1, 'kc2');
+  const [s1] = openS1(storage);
+  assert.equal(s1?.detail?.reason, 'key-changed', '전제: S1');
+  const token = tokenOfS1(storage, s1.id);
+  const op = { type: 'identity-resolve', source: 'editor', requestId: rid('pairs2'), reviewId: s1.id, gen: token.gen, recordDigest: token.recordDigest, pairs: { 0: 'old' }, leftovers: {} };
+  const result = await submit(storage, DS, op);
+  assert.equal(result.status, 'applied', JSON.stringify(result));
+  const [record] = conflictRecords(storage);
+  assert.ok(record, '짝 지정 3자 비교 S2 없음');
+  assert.deepEqual({ opType: record.opType, source: record.source, requestId: record.requestId, kind: record.items[0].kind }, { opType: 'import', source: 'editor', requestId: op.requestId, kind: 'import-update' });
+  assert.equal(U.isRegularConflictRecord(record, record.id), true, '정상 충돌 기록이 아님');
+  assert.equal(itemOf(storage, 'old').totalPrice, 2000, '사용자 값이 덮어써짐');
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.$('conflictBody').querySelector('input[type=radio][data-field="totalPrice"]'), 2000);
+  editor.$('conflictBody').querySelector('input[type=radio][data-field="totalPrice"][value="current"]').checked = true;
+  editor.click(editor.$('conflictApply'));
+  assert.ok(await waitFor(() => !Object.keys(storage.data.draft.openConflicts || {}).length, 3000), '편집기 필드 해결이 적용되지 않음');
+  assert.equal(itemOf(storage, 'old').totalPrice, 2000);
+  editor.close();
+});
