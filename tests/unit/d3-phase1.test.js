@@ -335,7 +335,7 @@ test('D3P1-AMBIGUOUS: 줄 번호가 빠진 새 품목의 후보가 둘(A·C)이�
 });
 
 // ================================ 대응되지 않은 기존 품목(4절·결정 B) ================================
-test('D3P1-UNMATCHED: 장바구니에 없는 기존 품목 — 읽은 뒤 수정(rev>baseSeq)은 import-replace 충돌로 보존(결정 B), 읽은 뒤 추가(born>baseSeq)는 유지, 그 밖은 S1(removal-unconfirmed), 체크 해제는 삭제·제외 없이 보존', async () => {
+test('D3P1-UNMATCHED: 장바구니에 없는 기존 품목 — 읽은 뒤 수정(rev>baseSeq)은 import-replace 충돌로 보존(결정 B), 그 밖은 S1(removal-unconfirmed), 체크 해제는 삭제·제외 없이 보존', async () => {
   const html = eCart(eSeller([
     eItem({ seq: 1001, product: 6001, name: '[테스트] 남는 상품' }), eItem({ seq: 1002, product: 6002, name: '[테스트] 고친 상품' }),
     eItem({ seq: 1003, product: 6003, name: '[테스트] 사라진 상품' }), eItem({ seq: 1004, product: 6004, name: '[테스트] 체크 해제 상품' })
@@ -343,9 +343,7 @@ test('D3P1-UNMATCHED: 장바구니에 없는 기존 품목 — 읽은 뒤 수정
   const { storage, DS } = await firstImport(html, ['stay', 'edited', 'gone', 'unchecked']);
   const baseSeq = storage.data.draft.seq;
   await edit(storage, DS, 'edited', { option: 'BOX' }); // 팝업이 읽은 뒤 수정
-  const manual = { id: 'late', selected: true, name: '[테스트] 읽은 뒤 추가', option: 'EA', quantity: 1, totalPrice: 500, source: MALL, url: '', origin: { v: 1, mall: MALL, seller: 'price_box:s1', product: 'products:6009', variant: '', line: 'basket:1009', occ: 1 } };
-  assert.equal((await submit(storage, DS, { type: 'patch', source: 'editor', changes: [{ id: 'late', baseRev: null, item: manual }] })).status, 'applied');
-  const before = { gone: itemOf(storage, 'gone'), unchecked: itemOf(storage, 'unchecked'), late: itemOf(storage, 'late') };
+  const before = { gone: itemOf(storage, 'gone'), unchecked: itemOf(storage, 'unchecked') };
   const ex = cart(eCart(eSeller([eItem({ seq: 1001, product: 6001, name: '[테스트] 남는 상품' }), eItem({ seq: 1004, product: 6004, name: '[테스트] 체크 해제 상품', checked: false })])), ['n1', 'n2']);
   const op = importOp(ex, { at: at(1), tag: 'unm', baseSeq });
   await submit(storage, DS, op);
@@ -353,15 +351,31 @@ test('D3P1-UNMATCHED: 장바구니에 없는 기존 품목 — 읽은 뒤 수정
   assert.equal(itemOf(storage, 'edited')?.option, 'BOX', '읽은 뒤 수정한 품목이 지워짐');
   const conflicts = conflictRecords(storage).flatMap(record => record.items);
   assert.deepEqual(conflicts.map(entry => ({ itemId: entry.itemId, kind: entry.kind })), [{ itemId: 'edited', kind: 'import-replace' }], '결정 B: 수정된 미대응 품목은 import-replace 충돌');
-  assert.deepEqual(itemOf(storage, 'late'), before.late, '읽은 뒤 추가된 품목이 바뀜');
   assert.deepEqual(itemOf(storage, 'gone'), before.gone, '사라진 품목이 삭제·변경됨');
   assert.deepEqual(itemOf(storage, 'unchecked'), before.unchecked, '체크 해제 품목이 삭제·변경됨(excluded 는 2차)');
   assert.equal(itemOf(storage, 'unchecked').excluded, undefined, '1차에서는 excluded 를 쓰지 않음');
   const removal = allGroups(storage).filter(g => g.reason === 'removal-unconfirmed').flatMap(g => g.candidates.map(c => c.itemId)).sort();
   assert.deepEqual(removal, ['gone', 'unchecked'], '부재·체크 해제 품목은 S1(removal-unconfirmed)로 보존(G0 전)');
-  assert.ok(!allGroups(storage).some(g => g.candidates.some(c => c.itemId === 'late' || c.itemId === 'edited' || c.itemId === 'stay')), '유지·충돌 대상이 S1 에도 들어감');
+  assert.ok(!allGroups(storage).some(g => g.candidates.some(c => c.itemId === 'edited' || c.itemId === 'stay')), '유지·충돌 대상이 S1 에도 들어감');
   assert.equal(itemOf(storage, 'stay').provenance.requestId, op.requestId, '남는 상품은 정상 대응');
-  assert.equal(Object.keys(storage.data.draft.metaTombstone || {}).filter(id => ['stay', 'edited', 'gone', 'unchecked', 'late'].includes(id)).length, 0, '상품 품목 삭제 기록(교체)이 생김');
+  assert.equal(Object.keys(storage.data.draft.metaTombstone || {}).filter(id => ['stay', 'edited', 'gone', 'unchecked'].includes(id)).length, 0, '상품 품목 삭제 기록(교체)이 생김');
+});
+
+test('D3P1-UNMATCHED-BORN: 팝업이 읽은 뒤 다른 가져오기가 추가한 품목(born>baseSeq)은 오래된 관측에 없어도 그대로 유지(S1·충돌 없음)', async () => {
+  const { storage, DS } = await firstImport(eCart(eSeller([eItem({ seq: 1051, product: 6051, name: '[테스트] 원래 상품' })])), ['orig']);
+  const staleBase = storage.data.draft.seq; // 오래된 팝업이 읽은 시점
+  const newer = importOp(cart(eCart(eSeller([eItem({ seq: 1051, product: 6051, name: '[테스트] 원래 상품' }), eItem({ seq: 1052, product: 6052, name: '[테스트] 나중에 담은 상품' })])), ['o2', 'late']), { at: at(1), tag: 'newer', baseSeq: staleBase });
+  await submit(storage, DS, newer);
+  assert.ok(applyPath(storage, newer), '전제: 다른 가져오기 적용');
+  const late = itemOf(storage, 'late');
+  assert.ok(late && storage.data.draft.born.late > staleBase, '전제: 읽은 뒤 추가된 품목');
+  const op = importOp(cart(eCart(eSeller([eItem({ seq: 1051, product: 6051, name: '[테스트] 원래 상품', price: '3,100' })])), ['o3']), { at: at(2), tag: 'stale', baseSeq: staleBase });
+  await submit(storage, DS, op);
+  assert.ok(applyPath(storage, op));
+  assert.deepEqual(itemOf(storage, 'late'), late, '읽은 뒤 추가된 품목이 바뀌거나 지워짐');
+  assert.ok(!allGroups(storage).some(g => g.candidates.some(c => c.itemId === 'late')), '읽은 뒤 추가된 품목이 S1 에 들어감');
+  assert.ok(!conflictRecords(storage).some(record => record.items.some(entry => entry.itemId === 'late')), '읽은 뒤 추가된 품목이 충돌로 기록됨');
+  assert.equal(itemOf(storage, 'orig').totalPrice, 3100, '원래 상품은 정상 대응');
 });
 
 // ================================ 중복·재시도·저장 실패 ================================
