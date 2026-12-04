@@ -489,3 +489,17 @@ test('D3P2-EXCLUDED-CORRUPT-HOLD 대조 (M-81-1): 다른 쇼핑몰의 손상 exc
   assert.equal(itemOf(storage, 'b').totalPrice, 2200);
   assert.equal(itemOf(storage, 'g').excluded, true, '다른 쇼핑몰 손상 값이 바뀜');
 });
+
+// D3-Q1 시드 분리 준비(2026-12-04 승인): 일부 확인 필요(S1)가 있어도 실제로 추가한 품목이 있으면 기존 성공 문구("N개 품목을 저장했습니다")를 유지하고 확인 안내를 덧붙인다
+test('D3P2-POPUP-PARTIAL-SAVED: 대응 S1 이 있어도 추가한 품목이 있으면 "N개 품목을 저장했습니다"와 확인 안내를 함께 표시한다(전부 보류·추가 0 은 기존 규칙)', async () => {
+  const storage = createStorage();
+  const popup = await openPopup(storage, { ok: true, mall: MALL, items: [] }, { url: ELEVENST.url });
+  const base = { status: 'applied', requestId: 'r', conflictKey: null, conflicts: [], added: 2, skipped: 0, reviewId: 'r', held: 0, updated: 1 };
+  const text = popup.window.terminalMessage(base).text;
+  assert.match(text, /^2개 품목을 저장했습니다/, '추가한 품목의 저장 문구가 없음');
+  assert.match(text, /기존 품목 1개/, '갱신 수 안내 없음');
+  assert.match(text, /편집기에서 확인/, '확인 안내 없음');
+  const zero = popup.window.terminalMessage({ ...base, added: 0 }).text;
+  assert.doesNotMatch(zero, /^0개 품목을 저장했습니다/);
+  popup.close();
+});
