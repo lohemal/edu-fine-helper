@@ -85,6 +85,15 @@ function e4Applied(storage, doneBefore, label) {
   assert.ok(!result.unchanged && result.observation === undefined, `${label}: B③ apply 경로가 아님(unchanged·out-of-order) — 대응(reconcile) 경로 미실행`);
   return result;
 }
+// 출시 차단 시험 전제 보정(사용자 승인 2026-12-04, 6단계 B — 관측 간격): 두 번째 이후 가져오기를 신뢰 시계 1초 동률 구간 안에서 연달아 제출하면
+//  제품은 순서를 판정할 수 없어 올바르게 보류(S1 observation-out-of-order)한다 — 시험이 보려던 대응(reconcile) 경로가 아니다.
+//  기존 E4 방식 그대로: 직전 관측 + 1.2초 뒤에 가져오고, 그 가져오기가 실제 apply 경로였는지 단언한다(단언 추가, 기존 단언 무변경).
+async function gapImport(storage, html, options, label) {
+  const doneBefore = await e4Gap(storage);
+  const message = await importCartPipeline(storage, html, options);
+  e4Applied(storage, doneBefore, label);
+  return message;
+}
 
 const productsIn = (storage, source) => (storage.data.draft?.items || []).filter(item => !item.shipping && (!source || item.source === source));
 const activeIn = (storage, source) => productsIn(storage, source).filter(item => !item.excluded);
@@ -114,6 +123,17 @@ async function exportFiles(storage) {
   const editor = await openEditor(storage);
   editor.click(editor.$('exportBtn'));
   await sleep(300);
+  const files = editor.calls.files;
+  editor.close();
+  return files;
+}
+// 시험 전제 보정(6단계 B, D3 체크 해제 BOX): 미확인 배송비 경고 창(#exportDialog)이 열리면 [그대로 내보내기]로 확인한다 — 경고 확인은 Excel 차단(S1·S2)과 별개의
+//  사용자 확인 단계이며, 시험이 보려는 것은 제외 품목이 Excel 행에서 빠지는지다(행 단언 무변경). 경고 창이 없으면 exportFiles 와 같다.
+async function exportFilesConfirmed(storage) {
+  const editor = await openEditor(storage);
+  editor.click(editor.$('exportBtn'));
+  await sleep(300);
+  if (editor.$('exportDialog').open) { editor.click(editor.$('exportAnyway')); await sleep(300); }
   const files = editor.calls.files;
   editor.close();
   return files;
@@ -159,7 +179,7 @@ test('R-H1 대조 11번가: 같은 상품·옵션 2줄이 basket_sequence 로 �
 test('R-H1/M11 G마켓: 사용자 입력이 없는 같은 2행은 순서·값이 바뀌어도 확인 없이 갱신된다(교환 가능, id 유지)', async () => {
   const storage = createStorage();
   await importCartPipeline(storage, twin([RED(1, '3,000원'), RED(2, '6,000원')]), { ids: ['row-a', 'row-b'] });
-  await importCartPipeline(storage, twin([RED(3, '9,000원'), RED(1, '3,000원')]), { ids: ['n1', 'n2'] });
+  await gapImport(storage, twin([RED(3, '9,000원'), RED(1, '3,000원')]), { ids: ['n1', 'n2'] }, 'R-H1/M11');
   const active = activeIn(storage, 'G마켓');
   assert.deepEqual(active.map(item => item.id).sort(), ['row-a', 'row-b'], 'id 유지');
   assert.deepEqual(active.map(item => item.totalPrice).sort((a, b) => a - b), [3000, 9000], '장바구니 값 반영');
@@ -171,9 +191,9 @@ test('R-H1/M11 G마켓: 사용자 입력이 없는 같은 2행은 순서·값이
 test('R-M1 SI4: 2→1 로 생긴 S1 은 장바구니가 원래 2행으로 돌아오면 자동 폐기되어 Excel 차단이 풀린다', async () => {
   const storage = createStorage();
   await importCartPipeline(storage, twin([RED(), RED()]), { ids: ['row-a', 'row-b'] });
-  await importCartPipeline(storage, twin([RED()]));
+  await gapImport(storage, twin([RED()]), undefined, 'R-M1 SI4 2→1');
   assert.equal(openReviews(storage).length, 1, '전제: 2→1 로 S1(count-mismatch) 생성');
-  await importCartPipeline(storage, twin([RED(), RED()]));
+  await gapImport(storage, twin([RED(), RED()]), undefined, 'R-M1 SI4 1→2');
   assert.deepEqual(openReviews(storage), [], '대응이 다시 명확해졌는데 이전 S1 이 남음');
   assert.deepEqual(activeIn(storage, 'G마켓').map(item => item.id).sort(), ['row-a', 'row-b']);
   assert.equal((await exportFiles(storage)).length, 1, 'S1 폐기 후에도 Excel 차단');
@@ -182,15 +202,19 @@ test('R-M1 SI4: 2→1 로 생긴 S1 은 장바구니가 원래 2행으로 돌아
 test('R-M1 SI6: 사용자가 해결한 S1 은 같은 장바구니를 다시 가져와도 재발하지 않는다', async () => {
   const storage = createStorage();
   await importCartPipeline(storage, twin([RED(), RED()]), { ids: ['row-a', 'row-b'] });
-  await importCartPipeline(storage, twin([RED()]));
+  await gapImport(storage, twin([RED()]), undefined, 'R-M1 SI6 2→1');
   const [reviewId] = openReviews(storage);
   assert.ok(reviewId, '전제: S1 생성');
   const DS = await client(storage);
-  const result = await DS.submit({ type: 'identity-resolve', source: 'editor', reviewId, pairs: { 0: 'row-a' }, leftovers: { 'row-b': 'exclude' } });
+  // 시험 전제 보정(6단계 B, R-M1 SI6): 짝 지정 요청은 token(gen·recordDigest) 필수(Codex M-F41-1) — 편집기와 같은 방식으로 최신 포인터의 token 을 싣는다(단언 무변경)
+  const gen = storage.data.draft.openIdentityReviews[reviewId].gen;
+  const u = storage.ensureWorker().context.HelperUtils;
+  const recordDigest = u.srv1.digest(u.a2.realmCopy(storage.data[`draftIdentityReview:${reviewId}:${gen}`]).value).digest;
+  const result = await DS.submit({ type: 'identity-resolve', source: 'editor', reviewId, gen, recordDigest, pairs: { 0: 'row-a' }, leftovers: { 'row-b': 'exclude' } });
   assert.ok(['applied', 'duplicate'].includes(result.status), `해결 요청 상태 ${result.status}`);
   await settle(storage);
   assert.deepEqual(openReviews(storage), []);
-  await importCartPipeline(storage, twin([RED()]));
+  await gapImport(storage, twin([RED()]), undefined, 'R-M1 SI6 같은 장바구니');
   assert.deepEqual(openReviews(storage), [], '해결한 S1 이 같은 장바구니에서 다시 생김');
   assert.equal(itemOf(storage, 'row-b')?.excluded?.reason !== undefined, true, '해결에서 고른 제외 상태 유지');
   assert.equal(itemOf(storage, 'row-a')?.excluded, undefined);
@@ -199,8 +223,8 @@ test('R-M1 SI6: 사용자가 해결한 S1 은 같은 장바구니를 다시 가�
 test('R-M1 SI2: 같은 묶음에서 S1 이 계속되는 가져오기를 반복해도 열린 review 와 상세 기록은 하나다', async () => {
   const storage = createStorage();
   await importCartPipeline(storage, twin([RED(), RED()]), { ids: ['row-a', 'row-b'] });
-  await importCartPipeline(storage, twin([RED()]));
-  await importCartPipeline(storage, twin([RED()]));
+  await gapImport(storage, twin([RED()]), undefined, 'R-M1 SI2 1회');
+  await gapImport(storage, twin([RED()]), undefined, 'R-M1 SI2 2회');
   assert.equal(openReviews(storage).length, 1, '열린 review 수');
   assert.equal(reviewKeys(storage).length, 1, '상세 기록 수(중복 review)');
 });
@@ -274,7 +298,7 @@ async function s2Setup() {
   const storage = createStorage();
   await importCartPipeline(storage, one(), { ids: ['old-id'] });
   await setField(storage, 'old-id', 'quantity', 4);
-  await importCartPipeline(storage, one({ qty: 3, price: '9,000원' }), { ids: ['new-id'] });
+  await gapImport(storage, one({ qty: 3, price: '9,000원' }), { ids: ['new-id'] }, 'D2 S2 생성');
   return storage;
 }
 test('D2: 사용자 수량 4·장바구니 수량 3 → 필드별 S2(import-update, base 1/current 4/incoming 3), 비충돌 필드(총금액) 자동 반영, Excel 차단', async () => {
@@ -300,7 +324,8 @@ test('D2: S2 를 current(사용자 값)로 해결하면 기준선이 장바구�
   assert.deepEqual(openConflicts(storage), []);
   assert.equal(itemOf(storage, 'old-id').quantity, 4);
   assert.equal(itemOf(storage, 'old-id').extracted?.quantity, 3, '기준선(extracted) 미갱신');
-  await importCartPipeline(storage, one({ qty: 3, price: '9,000원' }));
+  // 시험 전제 보정(6단계 B, D2): 수량은 같은 장바구니(3)로 두고 가격만 바꿔 실제 대응(apply) 경로를 타게 한다 — 값이 같으면 변경 없음(unchanged)으로 끝나 수량 충돌 재발 여부를 보지 못한다
+  await gapImport(storage, one({ qty: 3, price: '9,300원' }), undefined, 'D2 current 해결 뒤 재가져오기');
   assert.deepEqual(openConflicts(storage), [], '같은 장바구니에서 충돌 반복');
   assert.equal((await exportFiles(storage)).length, 1);
 });
@@ -323,7 +348,7 @@ async function d3Setup() {
   const storage = createStorage();
   await importCartPipeline(storage, pair(true), { ids: ['scissors', 'ruler'] });
   await setField(storage, 'ruler', 'option', 'BOX');
-  await importCartPipeline(storage, pair(false), { ids: ['n1'] });
+  await gapImport(storage, pair(false), { ids: ['n1'] }, 'D3 체크 해제');
   return storage;
 }
 test('D3: 체크 해제한 BOX 품목은 삭제되지 않고 Excel 제외(unchecked) 상태로 남으며 Excel 행에서 빠진다', async () => {
@@ -332,7 +357,7 @@ test('D3: 체크 해제한 BOX 품목은 삭제되지 않고 Excel 제외(unchec
   assert.ok(ruler, '체크 해제한 품목이 삭제됨');
   assert.equal(ruler.excluded?.reason, 'unchecked');
   assert.equal(ruler.option, 'BOX');
-  const files = await exportFiles(storage);
+  const files = await exportFilesConfirmed(storage);
   assert.equal(files.length, 1, '제외 상태 자체는 Excel 차단 사유가 아님');
   assert.deepEqual(files[0].rows, [['내용', '규격', '단위', '수량', '예상단가'], ['[테스트] 가위', 'EA', '', 1, 3000]], '제외 품목이 Excel 에 들어감');
 });
@@ -340,7 +365,7 @@ test('D3: 체크 해제한 BOX 품목은 삭제되지 않고 Excel 제외(unchec
 test('D3: 체크 해제했던 상품을 다시 선택해 가져오면 같은 id·규격 BOX 로 복원된다', async () => {
   const storage = await d3Setup();
   assert.equal(itemOf(storage, 'ruler')?.excluded?.reason, 'unchecked', '전제: 제외 상태');
-  await importCartPipeline(storage, pair(true), { ids: ['n1', 'n2'] });
+  await gapImport(storage, pair(true), { ids: ['n1', 'n2'] }, 'D3 재선택');
   const ruler = itemOf(storage, 'ruler');
   assert.equal(ruler?.excluded, undefined, '복원되지 않음');
   assert.equal(ruler?.option, 'BOX');
@@ -350,7 +375,7 @@ test('D3: 체크 해제했던 상품을 다시 선택해 가져오면 같은 id�
 test('D3: Excel 제외 품목은 다시 가져와도 지워지지 않고, 사용자의 명시 삭제로만 지워진다', async () => {
   const storage = await d3Setup();
   assert.equal(itemOf(storage, 'ruler')?.excluded?.reason, 'unchecked', '전제: 제외 상태');
-  await importCartPipeline(storage, pair(false), { ids: ['n1'] });
+  await gapImport(storage, pair(false), { ids: ['n1'] }, 'D3 재가져오기');
   assert.ok(itemOf(storage, 'ruler'), '두 번째 가져오기에서 제외 품목이 삭제됨');
   const editor = await openEditor(storage);
   const index = editor.draft().items.findIndex(item => item.id === 'ruler');
@@ -396,7 +421,7 @@ test('D4 반례: 판매자 A 그룹에 입력한 3,000원을 판매자 B 의 새
 test('D4: 배송 그룹 구성(상품)이 바뀌어 대응이 불확실하면 사용자 3,000원 행을 보존하고 S1(shipping-group), Excel 차단', async () => {
   const storage = createStorage();
   const shipId = await userShipping(storage, noFee([['A', [gCard({ code: 9521, name: '[테스트] X' })]]]), 3000);
-  await importCartPipeline(storage, noFee([['A', [gCard({ code: 9521, name: '[테스트] X' }), gCard({ code: 9522, name: '[테스트] Y' })]]]));
+  await gapImport(storage, noFee([['A', [gCard({ code: 9521, name: '[테스트] X' }), gCard({ code: 9522, name: '[테스트] Y' })]]]), undefined, 'D4 구성 변경');
   assert.equal(itemOf(storage, shipId)?.totalPrice, 3000, '이전 사용자 입력 배송비 행이 보존되지 않음');
   assert.ok(reviews(storage).some(record => record?.reason === 'shipping-group'), 'S1(shipping-group) 없음');
   assert.equal((await exportFiles(storage)).length, 0, '배송 그룹 S1 이 남았는데 Excel 생성');
@@ -462,7 +487,7 @@ test('D5/SI9: 같은 쇼핑몰의 완전 추출이 오면 S3 상태가 해제되
 test('M11: 사용자 편집 없는 가격·수량 변경은 확인 없이 반영되고 id 유지, S1·S2·S3 없음', async () => {
   const storage = createStorage();
   await importCartPipeline(storage, one(), { ids: ['old-id'] });
-  await importCartPipeline(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] });
+  await gapImport(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] }, 'M11');
   assert.deepEqual(activeIn(storage, 'G마켓').map(item => ({ id: item.id, quantity: item.quantity, totalPrice: item.totalPrice })), [{ id: 'old-id', quantity: 2, totalPrice: 6000 }]);
   assert.deepEqual(openReviews(storage), []);
   assert.deepEqual(openConflicts(storage), []);
@@ -472,7 +497,7 @@ test('M11: 사용자 편집 없는 가격·수량 변경은 확인 없이 반영
 test('M13: 완전 판독에서 체크 해제한(사용자 입력 없는) 상품도 삭제 대신 Excel 제외(unchecked)로 바뀐다', async () => {
   const storage = createStorage();
   await importCartPipeline(storage, pair(true), { ids: ['scissors', 'ruler'] });
-  await importCartPipeline(storage, pair(false), { ids: ['n1'] });
+  await gapImport(storage, pair(false), { ids: ['n1'] }, 'M13');
   assert.equal(itemOf(storage, 'ruler')?.excluded?.reason, 'unchecked');
   assert.deepEqual(activeIn(storage, 'G마켓').map(item => item.id), ['scissors']);
 });
@@ -487,7 +512,7 @@ test('S-STATE: 한 번의 가져오기에서 S1(모호 묶음)·S2(수량 충돌
   ])]);
   await importCartPipeline(storage, cart({ twinRows: [RED(), RED()], qtyY: 1, checkedZ: true }), { ids: ['x1', 'x2', 'y', 'z'] });
   await setField(storage, 'y', 'quantity', 4);
-  await importCartPipeline(storage, cart({ twinRows: [RED()], qtyY: 3, checkedZ: false }));
+  await gapImport(storage, cart({ twinRows: [RED()], qtyY: 3, checkedZ: false }), undefined, 'S-STATE');
   assert.equal(openReviews(storage).length, 1, 'S1: 열린 식별 확인');
   const s2 = conflictRecords(storage).flatMap(record => record.items || []).filter(entry => entry.kind === 'import-update');
   assert.deepEqual(s2.map(entry => entry.itemId), ['y'], 'S2: y 의 필드 충돌만');

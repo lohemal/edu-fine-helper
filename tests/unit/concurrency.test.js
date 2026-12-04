@@ -59,7 +59,12 @@ for (const [label, delays] of [['A 저장 지연·B 먼저 완료', [150, 0]], [
 }
 
 test('같은 쇼핑몰을 두 팝업이 동시에 가져오면 각자 가져온 품목을 모두 보존하고 같은 품목은 한 번만 남긴다', async () => {
-  const seed = P1_ITEMS().map(item => (item.id === 'p1' ? { ...item, origin: gOrigin(9000), extracted: { name: item.name, quantity: item.quantity, quantityStatus: '', totalPrice: item.totalPrice } } : item));
+  // 출시 차단 시험 전제 보정(사용자 승인 2026-12-04, 6단계 B): 시드 G마켓 행(보드마카·배송비)에 이전 관측의 provenance(시각 없음 — clock unknown)를 둔다.
+  //  출처 없는 시드 행이 남으면 첫 가져오기 뒤 같은 쇼핑몰에 출처 있는 행·없는 행이 섞여 두 번째 팝업 요청이 출처 혼재 규칙으로 올바르게 보류된다 —
+  //  이 시험이 보려는 동시 제출·단일 작성자·부재 품목 보존 경로가 아니다. 단언 무변경.
+  const seedProvenance = { requestId: 'seed-import', appliedSeq: 0, extractedAt: null, clock: 'unknown', receivedAt: '2026-11-01T00:00:00.000Z', oh: null, ohv: null };
+  const seed = P1_ITEMS().map(item => (item.id === 'p1' ? { ...item, origin: gOrigin(9000), extracted: { name: item.name, quantity: item.quantity, quantityStatus: '', totalPrice: item.totalPrice }, provenance: { ...seedProvenance } }
+    : item.source === 'G마켓' ? { ...item, provenance: { ...seedProvenance } } : item));
   const storage = createStorage(seedDraft(seed));
   const complete = items => ({ ...extraction('G마켓', items), coverage: { complete: true } });
   const a = startPipeline(storage, complete([GO('ga', '같은 상품', 9001), GO('ga2', 'A만 있는 상품', 9002), GO('ga3', '이름만 같은 상품', 9004)]));

@@ -243,6 +243,13 @@ function e4Applied(storage, doneBefore, label) {
   assert.ok(!result.unchanged && result.observation === undefined, `${label}: B③ apply 경로가 아님(unchanged·out-of-order) — 대응(reconcile) 경로 미실행`);
   return result;
 }
+// 출시 차단 시험 전제 보정(사용자 승인 2026-12-04, 6단계 B — 관측 간격): 1초 동률 구간 안의 연속 가져오기는 제품이 올바르게 보류(관측 순서 S1)한다 —
+//  기존 E4 방식(직전 관측 + 1.2초 뒤 가져오기 + apply 경로 단언)으로 대응 경로를 실제로 타게 한다(기존 단언 무변경).
+async function gapImportHtmlPipeline(storage, html, label) {
+  const doneBefore = await e4Gap(storage);
+  await importHtmlPipeline(storage, html);
+  e4Applied(storage, doneBefore, label);
+}
 
 test('P2DE-R2M1: 사용자가 무료배송을 확인한 배송비 행에 장바구니가 유료 3,000원을 확정 표시하면 S2 필드 충돌로 남고 사용자 확인을 덮어쓰지 않으며 Excel 을 막는다', async () => {
   const storage = createStorage();
@@ -254,7 +261,7 @@ test('P2DE-R2M1: 사용자가 무료배송을 확인한 배송비 행에 장바�
   editor.click(editor.row(index).querySelector('.free'));
   assert.ok(await waitFor(() => storage.data.draft.items.find(item => item.id === ship.id)?.shipping.confirmedByUser === true, 3000), '전제: 무료배송 확인 저장');
   editor.close();
-  await importHtmlPipeline(storage, shipCart('배송비 3,000원'));
+  await gapImportHtmlPipeline(storage, shipCart('배송비 3,000원'), 'R2M1 무료 확인 vs 유료');
   const s2 = storage.keys('draftConflict:').flatMap(key => storage.data[key].items || []).filter(entry => entry.kind === 'import-update' && entry.itemId === ship.id);
   assert.equal(s2.length, 1, '무료 확인 vs 장바구니 유료 확정이 S2 로 기록되지 않음(14-3-8)');
   assert.equal(storage.data.draft.items.find(item => item.id === ship.id)?.shipping.confirmedByUser, true, '사용자 무료배송 확인이 덮어써짐');
@@ -277,7 +284,7 @@ test('P2DE-R2M1 금액 X→Y: 사용자가 입력한 배송비 3,000원과 장�
   editor.commit(input);
   assert.ok(await waitFor(() => storage.data.draft.items.find(item => item.id === ship.id)?.totalPrice === 3000, 3000), '전제: 사용자 금액 저장');
   editor.close();
-  await importHtmlPipeline(storage, shipCart('배송비 2,500원'));
+  await gapImportHtmlPipeline(storage, shipCart('배송비 2,500원'), 'R2M1 금액 X→Y');
   const s2 = storage.keys('draftConflict:').flatMap(key => storage.data[key].items || []).filter(entry => entry.kind === 'import-update' && entry.itemId === ship.id);
   assert.equal(s2.length, 1, '사용자 금액 vs 장바구니 확정 금액 차이가 S2 로 기록되지 않음');
   assert.equal(storage.data.draft.items.find(item => item.id === ship.id)?.totalPrice, 3000, '사용자 금액이 덮어써짐');
@@ -778,7 +785,7 @@ ${codes.map(code => `  <li class="cart--basket_item"><input type="checkbox" chec
 test('P2DE-DEC3-REMOVAL-UNCONFIRMED-EXCEL: 완전 판독에서 장바구니 결과에 없을 뿐인 상품은 삭제·Excel 제외 없이 S1(removal-unconfirmed)로 남고 정상 Excel 이 차단된다(결정 ③)', async () => {
   const storage = createStorage();
   await importHtmlPipeline(storage, twoProducts([951, 952]));
-  await importHtmlPipeline(storage, twoProducts([951]));
+  await gapImportHtmlPipeline(storage, twoProducts([951]), 'DEC3 부재');
   const gone = storage.data.draft.items.find(item => item.name === '[테스트] 상품952');
   assert.ok(gone, '단순 부재로 삭제됨(Q4)');
   assert.equal(gone.excluded, undefined, '단순 부재로 Excel 제외됨(§13-20 (5) 정리 전 규칙)');
@@ -902,7 +909,9 @@ test('P2DE-FAIL-CLEANUP 대조(P1 I2): 해결 뒤 충돌 키 정리가 실패해
 
 // ---- 기술 조건 7: Q3 검증 snapshot ------------------------------------------------------------------------------------
 test('P2DE-Q3-SNAPSHOT-RACE: 2차 승인 직후 다른 창이 목록을 바꾸면 그 시도는 파일 없이 끝나고, 다음 시도에서 다시 묻고 최신 목록으로 생성한다', async () => {
-  const draft = { items: [plain({ id: 'a' }), plain({ id: 'b', name: '지우개' })], updatedAt: '2026-11-17T00:00:00.000Z', seq: 4, revs: {}, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, importStatus: { 'G마켓': { state: 'incomplete-confirmed', gen: 's3g1', requestId: 'r' } } };
+  // 출시 차단 시험 전제 보정(사용자 승인 2026-12-04, 6단계 B): importStatus 원소를 D-1 형식({state, requestId, seq, itemEffect:0} — p8 원소 검사)으로 정정.
+  //  옛 형식({state, gen, requestId})은 D-1 이전 형태라 손상 원소로 판정되어 Q3 재고지 분기 대신 차단으로 끝난다(시험이 보려는 경로 아님).
+  const draft = { items: [plain({ id: 'a' }), plain({ id: 'b', name: '지우개' })], updatedAt: '2026-11-17T00:00:00.000Z', seq: 4, revs: {}, done: {}, resolved: {}, appliedOps: [], opResults: {}, openConflicts: {}, importStatus: { 'G마켓': { state: 'incomplete-confirmed', requestId: 'r', seq: 4, itemEffect: 0 } } };
   const storage = createStorage({ draft });
   let mutated = false;
   const editor = await openEditor(storage, { confirmAnswer: message => {
@@ -911,6 +920,9 @@ test('P2DE-Q3-SNAPSHOT-RACE: 2차 승인 직후 다른 창이 목록을 바꾸�
       const next = clone(storage.data.draft);
       next.items.push(plain({ id: 'c', name: '다른 창에서 추가' }));
       next.seq += 1;
+      // 시험 전제 보정(6단계 B): 다른 창의 저장이 승인 응답 직후 이미 커밋된 상태 — storage.set 은 비동기(다음 틱 반영)라 편집기의 재판독보다 늦게 반영될 수 있다.
+      //  commitOtherWindow 와 같이 커밋을 동기로 반영하고(알림은 기존대로 set 으로) 재판독이 바뀐 목록을 보게 한다.
+      storage.data.draft = clone(next);
       storage.set({ draft: next });
     }
     return true;
@@ -1030,7 +1042,8 @@ test('P2DE-EXPORT-RECHECK-LIMIT: 확인할 때마다 목록이 바뀌면 재확�
   editor.close();
 });
 test('P2DE-Q3-EXPORT-CHANGE-REAPPROVE: S3 2차 승인 뒤 변경이 감지되면 그 승인은 무효 — 파일 없이 2차 승인을 다시 묻고, 다시 승인하면 바뀐 내용으로 생성', async () => {
-  const storage = createStorage({ draft: exportDraft({ importStatus: { 'G마켓': { state: 'incomplete-confirmed', gen: 's3g1', requestId: 'r' } } }) });
+  // 출시 차단 시험 전제 보정(사용자 승인 2026-12-04, 6단계 B): importStatus 원소를 D-1 형식({state, requestId, seq, itemEffect:0})으로 정정(옛 {state, gen, requestId} 는 손상 원소로 차단됨)
+  const storage = createStorage({ draft: exportDraft({ importStatus: { 'G마켓': { state: 'incomplete-confirmed', requestId: 'r', seq: 4, itemEffect: 0 } } }) });
   let approvals = 0, mutated = false;
   const state = armDraftReads(storage, () => { if (approvals === 1 && !mutated) { mutated = true; commitOtherWindow(storage, '2차 승인 뒤 추가'); } });
   const editor = await openEditor(storage, { confirmAnswer: message => { if (/일부/.test(message)) approvals++; return true; } });

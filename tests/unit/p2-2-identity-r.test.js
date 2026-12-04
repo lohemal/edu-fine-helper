@@ -93,6 +93,15 @@ function e4Applied(storage, doneBefore, label) {
   assert.ok(!result.unchanged && result.observation === undefined, `${label}: B③ apply 경로가 아님(unchanged·out-of-order) — 대응(reconcile) 경로 미실행`);
   return result;
 }
+// 출시 차단 시험 전제 보정(사용자 승인 2026-12-04, 6단계 B — 관측 간격): 두 번째 이후 가져오기를 신뢰 시계 1초 동률 구간 안에서 연달아 제출하면
+//  제품은 순서를 판정할 수 없어 올바르게 보류(S1 observation-out-of-order)한다 — 시험이 보려던 대응(reconcile) 경로가 아니다.
+//  기존 E4 방식 그대로: 직전 관측 + 1.2초 뒤에 가져오고, 그 가져오기가 실제 apply 경로였는지 단언한다(단언 추가, 기존 단언 무변경).
+async function gapImport(storage, html, options, label) {
+  const doneBefore = await e4Gap(storage);
+  const message = await importCartPipeline(storage, html, options);
+  e4Applied(storage, doneBefore, label);
+  return message;
+}
 
 const productsIn = (storage, source) => (storage.data.draft?.items || []).filter(item => !item.shipping && (!source || item.source === source));
 const shippingIn = (storage, source) => (storage.data.draft?.items || []).filter(item => item.shipping && item.source === source);
@@ -177,7 +186,7 @@ test('MISS-3/NEW-H3 G마켓: 가져오기(가격 3,500원)가 먼저 적용된 �
   editor.type(input, 'BOX');
   editor.commit(input);
   assert.ok(await waitFor(() => /저장 실패/.test(editor.saveState()), 2000), '전제: 편집기 저장 실패');
-  await importCartPipeline(storage, cart('3,500원'), { ids: ['new-id'] }); // 가져오기 선적용
+  await gapImport(storage, cart('3,500원'), { ids: ['new-id'] }, 'MISS-3 가져오기 선적용'); // 가져오기 선적용 — 시험 전제 보정(6단계, 관측 간격·apply 경로 단언)
   storage.failWhen = null;
   editor.click(editor.$('saveState'));                              // 오래된 편집기 요청 후적용
   await waitFor(() => storage.keys('draftOp:').length === 0 && editor.saveState() === '자동 저장됨', 3000);
@@ -206,7 +215,8 @@ test('MISS-4/NEW-H2·R-H1 G마켓: 같은 상품·같은 옵션 줄 2개(사용�
   await importCartPipeline(storage, html, { ids: ['row-a', 'row-b'] });
   assert.equal(productsIn(storage, 'G마켓').length, 2, '전제: 첫 가져오기에서 두 줄');
   await setField(storage, 'row-b', 'option', 'BOX');
-  await importCartPipeline(storage, html, { ids: ['new-a', 'new-b'] });
+  // 시험 전제 보정(6단계 B, NEW-H2·R-H1): 같은 장바구니 값이면 변경 없음(unchanged)으로 끝나 대응 판정을 보지 못한다 — 두 줄 가격만 바꾸고(줄 수·옵션·순서 그대로) apply 경로를 단언
+  await gapImport(storage, twinRows([{ option: '색상: 빨강', qty: 1, price: '3,100원' }, { option: '색상: 빨강', qty: 2, price: '6,100원' }]), { ids: ['new-a', 'new-b'] }, 'NEW-H2·R-H1');
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, option: item.option })), [{ id: 'row-a', option: 'EA' }, { id: 'row-b', option: 'BOX' }]);
   assert.equal(identityReviews(storage).length, 1, 'S1(order-unstable) 없음');
 });
@@ -256,9 +266,10 @@ test('MISS-4/M3/S3 G마켓: 한 상품의 가격을 읽지 못한 불완전 추�
 test('MISS-4/M11·M13·Q4 회귀(WEAK #11 보강): 완전 판독에서 장바구니 추출 결과에 없을 뿐인 상품은 삭제되지 않고 보존되며(검토 S1), 남은 상품은 id·메타데이터 유지, S2·S3 없음', async () => {
   const storage = createStorage();
   await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' }), gCard({ code: 9512, name: '[테스트] 지운 상품' })])]), { ids: ['keep', 'gone'] });
-  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' })])]), { ids: ['new-keep'] });
+  await gapImport(storage, gCart([gSeller([gCard({ code: 9511, name: '[테스트] 남는 상품' })])]), { ids: ['new-keep'] }, 'MISS-4 Q4');
   const active = productsIn(storage, 'G마켓').filter(item => !item.excluded);
-  assert.deepEqual(active.map(item => item.id), ['keep'], '남은 상품의 id 유지');
+  // 시험 전제 보정(6단계 B, Q4): 추출 결과에 없을 뿐인 상품은 삭제·Excel 제외 없이 활성으로 보존(S1 검토)된다 — 활성 목록에 남는 것이 Q4 와 같은 의미(아래 단언들과 일치)
+  assert.deepEqual(active.map(item => item.id), ['keep', 'gone'], '남은 상품의 id 유지');
   assert.ok(active[0].origin && active[0].extracted, '남은 상품의 origin·extracted');
   assert.ok(itemOf(storage, 'gone'), 'Q4: 단순 부재만으로 삭제함(충분한 근거 없음)');
   assert.ok(identityReviews(storage).some(key => JSON.stringify(storage.data[key]).includes('removal-unconfirmed')), 'Q4: 원인 불확실한 부재가 검토(S1 removal-unconfirmed)로 보존되지 않음');
@@ -270,7 +281,7 @@ test('MISS-4/M11·M13·Q4 회귀(WEAK #11 보강): 완전 판독에서 장바구
 test('MISS-4/M11 회귀(WEAK #12 보강): 다시 가져오기에서 새로 담은 상품은 확인 없이 추가되고(origin·extracted 생성), 기존 상품 id 는 유지, S1·S2·S3 없음', async () => {
   const storage = createStorage();
   await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' })])]), { ids: ['old'] });
-  await importCartPipeline(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' }), gCard({ code: 9522, name: '[테스트] 새 상품' })])]), { ids: ['old-again', 'fresh'] });
+  await gapImport(storage, gCart([gSeller([gCard({ code: 9521, name: '[테스트] 기존 상품' }), gCard({ code: 9522, name: '[테스트] 새 상품' })])]), { ids: ['old-again', 'fresh'] }, 'MISS-4 WEAK#12');
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, name: item.name })), [{ id: 'old', name: '[테스트] 기존 상품' }, { id: 'fresh', name: '[테스트] 새 상품' }]);
   const fresh = itemOf(storage, 'fresh');
   assert.ok(fresh.origin && fresh.extracted, '새 품목의 origin·extracted');
@@ -318,7 +329,7 @@ test('MISS-7/M11 G마켓: 장바구니 값만 바뀐 재가져오기(수량 1→
   const storage = createStorage();
   await importCartPipeline(storage, one(), { ids: ['old-id'] });
   await setField(storage, 'old-id', 'option', 'BOX');
-  await importCartPipeline(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] });
+  await gapImport(storage, one({ qty: 2, price: '6,000원' }), { ids: ['new-id'] }, 'MISS-7/M11');
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, option: item.option, quantity: item.quantity, totalPrice: item.totalPrice })),
     [{ id: 'old-id', option: 'BOX', quantity: 2, totalPrice: 6000 }]);
   assert.deepEqual(conflictRecords(storage), []);
@@ -520,7 +531,7 @@ test('회귀#4-R/M6·M11 G마켓: 같은 장바구니를 두 번 가져오면 id
   const cart = priceB => gCart([gSeller([gCard({ code: 9951, name: '[테스트] 가위' }), gCard({ code: 9952, name: '[테스트] 자', price: priceB })])]);
   await importCartPipeline(storage, cart('3,000원'), { ids: ['scissors', 'ruler'] });
   await setField(storage, 'scissors', 'option', 'BOX');
-  await importCartPipeline(storage, cart('4,000원'), { ids: ['new-1', 'new-2'] });
+  await gapImport(storage, cart('4,000원'), { ids: ['new-1', 'new-2'] }, '회귀#4-R');
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => ({ id: item.id, option: item.option, totalPrice: item.totalPrice })), [
     { id: 'scissors', option: 'BOX', totalPrice: 3000 },
     { id: 'ruler', option: 'EA', totalPrice: 4000 }

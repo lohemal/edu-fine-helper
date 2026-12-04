@@ -301,7 +301,11 @@ test('P2-2 회귀(결정 ③ B·Q4): 다시 가져오면 체크 해제한 G마�
   ])]);
   await importCartPipeline(storage, cart(true));
   assert.deepEqual(productsIn(storage, 'G마켓').map(item => item.name), ['[테스트] 상품 A', '[테스트] 상품 B']);
+  // 출시 차단 시험 전제 보정(사용자 승인 2026-12-04, 6단계 B — 관측 간격): 1초 동률 구간 안의 연속 가져오기는 제품이 올바르게 보류(관측 순서 S1)한다 —
+  //  기존 E4 방식(직전 관측 + 1.2초 뒤 가져오기 + apply 경로 단언)으로 대응 경로를 실제로 타게 한다(기존 단언 무변경)
+  const doneBefore = await e4Gap(storage);
   await importCartPipeline(storage, cart(false));
+  e4Applied(storage, doneBefore, '결정 ③ B·Q4 체크 해제');
   assert.deepEqual(productsIn(storage, 'G마켓').filter(item => !item.excluded).map(item => item.name), ['[테스트] 상품 A'], '활성 품목은 상품 A 뿐');
   const b = productsIn(storage, 'G마켓').find(item => item.name === '[테스트] 상품 B');
   assert.equal(b?.excluded?.reason, 'unchecked', '체크 해제한 상품 B 가 Excel 제외 상태로 보존되지 않음');

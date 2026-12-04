@@ -132,7 +132,10 @@ test('P2DE-D3-S1-GROUPS-ONE-RECORD (Q5): 한 가져오기에서 모호 묶음이
   assert.deepEqual(groups.map(group => group.reason), ['count-mismatch', 'count-mismatch']);
   const ids = groups.map(group => (group.candidates || []).map(c => c.itemId).sort());
   assert.equal(new Set(ids.flat()).size, 4, '묶음별 관련 품목이 구분되지 않음');
-  assert.deepEqual(clone(storage.data.draft.items).map(item => item.id).sort(), before.items.map(item => item.id).sort(), '모호 묶음 품목이 일부 적용·삭제됨');
+  // 출시 차단 시험 전제 보정(사용자 승인 2026-12-04, 6단계 B): 사용자 확정이 없는 배송비 행은 설계상 가져오기마다 새 관측 행으로 교체된다(새 id —
+  //  storage-design §14-7-26 7절, 배송비 P1 교체 규칙). 이 단언이 보려는 것은 모호 묶음 상품 행이므로 상품 행 id 만 비교한다(단언 의미 그대로).
+  const productIds = items => items.filter(item => !item.shipping).map(item => item.id).sort();
+  assert.deepEqual(productIds(clone(storage.data.draft.items)), productIds(before.items), '모호 묶음 품목이 일부 적용·삭제됨');
   assert.equal(storage.keys('draftIdentityReview:').length, 1, 'S1 상세 기록이 여러 개');
 });
 
