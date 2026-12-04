@@ -57,10 +57,27 @@ test('v1.2.0: manifest 버전은 1.2.0 이고 Chrome 버전 규칙으로 배포�
   assert.equal(compareVersion(version, '1.1.10'), 1, '자리별 정수 비교(문자열 비교 아님)');
 });
 
+// v1.2.0 description(사용자 승인 2026-12-05, Low-3): 확장 관리 화면 설명이 G마켓 가져오기를 안내하지 않도록 바꾼다.
+//  description 은 확장 ID·권한·저장소와 무관한 표시 문구이므로 정체성 비교에서는 이 한 필드만 새 문구로 기대한다.
+const V120_DESCRIPTION = '11번가 장바구니 상품을 읽어 품의용 엑셀 파일을 만듭니다. (G마켓 가져오기 일시 중단)';
+
+test('v1.2.0: manifest description 은 11번가 기준이며 G마켓 가져오기 일시 중단을 알린다(Low-3)', () => {
+  const { description, host_permissions } = manifest();
+  assert.equal(description, V120_DESCRIPTION);
+  assert.ok(!/G마켓·11번가 장바구니 상품을 읽어/.test(description), '이전 문구(G마켓 가져오기 안내)가 남아 있음');
+  assert.ok(description.length <= 132, 'Chrome 확장 description 최대 132자');
+  // 문구만 바꾸고 권한은 그대로(G마켓 호스트 권한 유지 — 기존 G마켓 행 경고·차단 안내 경로가 쓰는 권한)
+  assert.deepEqual(host_permissions, V112_IDENTITY.host_permissions);
+  // 출시 노트 초안이 같은 설명(11번가 가져오기, G마켓 일시 중단)을 담는다
+  const notes = read('docs/release-notes/v1.2.0-draft.md');
+  assert.match(notes, /G마켓[^\n]*일시 중단|일시 중단[^\n]*G마켓/);
+});
+
 test('v1.2.0: 버전 외 manifest 정체성 필드는 배포 v1.1.2 와 같고 key·새 권한이 없다', () => {
   const current = manifest();
   const { version, ...rest } = current;
-  assert.deepEqual(JSON.parse(JSON.stringify(rest)), JSON.parse(JSON.stringify(V112_IDENTITY)));
+  // description 만 승인된 새 문구(Low-3) — 나머지 정체성 필드는 배포본과 동일해야 한다
+  assert.deepEqual(JSON.parse(JSON.stringify(rest)), JSON.parse(JSON.stringify({ ...V112_IDENTITY, description: V120_DESCRIPTION })));
   assert.equal('key' in current, false, 'manifest key 가 새로 생김(확장 ID 변경 위험)');
   assert.equal('optional_permissions' in current, false);
   assert.equal('update_url' in current, false, '배포본에 없는 자동 업데이트 주소가 생김');
