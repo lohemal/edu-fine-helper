@@ -190,6 +190,8 @@ test('경고: 편집기를 열고 경고를 보여 줘도 저장소에 쓰지 �
   assert.equal(storage.bytes(), before);
 });
 
+//  감사(2026-12-05): 뺀 이유 — 이 하네스(harness.js:100 runtime.sendMessage 가 {ok:true} 만 돌려주고 background 조정자를 구동하지 않음, harness.js:138 편집기는 runtime 자체가 없음)에서는 후보의 저장(shared/store.js:198 DRAFT_APPLY → background)이 끝나지 않는다.
+//  대체(동등): gmarket-block.test.js:189, p2-safety-gmarket-block.test.js:401. 감사표: integration-map 9절 T1.
 // v1.2.0 통합: '경고: G마켓 행을 편집해도 표시가 유지되고 출처는 바뀌지 않으며, G마켓 행을 모두 지우면 안내가 사라진다' 를 뺐다.
 //  후보 편집기 저장은 background 조정자를 거치는데 이 하네스는 background 를 구동하지 않아 저장(16000) 단언이 성립할 수 없다.
 //  같은 성질(후보 경로): gmarket-block.test.js 'C안 경고: G마켓 행 편집은 기존과 같이 저장되고 경고는 유지되며, G마켓 행을 모두 지우면 안내가 사라진다',
@@ -214,6 +216,8 @@ const ELEVENST_CASES = {
   '상품을 찾지 못함': () => extraction('11번가', [], { detectedLinks: 3 }),
   '추출 실패 응답': () => ({ ok: false, error: '장바구니 분석 중 오류: 합성 오류' })
 };
+//  감사(2026-12-05): 뺀 이유 — 이 하네스(harness.js:100 runtime.sendMessage 가 {ok:true} 만 돌려주고 background 조정자를 구동하지 않음, harness.js:138 편집기는 runtime 자체가 없음)에서는 후보의 저장(shared/store.js:198 DRAFT_APPLY → background)이 끝나지 않는다.
+//  대체: v120-diff-replacements.test.js:40 감사 D2(+ p2-safety-gmarket-block.test.js:137, gmarket-block.test.js:112). 감사표 T2.
 // v1.2.0 통합: '차등: 11번가 가져오기 — 새 품목·중복 제외·기존 11번가 교체' 는 반복에서 뺐다(사례 정의는 주입 경로 시험이 그대로 씀).
 //  배포본은 기존 11번가 품목을 교체하고 draft 만 직접 쓰지만, 후보는 승인된 d3 규칙(§14-7-26: 기존 품목을 조용히 교체·삭제하지 않음,
 //  결정 ① B)과 background 조정자 저장을 쓴다. 같은 성질(후보 경로): gmarket-block.test.js 'C안 대조: 11번가 탭 가져오기는 …'(통합 C 조정),
@@ -232,6 +236,8 @@ test('차등: 11번가 content script 미연결 시 추출기 주입 경로 (배
   assert.deepEqual(b, a);
   assert.equal(a.calls.executeScript, 1);
 });
+//  감사(2026-12-05): 뺀 이유 — 이 하네스(harness.js:100 runtime.sendMessage 가 {ok:true} 만 돌려주고 background 조정자를 구동하지 않음, harness.js:138 편집기는 runtime 자체가 없음)에서는 후보의 저장(shared/store.js:198 DRAFT_APPLY → background)이 끝나지 않는다.
+//  대체: v120-integration.test.js:93(재시도·저장), v120-diff-replacements.test.js:55 감사 D4(빈 저장소). 감사표 T3·T4.
 // v1.2.0 통합: '차등: 11번가 content script 미연결 → 추출기 주입 → 재시도 성공·저장 (배포본과 동일)'(v1.1.2 f8272db)과
 //  '차등: 빈 저장소에서 11번가 가져오기 (배포본과 동일)' 를 뺐다 — 저장이 background 조정자를 거쳐 이 하네스에서는 저장 단계가 끝나지 않는다.
 //  같은 성질(후보 경로): v120-integration.test.js '11번가 content script 미연결이면 추출기를 한 번 주입하고 다시 요청해 저장한다…',
@@ -268,6 +274,8 @@ const EDITOR_CASES = {
     page.click(page.$('exportBtn'));
   }
 };
+//  감사(2026-12-05): 뺀 이유 — 이 하네스(harness.js:100 runtime.sendMessage 가 {ok:true} 만 돌려주고 background 조정자를 구동하지 않음, harness.js:138 편집기는 runtime 자체가 없음)에서는 후보의 저장(shared/store.js:198 DRAFT_APPLY → background)이 끝나지 않는다.
+//  대체: v120-diff-replacements.test.js 감사 D5(:69 행 편집)·D6(:88 직접 추가)·D7(:107 삭제)·D8(:120 초기화)·D9(:137 편집 후 Excel). 감사표 T5~T9.
 // v1.2.0 통합: 저장이 일어나는 편집기 차등 5건('G마켓·11번가 행 편집'·'직접 추가'·'삭제'·'초기화'·'편집 후 Excel 내보내기')은 반복에서 뺐다.
 //  배포본은 draft 를 직접 쓰지만 후보 편집기는 background 조정자를 거치고(저장 형식 revs·seq 등 추가), 규격 칸도 편집 가능하다(P2-1).
 //  같은 성질(후보 경로): editor-ui.test.js·autosave.test.js·option-spec.test.js·integrity.test.js 의 편집·추가·삭제·초기화·Excel 시험.
