@@ -37,7 +37,17 @@ function importOp(ex, { at, tag, baseSeq }) {
 const at = k => T0 + k * 2000;
 const settle = storage => waitFor(() => storage.keys('draftOp:').length === 0);
 async function client(storage) { const popup = await openPopup(storage, { ok: true, mall: MALL, items: [] }, { url: ELEVENST.url }); return popup.window.DraftStore; }
-async function submit(storage, DS, op) { const result = await DS.submit(op); await settle(storage); return clone(result); }
+async function submitRaw(storage, DS, op) { const result = await DS.submit(op); await settle(storage); return clone(result); }
+// Codex f41bdc9 M-F41-1: 짝 지정 형식은 gen·recordDigest 필수 — 시험 요청에 token 이 없으면 최신 포인터의 token 을 붙인다(편집기와 같은 방식, 단언 불변).
+//  포인터가 없으면(이미 닫힌 S1) 형식만 맞는 다른 token 을 붙인다. token 누락 자체를 확인하는 시험은 submitRaw 를 쓴다.
+async function submit(storage, DS, op) {
+  if (op?.type === 'identity-resolve' && !Object.prototype.hasOwnProperty.call(op, 'resolution') && !Object.prototype.hasOwnProperty.call(op, 'gen')) {
+    const pointer = storage.data.draft?.openIdentityReviews?.[op.reviewId];
+    if (pointer) { const key = 'draftIdentityReview:' + op.reviewId + ':' + pointer.gen; const u = storage.ensureWorker().context.HelperUtils; op = { ...op, gen: pointer.gen, recordDigest: u.srv1.digest(u.a2.realmCopy(storage.data[key]).value).digest }; }
+    else op = { ...op, gen: 'closed-review', recordDigest: 's256:' + 'Z'.repeat(43) };
+  }
+  return submitRaw(storage, DS, op);
+}
 const products = storage => (storage.data.draft?.items || []).filter(item => item.source === MALL && !item.shipping);
 const shippingRows = storage => (storage.data.draft?.items || []).filter(item => item.source === MALL && item.shipping);
 const itemOf = (storage, id) => clone((storage.data.draft?.items || []).find(item => item.id === id));
@@ -187,7 +197,8 @@ test('D3P3-PAIR-STALE: 후보 품목이 그사이 바뀌면 stale-review(효과 
 
 test('D3P3-PAIR-DUPLICATE-AND-HELD: 같은 요청 재전송은 다시 적용하지 않고, 관측 순서 보류 S1 에는 짝 지정이 적용되지 않는다(discard-held 전용)', async () => {
   const { storage, DS, reviewId } = await keyChangedSetup();
-  const op = { ...resolveOp(reviewId, { 0: 'old' }, {}), requestId: rid('dupres') };
+  const dupToken = await tokenOf(storage, reviewId); // 재전송이 같은 내용이 되도록 token 을 처음부터 담는다(M-F41-1)
+  const op = { ...resolveOp(reviewId, { 0: 'old' }, {}, { gen: dupToken.gen, recordDigest: dupToken.recordDigest }), requestId: rid('dupres') };
   assert.equal((await submit(storage, DS, op)).status, 'applied');
   const seq = storage.data.draft.seq;
   assert.equal((await submit(storage, DS, clone(op))).status, 'duplicate');
@@ -292,4 +303,29 @@ test('D3P3-EDITOR-PAIRS: 편집기 S1 패널에서 새 품목마다 짝(기존 �
   assert.ok(editor.calls.confirm.length >= 2, '2단계 확인 없음');
   assert.equal(itemOf(storage, 'old').totalPrice, 3300);
   editor.close();
+});
+
+// Codex f41bdc9 M-F41-1: 짝 지정 형식의 gen·recordDigest 는 필수(비어 있지 않은 문자열) — 누락·형식 오류·불일치는 stale-review, 효과 0
+test('D3P3-TOKEN-REQUIRED (M-F41-1): token 누락(gen·recordDigest)·형식 오류·불일치는 stale-review 로 효과 없이 끝나고, 정확한 token 이면 적용된다', async () => {
+  const { storage, DS, reviewId } = await keyChangedSetup();
+  const token = await tokenOf(storage, reviewId);
+  const before = { items: clone(storage.data.draft.items), seq: storage.data.draft.seq, pointers: clone(storage.data.draft.openIdentityReviews) };
+  for (const [label, extra] of [
+    ['no-tokens', {}],
+    ['no-gen', { recordDigest: token.recordDigest }],
+    ['no-digest', { gen: token.gen }],
+    ['empty-gen', { gen: '', recordDigest: token.recordDigest }],
+    ['digest-not-string', { gen: token.gen, recordDigest: 7 }],
+    ['gen-mismatch', { gen: 'g-other', recordDigest: token.recordDigest }],
+    ['digest-mismatch', { gen: token.gen, recordDigest: 's256:' + 'B'.repeat(43) }]
+  ]) {
+    const result = await submitRaw(storage, DS, resolveOp(reviewId, { 0: 'old' }, {}, extra));
+    assert.equal(result.status, 'stale', `${label}: ${JSON.stringify(result).slice(0, 200)}`);
+    assert.equal(result.code, 'stale-review', label);
+    assert.deepEqual(clone(storage.data.draft.items), before.items, `${label}: 품목이 바뀜`);
+    assert.deepEqual(clone(storage.data.draft.openIdentityReviews), before.pointers, `${label}: S1 이 바뀜`);
+  }
+  const ok = await submitRaw(storage, DS, resolveOp(reviewId, { 0: 'old' }, {}, { gen: token.gen, recordDigest: token.recordDigest }));
+  assert.equal(ok.status, 'applied', JSON.stringify(ok).slice(0, 200));
+  assert.equal(storage.data.draft.openIdentityReviews?.[reviewId], undefined);
 });
