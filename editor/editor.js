@@ -288,7 +288,7 @@ function renderConflictDialog() {
     return;
   }
   $('conflictSummary').innerHTML = `<p>${escapeHtml(sourceLabel(record))}에서 저장하려던 값이 그사이 다른 창에서 바뀐 품목과 겹쳤습니다(${record.items.length}개 품목). 품목마다 남길 값을 고르세요. 고르지 않은 값은 백업에 남습니다.</p>${conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : ''}`;
-  $('conflictBody').innerHTML = record.items.map((entry, index) => entry.kind === 'import-update' ? s2Fieldset(entry, index) : `<fieldset data-item="${escapeHtml(entry.itemId)}">
+  $('conflictBody').innerHTML = record.items.map((entry, index) => entry.kind === 'import-update' ? s2Fieldset(entry, index, record) : `<fieldset data-item="${escapeHtml(entry.itemId)}">
       <legend>${escapeHtml((entry.incoming || entry.current || {}).name || '품목')}${entry.kind === 'import-replace' ? ' — 다시 가져오기에서 교체 대상' : ''}</legend>
       <label><input type="radio" name="conflict-${index}" value="incoming"> ${escapeHtml(sourceLabel(record))}에서 저장하려던 값: ${escapeHtml(describeItem(entry.incoming))}</label>
       <label><input type="radio" name="conflict-${index}" value="current"> 현재 목록 값: ${escapeHtml(describeItem(entry.current))}</label>
@@ -339,7 +339,15 @@ const s2Value = (field, value) => {
   if (field === 'shipping') return ({ paid: '유료', free: '무료배송', unknown: '미확인' })[value] || String(value);
   return String(value);
 };
-function s2Fieldset(entry, index) {
+// 계획 B(사용자 승인 2026-12-04, §13-7 3): 편집기 저장이 만든 S2(opType 'patch')는 장바구니에서 반영된 현재 목록 값과 편집기에서 저장하려던 값을 고른다.
+//  알려진 한계(재설계 없음): 이 S2 를 해결한 뒤에는 백업 되돌리기로 이전 값을 복원할 수 없다 — 편집기 S2 에만 안내한다.
+const S2_TEXT = {
+  import: { base: '기준(마지막으로 반영한 장바구니 값)', current: '현재 목록 값(직접 고친 값)', incoming: '장바구니 값', legend: '장바구니 값과 직접 고친 값이 다름' },
+  patch: { base: '기준(편집기가 열 때 값)', current: '현재 목록 값(장바구니에서 반영)', incoming: '편집기에서 저장하려던 값', legend: '장바구니에서 반영된 값과 편집기에서 저장하려던 값이 다름' }
+};
+const S2_NO_RESTORE_NOTICE = '이 확인을 해결한 뒤에는 백업 되돌리기로 이전 값을 복원할 수 없습니다. 고르기 전에 두 값을 확인하세요(고르지 않은 값은 백업 기록에 남습니다).';
+function s2Fieldset(entry, index, record) {
+  const text = record?.opType === 'patch' ? S2_TEXT.patch : S2_TEXT.import;
   const item = (draft?.items || []).find(candidate => candidate.id === entry.itemId);
   if (!item) {
     // 삭제된 품목의 S2(사용자 승인 2026-12-04): 고를 값이 없으므로 이 확인 기록만 닫는 선택(discard)만 보여 준다 — 품목·값을 되살리지 않는다.
@@ -354,11 +362,12 @@ function s2Fieldset(entry, index) {
     const side = key => unit.map(name => `${S2_LABEL[name] || name} ${s2Value(name, entry.fields[name][key])}`).join(' · ');
     const names = unit.map(name => S2_LABEL[name] || name);
     const note = unit.length > 1 ? `<p class="hint">이 선택은 ${escapeHtml(names.join('·'))}을(를) 함께 바꿉니다(따로 고를 수 없음).</p>` : '';
-    return `<div class="s2-field" data-s2-field="${escapeHtml(field)}"><p><b>${escapeHtml(names.join(' + '))}</b> · 기준(마지막으로 반영한 장바구니 값): ${escapeHtml(side('base'))}</p>${note}
-      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="current"> 현재 목록 값(직접 고친 값): ${escapeHtml(side('current'))}</label>
-      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="incoming"> 장바구니 값: ${escapeHtml(side('incoming'))}</label></div>`;
+    return `<div class="s2-field" data-s2-field="${escapeHtml(field)}"><p><b>${escapeHtml(names.join(' + '))}</b> · ${escapeHtml(text.base)}: ${escapeHtml(side('base'))}</p>${note}
+      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="current"> ${escapeHtml(text.current)}: ${escapeHtml(side('current'))}</label>
+      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="incoming"> ${escapeHtml(text.incoming)}: ${escapeHtml(side('incoming'))}</label></div>`;
   }).join('');
-  return `<fieldset data-item="${escapeHtml(entry.itemId)}" data-kind="import-update"><legend>${escapeHtml(item?.name || '품목')} — 장바구니 값과 직접 고친 값이 다름</legend>${rows}</fieldset>`;
+  const notice = record?.opType === 'patch' ? `<p class="note" data-notice="s2-no-restore">${escapeHtml(S2_NO_RESTORE_NOTICE)}</p>` : '';
+  return `<fieldset data-item="${escapeHtml(entry.itemId)}" data-kind="import-update"><legend>${escapeHtml(item?.name || '품목')} — ${escapeHtml(text.legend)}</legend>${notice}${rows}</fieldset>`;
 }
 function choicesFor(value) {
   const record = conflictList[0];

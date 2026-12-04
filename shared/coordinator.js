@@ -640,18 +640,53 @@
     const [b, e, c] = [norm(base), norm(incoming), norm(current)];
     if (Boolean(b.shipping) !== Boolean(c.shipping) || Boolean(e.shipping) !== Boolean(c.shipping)) return null;
     const raw = clone(current);
-    let conflict = false;
+    const rawMerged = clone(current);
+    const units = []; // 계획 B: 같은 단위를 서로 다르게 바꾼 단위
+    const put = (target, unit) => {
+      if (unit === 'quantity') { target.quantity = e.quantity; if (e.quantityStatus === 'unknown') target.quantityStatus = 'unknown'; else delete target.quantityStatus; }
+      else if (unit === 'totalPrice') { target.totalPrice = e.totalPrice; if (e.shipping) target.shipping = { ...clone(current.shipping), status: e.shipping.status, confirmedByUser: e.shipping.confirmedByUser === true }; }
+      else target[unit] = e[unit];
+    };
     for (const [unit, get] of REBASE_UNITS) {
       const [bv, ev, cv] = [JSON.stringify(get(b)), JSON.stringify(get(e)), JSON.stringify(get(c))];
       if (ev === bv || ev === cv) continue; // 편집기 변경 없음 또는 같은 값으로 수렴 → 현재 값
-      if (cv !== bv) conflict = true;       // 같은 단위를 서로 다르게 바꿈 — 자동 병합 없음(편집기 값은 충돌 기록에만)
-      if (unit === 'quantity') { raw.quantity = e.quantity; if (e.quantityStatus === 'unknown') raw.quantityStatus = 'unknown'; else delete raw.quantityStatus; }
-      else if (unit === 'totalPrice') { raw.totalPrice = e.totalPrice; if (e.shipping) raw.shipping = { ...clone(current.shipping), status: e.shipping.status, confirmedByUser: e.shipping.confirmedByUser === true }; }
-      else raw[unit] = e[unit];
+      put(raw, unit);
+      if (cv !== bv) units.push(unit);      // 같은 단위를 서로 다르게 바꿈 — 자동 병합 없음(편집기 값은 충돌 기록에만)
+      else put(rawMerged, unit);            // 충돌 아닌 편집기 단위
     }
     const next = U().normalizeItem(raw);
     keepProvenance(next, current);
-    return { item: next, conflict };
+    const merged = U().normalizeItem(rawMerged);
+    keepProvenance(merged, current);
+    return { item: next, conflict: units.length > 0, units, merged, base: b, mine: e };
+  }
+  // 계획 B(사용자 승인 2026-12-04, §13-7 3 "장바구니 값과의 충돌이면 S2", A1): 같은 단위 충돌의 상대가 장바구니 값임을 증명할 수 있을 때만 S2(import-update) 항목.
+  //  증명(모두): 배송비 행 아님 · 충돌 단위가 공용 필드(name·quantity·totalPrice — option 충돌이 하나라도 있으면 아님) · 편집기 사본의 식별 근거(origin·배송 그룹)가
+  //  현재와 맞음(C4B 불일치는 기존 both-modified·meta-conflict) · 현재 품목의 마지막 내용 변경이 가져오기(관측 provenance 가 있고 revs[id] === provenance.appliedSeq
+  //  > baseRev — 그 뒤 편집기·해결·변경 없음 가져오기의 출처 갱신이 있으면 같지 않아 아님) · 단위마다 기준 원문의 관측(baseItem.extracted)과 현재 관측(extracted)이
+  //  다르고 현재 값 = 현재 관측(그 가져오기가 장바구니 값을 반영함). 하나라도 증명할 수 없으면 null(기존 품목 단위 충돌). 형식 검사(isImportUpdateEntry) 실패도 null.
+  //  fields: current = 현재 목록 값(장바구니에서 반영), incoming = 편집기 값, base = 편집기 기준 원문 값. observed = 현재 관측(opType 'patch' 해결은 기준선을 쓰지 않음).
+  const S2_REBASE_UNITS = ['name', 'quantity', 'totalPrice'];
+  function cartConflictEntry(draft, id, change, current, incoming, plan) {
+    if (!plan?.conflict || U().isShipping(current) || !plan.units.every(unit => S2_REBASE_UNITS.includes(unit))) return null;
+    const fits = (mine, now) => mine === undefined || mine === null || U().sameCanonical(mine, now ?? null);
+    if (!U().isPlainObject(current.origin) || !fits(incoming.origin, current.origin) || !fits(incoming.shipping?.group, current.shipping?.group)) return null;
+    const base = change.baseItem;
+    if (!U().isPlainObject(base?.extracted) || !U().isPlainObject(current.extracted)) return null;
+    const prov = current.provenance;
+    if (!U().isObservationProvenance(prov) || revOf(draft, id) !== prov.appliedSeq || !(prov.appliedSeq > change.baseRev)) return null;
+    const [baseObs, nowObs, nowVal] = [observedOf(base.extracted), observedOf(current.extracted), observedOf(current)];
+    for (const unit of plan.units) {
+      if (sameUnit(unitOf(baseObs, unit), unitOf(nowObs, unit)) || !sameUnit(unitOf(nowVal, unit), unitOf(nowObs, unit))) return null;
+    }
+    const [b, e, c] = [observedOf(plan.base), observedOf(plan.mine), nowVal];
+    const fields = {};
+    for (const unit of plan.units) {
+      fields[unit] = { base: b[unit], current: c[unit], incoming: e[unit] };
+      if (unit === 'quantity' && [b.quantityStatus, c.quantityStatus, e.quantityStatus].includes('unknown')) fields.quantityStatus = { base: b.quantityStatus, current: c.quantityStatus, incoming: e.quantityStatus };
+    }
+    const entry = { itemId: id, kind: 'import-update', fields, observed: nowObs, currentRev: 0 };
+    return U().isImportUpdateEntry(entry) ? entry : null;
   }
   // 격리 Chrome 시나리오 e(Medium) 수정: rebase 가 만든 같은 단위 충돌의 편집기 쪽 값(incoming). 편집기 사본의 옛 숨은 메타데이터(extracted 기준선 등)를
   //  담으면, 현재 품목과 origin 이 같아도 extracted 만 달라 [저장하려던 값] 선택이 resolveIncomingMeta 에서 거부되고(meta-conflict) 화면이 "식별 정보가 다름"으로 잘못 안내했다.
@@ -748,6 +783,7 @@
   // 편집기 변경: 품목별 upsert/delete 를 요청자가 본 버전(baseRev)과 비교해 적용한다.
   function applyPatch(draft, op, seq) {
     const conflicts = [];
+    const cartConflicts = []; // 계획 B: S2 후보(장바구니 상대 증명) — 요청 안에 다른 충돌이 없을 때만 S2, 있으면 모두 품목 단위(혼합 기록 없음)
     let applied = 0;
     for (const change of op.changes || []) {
       const id = change.id || change.item?.id;
@@ -784,12 +820,28 @@
         applied++;
         continue;
       }
+      const cartEntry = plan ? cartConflictEntry(draft, id, change, current, incoming, plan) : null;
+      if (cartEntry) {
+        cartConflicts.push({ id, plan, entry: cartEntry, fallback: { itemId: id, kind: 'both-modified', incoming: rebaseProposal(plan.item, current, incoming), current: clone(current), currentRev } });
+        continue;
+      }
       conflicts.push({
         itemId: id,
         kind: !current ? 'deleted-elsewhere' : !incoming ? 'deleted-here' : 'both-modified',
         incoming: plan ? rebaseProposal(plan.item, current, incoming) : incoming, current: clone(current), currentRev,
         ...(!current && Number.isInteger(change.baseRev) ? { baseRev: change.baseRev } : {}) // B④: 세대 검사용(증거는 조정자 tombstone)
       });
+    }
+    if (conflicts.length) {
+      // 혼합 요청: 해결 경로(resolveImportUpdate)가 S2 가 아닌 항목을 import-replace 로 다루므로 S2 후보도 기존 품목 단위 충돌로(목록 무변경)
+      for (const candidate of cartConflicts) conflicts.push(candidate.fallback);
+    } else {
+      for (const { id, plan, entry } of cartConflicts) {
+        // 충돌 안 한 편집기 단위는 적용, 충돌 단위는 사용자가 고를 때까지 현재 값(장바구니에서 반영된 값)
+        const index = draft.items.findIndex(item => item.id === id);
+        if (!same(plan.merged, draft.items[index])) { draft.items[index] = plan.merged; touch(draft, id, seq); applied++; }
+        conflicts.push({ ...entry, currentRev: revOf(draft, id) });
+      }
     }
     return { conflicts, applied };
   }
@@ -923,13 +975,14 @@
         }
         if (key === 'quantity' && !U().hasKey(entry.fields, 'quantityStatus') && next.quantity >= 1) delete next.quantityStatus;
       }
-      if (!U().isShipping(current)) next.extracted = clone(entry.observed); // 기준선 ← observed(§13-8)
+      // 기준선 ← observed(§13-8). 계획 B: 편집기 저장이 만든 S2(opType 'patch')는 숨은 메타데이터를 바꾸지 않는다(§13-7 4 — 기준선은 가져오기가 이미 반영)
+      if (!U().isShipping(current) && record.opType !== 'patch') next.extracted = clone(entry.observed);
       const normalized = U().normalizeItem(next);
       keepProvenance(normalized, current);
       draft.items[index] = normalized;
       touch(draft, entry.itemId, seq);
     }
-    return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: op.createdAt ?? null, requestId: op.requestId }, ...(discarded.size ? { discard: true } : {}) };
+    return { backup: { conflict: clone(record), choices: clone(op.choices), resolvedAt: op.createdAt ?? null, requestId: op.requestId }, s2: true, ...(discarded.size ? { discard: true } : {}) };
   }
   // 충돌 해결: 기록 이후 현재 값이 또 바뀌었으면(stale) 적용하지 않고 기록을 최신으로 갱신한다.
   // P2-2 B①(§14-3-3): 기록에 세대(gen)가 있으면 요청이 본 세대(seenGen)가 현재 세대와 같을 때만 적용한다.
@@ -1616,6 +1669,7 @@
     //  보류 incoming 값은 어디에도 적용하지 않는다. readback(포인터 부재·증거 일치·done applied·품목 불변) 뒤에만 pending 정리·상세 키 정리(SI8).
     //  token 불일치 = stale-review(SI3), 허용 범위 밖 = invalid identity-discard-reason, 컨테이너 손상·digest 불가·저장/readback 실패 = requestOnly error.
     const IDENTITY_DISCARD_FAIL = '같은 상품 확인 기록을 정리하지 못했습니다. 기록과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 시도해 주세요.';
+    const S2_SAVE_FAIL = '장바구니 값 확인 기록 저장을 확인하지 못했습니다(저장 확인 실패). 기록과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 시도해 주세요.';
     const S2_DISCARD_FAIL = '목록에 없는 품목의 확인 기록을 닫지 못했습니다(저장 확인 실패). 기록과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 시도해 주세요.';
     const IDENTITY_DISCARD_SCOPE = '이 요청은 순서를 판정할 수 없어 보류된 장바구니 기록에만 쓸 수 있습니다. 적용하지 않았습니다.';
     // ---- M-81-2 손상 excluded 복구(사용자 승인 2026-12-04) — {type:'excluded-repair', itemId, recordDigest, choice:'active'|'excluded'} ----
@@ -2784,6 +2838,21 @@
       recordDone(draft, op, result, op.type === 'resolve' ? { c: op.conflictId, ...(backupKey ? { b: backupKey } : {}) } : observation?.mode === 's3' ? { q: seq, f: { m: op.mall, k: 'incomplete' } } : {}, h); // P-8 조건 ②(V24:60): S3 실패 done 의 q·f 결속
       prune(draft, protectedOpsOf(context), context.conflictIds);
       await S.set({ [KEY]: draft });
+      // 계획 B: S2 해결·편집기 저장이 S2 를 만든 경우도 다시 읽어 완료 기록·표식·바뀐 품목이 저장된 것을 확인한 뒤에만 성공(아니면 pending·충돌 기록 보존, 다음 회차 재처리)
+      if ((op.type === 'resolve' && outcome.s2 && !outcome.discard) || (op.type === 'patch' && conflicts.some(entry => entry?.kind === 'import-update'))) {
+        const back = await a2Readback();
+        const doneBack = U().isPlainObject(back) && U().isPlainObject(back.done) ? U().strictDoneStatus(back.done[id], h) : null;
+        const openBack = U().isPlainObject(back) && U().isPlainObject(back.openConflicts) ? back.openConflicts : {};
+        const touchedIds = op.type === 'patch' ? conflicts.map(entry => entry.itemId) : (outcome.backup?.conflict?.items || []).map(entry => entry.itemId);
+        const itemsOk = U().isPlainObject(back) && Array.isArray(back.items) && touchedIds.every(itemId => {
+          const mine = draft.items.find(item => item.id === itemId);
+          const theirs = back.items.find(item => U().isPlainObject(item) && item.id === itemId);
+          return mine === undefined ? theirs === undefined : theirs !== undefined && a2Same(theirs, mine);
+        });
+        const marksOk = op.type === 'patch' ? U().hasKey(openBack, id)
+          : !U().hasKey(openBack, op.conflictId) && U().isPlainObject(back?.resolved) && back.resolved[op.conflictId]?.r === id;
+        if (!doneBack || doneBack.status !== 'applied' || !itemsOk || !marksOk) return { status: 'error', requestOnly: true, error: S2_SAVE_FAIL, requestId: id };
+      }
       if (op.type === 'resolve' && outcome.discard) {
         // 삭제된 품목의 S2 닫기(discard): 다시 읽어 완료 기록·표식 제거·해결 증거가 저장된 것을 확인한 뒤에만 성공 — 아니면 pending·충돌 기록을 남기고
         //  성공으로 응답하지 않는다(다음 회차 재처리 — 백업은 phase1 표지로 재사용, 효과 1회).

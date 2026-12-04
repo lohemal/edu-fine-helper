@@ -1023,8 +1023,9 @@
     if (typeof value.createdAt !== 'string' || typeof value.source !== 'string') return false;
     if (value.opType !== 'patch' && value.opType !== 'import') return false;
     if (!Array.isArray(value.items) || !value.items.length) return false;
-    // P2-2d3 1차(§13-3·§13-8 S2): import-update 항목은 가져오기 요청 기록에서만, 정해진 형식(isImportUpdateEntry)만 정상
-    const entryOk = entry => (isPlainObject(entry) && entry.kind === 'import-update' ? value.opType === 'import' && isImportUpdateEntry(entry)
+    // P2-2d3 1차(§13-3·§13-8 S2): import-update 항목은 정해진 형식(isImportUpdateEntry)만 정상. 가져오기 기록(import) 또는 계획 B(사용자 승인 2026-12-04,
+    //  §13-7 3)의 편집기 저장 기록(patch — 장바구니 값과의 같은 단위 충돌)에서만
+    const entryOk = entry => (isPlainObject(entry) && entry.kind === 'import-update' ? (value.opType === 'import' || value.opType === 'patch') && isImportUpdateEntry(entry)
       : isPlainObject(entry) && typeof entry.itemId === 'string' && Boolean(entry.itemId) && CONFLICT_ENTRY_KINDS.includes(entry.kind)
       && optionalObject(entry.current) && optionalObject(entry.incoming) && optionalRev(entry.currentRev) && optionalRev(entry.baseRev));
     if (!value.items.every(entryOk)) return false;

@@ -127,7 +127,7 @@
 
 ### 6-2. 확인한 결정(재설계 없음)
 
-- **짝 지정이 만든 S2 기록의 `opType:'import'` 유지.** `isRegularConflictRecord` 는 `import-update` 항목을 `opType === 'import'` 기록에서만 정상으로 본다 — 다른 값이면 정상 기록이 아니어서 격리·Excel 차단(데이터 위험)된다. 기록의 incoming 은 실제로 그 S1 을 만든 가져오기의 장바구니 관측 값이므로 `import` 는 값의 출처를 정확히 나타낸다. 해결 주체는 `source:'editor'`·`requestId`(identity-resolve 요청)로 따로 남고, 편집기 요약 문구는 `source` 기준("편집기")이다. 시험 `D3F-PAIR-S2-OPTYPE`.
+- **짝 지정이 만든 S2 기록의 `opType:'import'` 유지.** `isRegularConflictRecord` 는 `import-update` 항목을 `opType` 이 `'import'` 또는 `'patch'` 인 기록에서만 정상으로 본다(**정정 2026-12-04 계획 B**: 처음에는 `'import'` 전용이었으나, 편집기 저장의 장바구니 값 충돌 S2 를 위해 `'patch'` 를 추가 — §6-4). 그 밖의 값이면 정상 기록이 아니어서 격리·Excel 차단(데이터 위험)된다. 기록의 incoming 은 실제로 그 S1 을 만든 가져오기의 장바구니 관측 값이므로 `import` 는 값의 출처를 정확히 나타낸다. 해결 주체는 `source:'editor'`·`requestId`(identity-resolve 요청)로 따로 남고, 편집기 요약 문구는 `source` 기준("편집기")이다. 시험 `D3F-PAIR-S2-OPTYPE`.
 - **restore-backup 은 삭제된 품목을 되살리지 않는다(범위 유지).** 복구 대상은 "현재 목록에 있는 품목의 사용자 입력 필드(name·option·optionText·quantity·quantityStatus·totalPrice, 배송비 status·confirmedByUser)"뿐이고, 목록에 없는 품목은 `restore-item-missing`(아무것도 복구하지 않음)이다. 삭제된 품목의 값은 백업 키(`draftBackup:*`)에 그대로 남으며 지우는 경로가 없다(데이터 손실 경로 없음). 편집기·README·결과 문구 어디에도 "전체 복원"을 약속하는 문구가 없음을 확인했다(README 는 "백업에 남습니다"만 안내).
 - **`identity-pairs-invalid` 는 잘못된 짝 지정 요청에만.** 사용처는 `applyIdentityPairs` 의 선택 검증(기록 밖 itemId·순번, 중복 짝, 누락, 짝 지은 후보 leftovers, 배송비 exclude, 종류 불일치, 관측 순서 보류 S1 에 짝 지정) 하나뿐이다. 편집기는 조정자 문구(직접 응답) 또는 고정 한국어 문구(상세 없는 종결 결과)로 표시하고 코드를 노출하지 않는다. 시험 `D3F-PAIRS-INVALID-MESSAGE` 2건.
 
@@ -138,3 +138,21 @@
 - ~~기존 실패 시험 `R-M1 SI2`·`R-M1 SI4` 는 관측 간격 없이 연속 가져와 두 번째부터 관측 순서 보류 S1(Q6)이 되므로 SI2 구현과 무관하게 실패로 남는다(시험 전제 문제, 기존 시험 단언 변경 금지 범위).~~
   **정정(2026-12-04, 출시 차단 수정 E1/SI4):** `R-M1 SI2` 는 관측 간격 전제 문제가 맞다. 그러나 `R-M1 SI4` 는 시간만의 문제가 아니었다 — 열린 S1 의 후보 행이 "열린 상태"로 세어져 §13-15 교환 가능(조건 2) 판정에서 빠지므로(`shared/utils.js` reconcilePlan `interchangeable`, 조정자 `openItemIdsOf`) 관측 간격을 두어도 2→1 로 생긴 count-mismatch S1 은 같은 개수로 돌아와 다시 S1 이 될 뿐 자동 폐기될 수 없었다. 수정: 같은 쇼핑몰의 정상 대응 S1(관측 순서 보류 제외, Q6)이 만든 열린 상태는 그 묶음 재판정에서 무시하고, 1:1 로 분명히 대응되면 기존 closings 로 `identityResolved{how:'obsolete'}`(시험 `tests/unit/release-fix-si4.test.js`). 두 기존 시험은 관측 간격 전제 보정(E4 방식) 뒤 통과한다.
 - 출시 제외(Q3 1차 승인 화면 미구현): `P2DE-Q3-EXCEL`·`D5: 명시 확인 후에는 읽은 상품만 제한 적용` 은 실패로 남긴다(삭제·건너뛰기 없음).
+
+### 6-4. 계획 B — 편집기 저장의 장바구니 값 충돌을 필드 단위 S2 로 (2026-12-04 사용자 승인, storage-design §13-7 3·A1)
+
+- **생성 조건(장바구니 상대 증명, 모두):** 필드 단위 rebase(기준 원문 baseItem 검증 통과)에서 같은 사용자 단위가 서로 다르게 바뀜 · 배송비 행 아님 · 충돌 단위가 name·quantity(+quantityStatus)·totalPrice 뿐(option 충돌이 있으면 아님) · 편집기 사본 식별 근거(origin·배송 그룹)가 현재와 맞음 · 현재 품목에 관측 provenance 가 있고 `revs[id] === provenance.appliedSeq > baseRev`(마지막 내용 변경이 그 가져오기) · 단위마다 `baseItem.extracted` ≠ `current.extracted` 이고 현재 값 = `current.extracted`. 하나라도 아니면 기존 품목 단위 `both-modified`. 한 요청에 다른 충돌이 섞이면 S2 후보도 모두 `both-modified`(혼합 기록 없음).
+- **효과:** 충돌 안 한 편집기 단위는 바로 적용, 충돌 단위는 고를 때까지 현재 값. 기록 `opType:'patch'`, 항목 `{itemId, kind:'import-update', fields:{<필드>:{base(편집기 기준), current(장바구니에서 반영된 현재 값), incoming(편집기 값)}}, observed(현재 관측), currentRev}`. 새 저장 필드·키 없음.
+- **해결:** 기존 `resolve` choices `{itemId:{field:'current'|'incoming'}}`·stale·gen/seenGen 그대로. `opType:'patch'` S2 는 기준선(extracted)을 바꾸지 않는다(§13-7 4). S2 해결과 S2 를 만든 편집기 저장은 저장 뒤 다시 읽어 완료 기록·표식·품목을 확인한 뒤에만 성공.
+- **알려진 한계:** 편집기 S2 해결 뒤 restore-backup 은 `restore-base-missing`(백업 항목에 `current` 품목이 없음 — 가져오기 S2 와 같음). 재설계하지 않고 편집기 S2 화면에 안내.
+- **남는 판별 한계:** 가져오기 전에 다른 편집기가 그 단위를 나중 장바구니 값과 똑같이 바꿔 두었다면 저장 상태로는 구별할 수 없어 S2(현재 값 = 장바구니 관측 값)로 기록된다. 값 손실 없음(두 값 모두 기록, 사용자 선택).
+
+변경한 기존 시험 기대값(계획 B — 안전 단언 약화 없음):
+
+| 시험 | 바꾼 이유 |
+|---|---|
+| release-fix-rebase REBASE-SAME-FIELD | 장바구니 값과의 같은 필드 충돌이 품목 단위가 아니라 S2 — 충돌 단위(총금액)·숨은 메타데이터 무변경 단언 유지, 충돌 안 한 규격 적용·기록의 세 값 보존을 단언 |
+| release-fix-rebase-meta RBM-REPRO·RBM-CURRENT·RBM-ATOMIC-QUANTITY·RBM-STORAGE-FAIL | 같은 시나리오가 S2 를 만들므로 해결 요청을 필드 선택 형식으로, 백업 증거를 S2 필드에서 확인. 값·메타데이터·저장 실패 단언은 그대로 |
+| release-fix-stale-realign SRA-REPRO·CURRENT·NO-AUTO·STORAGE-FAIL·DUPLICATE·REFRESH-FAIL (staleSetup 공용 + REFRESH-FAIL) | 기준선 재정렬은 품목 단위 충돌 대상 — 장바구니 상대 증명 근거(baseItem.extracted)를 빼서 both-modified 전제를 유지(S2 stale 은 PS2-STALE). 단언 그대로 |
+| d3-phase1 D3P1-S2-RECORD-STRICT | opType 'patch' 기록의 import-update 를 정상으로(계획 B), 그 밖 opType 은 여전히 거부함을 추가 단언 |
+| srv1-internal-error EXPECTED_UTILS_SHA256 | utils.js isRegularConflictRecord 한 줄 변경 반영(srv1 코드 무변경) |
