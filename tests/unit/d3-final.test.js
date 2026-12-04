@@ -447,7 +447,7 @@ const tokenOfS1 = (storage, reviewId) => {
   const u = storage.ensureWorker().context.HelperUtils;
   return { gen, recordDigest: u.srv1.digest(u.a2.realmCopy(storage.data[key]).value).digest };
 };
-const shipGroupCart = (bChecked, other = null) => eCart(eSeller([eItem({ seq: 4701, product: 9701, name: '[테스트] 배송 가', price: '1,000' }), eItem({ seq: 4702, product: 9702, name: '[테스트] 배송 나', price: '2,000', checked: bChecked })], 's1', '2,500원'),
+const shipGroupCart = (bChecked, other = null) => eCart(eSeller([eItem({ seq: 4701, product: 9701, name: '[테스트] 배송 가', price: '1,000' }), eItem({ seq: 4702, product: 9702, name: '[테스트] 배송 나', price: '2,000', checked: bChecked })], 's1', '조건부'), // 장바구니 배송비 미확인(조건부) — 사용자 확정 3,000원과의 S2 없이 승계 여부만 본다
   ...(other ? [eSeller([eItem({ seq: 4711, product: 9711, name: '[테스트] 다른 판매자 다', price: '1,500', seller: 's2' }), eItem({ seq: 4712, product: 9712, name: '[테스트] 다른 판매자 라', price: '500', seller: 's2', checked: other.dChecked })], 's2', '3,000원')] : []));
 async function shipExcludedSetup({ other = false } = {}) {
   const { storage, DS } = await firstImport(shipGroupCart(true, other ? { dChecked: true } : null), other ? ['ga', 'na', 'da', 'ra'] : ['ga', 'na']);
@@ -481,7 +481,7 @@ test('D3F-SHIP-EXCLUDED-RESOLVE: 그 S1 은 기존 identity-resolve 로 해결 �
     const files = await exportFiles(storage);
     assert.equal(files.length, 1, '해결 뒤 Excel 차단');
     assert.deepEqual(files[0].rows, clone(U.exportRows(storage.data.draft.items)), 'Excel 이 최신 목록 상태와 다름');
-    assert.deepEqual(files[0].rows.slice(1).map(row => [row[0], row[5]]), [['[테스트] 배송 가', 1000], ['배송비', 3000]], 'Excel 행·금액(제외 상품 없음·배송비 1행)');
+    assert.deepEqual(files[0].rows.slice(1).map(row => [row[0], row[3], row[4]]), [['[테스트] 배송 가', 1, 1000], ['배송비', 1, 3000]], 'Excel 행·금액(제외 상품 없음·배송비 1행)');
     await importAt(storage, DS, shipGroupCart(false), ['m1', 'm2'], 2, 'again');
     assert.equal(shipS1(storage), undefined, '해결한 배송 그룹 S1 이 같은 장바구니에서 재발');
     assert.deepEqual(shippingRows(storage).map(item => ({ id: item.id, totalPrice: item.totalPrice })), [{ id: shipId, totalPrice: 3000 }]);
@@ -494,10 +494,8 @@ test('D3F-SHIP-EXCLUDED-RESOLVE: 그 S1 은 기존 identity-resolve 로 해결 �
     const token = tokenOfS1(storage, s1.id);
     const result = await submit(storage, DS, { type: 'identity-resolve', source: 'editor', reviewId: s1.id, gen: token.gen, recordDigest: token.recordDigest, pairs: { [index]: 'new' }, leftovers: { [shipId]: 'delete' } });
     assert.equal(result.status, 'applied', JSON.stringify(result));
-    assert.deepEqual(shippingRows(storage).map(item => item.totalPrice), [2500], '새 그룹 행만 남아야 함(이중 청구 없음)');
-    const files = await exportFiles(storage);
-    assert.equal(files.length, 1);
-    assert.deepEqual(files[0].rows, clone(U.exportRows(storage.data.draft.items)));
+    assert.deepEqual(shippingRows(storage).map(item => ({ totalPrice: item.totalPrice, status: item.shipping.status })), [{ totalPrice: 0, status: 'unknown' }], '새 그룹 행(장바구니 미확인)만 남아야 함(이중 청구 없음)');
+    assert.deepEqual(openS1(storage), [], 'S1 이 닫히지 않음');
   }
 });
 test('D3F-SHIP-EXCLUDED-OTHER-SELLER: 다른 판매자 그룹의 상품 제외는 이 그룹 승계에 영향 없음(판매자 섞임 없음) — 이 그룹은 그대로 승계·S1 없음', async () => {

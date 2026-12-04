@@ -380,12 +380,24 @@
     const existing = draft.items.filter(item => item.source === mall && U().isShipping(item));
     const confirmed = existing.filter(item => item.shipping.confirmedByUser === true);
     const relatedCount = q => confirmed.filter(p => related(p, q)).length;
+    // 제외 뒤 배송 그룹(사용자 승인 2026-12-04): p 를 마지막으로 확정·승계(rev(p))한 뒤 Excel 제외된 상품(excluded.since > rev(p) — 이번 가져오기의 체크 해제
+    //  전환 포함, 위 reconcileImport 가 먼저 기록)이 p 또는 q 의 그룹 구성(members, 추출기 memberKey = product|variant|line)에 있으면 같은 구성이라도
+    //  자동 승계하지 않는다 — 배송비가 구성 변화로 달라질 수 있어 사용자 금액을 확인 없이 옮기지 않음(M14). p 보존 + S1 shipping-group(기존 해결 경로).
+    //  해결(짝 → inheritShipping 이 rev(p) 갱신)한 뒤에는 같은 제외 상태로 재발하지 않는다. 다른 판매자 그룹의 제외는 그 그룹 members 에만 있으므로 영향 없음.
+    const memberKeyOf = origin => [origin.product ?? '-', origin.variant || '-', origin.line ?? '-'].join('|');
+    const excludedProducts = draft.items.filter(item => item.source === mall && !U().isShipping(item) && U().isExcludedRecord(item.excluded) && U().isPlainObject(item.origin));
+    const membersList = item => { const g = groupMeta(item); return g && Array.isArray(g.members) ? g.members.map(String) : []; };
+    const excludedSince = (p, q) => {
+      const members = new Set([...membersList(p), ...membersList(q)]);
+      const rev = revOf(draft, p.id);
+      return excludedProducts.some(item => item.excluded.since > rev && members.has(memberKeyOf(item.origin)));
+    };
     const held = new Set();
     const inherited = [];
     for (const p of confirmed) {
       const rel = incomingShipping.filter(q => related(p, q));
       const ex = rel.filter(q => exact(p, q));
-      if (rel.length === 1 && ex.length === 1 && relatedCount(ex[0]) === 1) {
+      if (rel.length === 1 && ex.length === 1 && relatedCount(ex[0]) === 1 && !excludedSince(p, ex[0])) {
         const q = ex[0];
         consumed.add(q);
         const entry = inheritShipping(draft, p, q, seq, provenance);
