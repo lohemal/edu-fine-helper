@@ -435,12 +435,17 @@ function decorateRow(tr, index) {
   else if (shippingFree) badges.push(`<span class="badge ok">${item.shipping.confirmedByUser ? '무료배송 확인됨' : '무료배송'}</span><span class="hint">${escapeHtml(groupLabel(item))} · Excel 미포함</span>`);
   else if (shipping && item.shipping.confirmedByUser) badges.push('<span class="badge ok">배송비 확인됨</span>');
   if (HelperUtils.isExcludedRecord(item.excluded)) badges.push('<span class="badge warn" title="장바구니에서 체크 해제된 상품입니다. 목록에는 남아 있지만 Excel 에는 넣지 않습니다. 필요 없으면 삭제하세요.">Excel 제외(체크 해제)</span>'); // §13-17
-  else if (item.excluded !== undefined) badges.push('<span class="badge error" title="Excel 제외 상태 기록이 손상되어 Excel 을 만들 수 없습니다. 복구가 필요합니다.">제외 상태 손상</span>'); // Codex M-D3P2-1
+  else if (item.excluded !== undefined) {
+    badges.push('<span class="badge error" title="Excel 제외 상태 기록이 손상되어 Excel 을 만들 수 없습니다. 복구가 필요합니다.">제외 상태 손상</span>'); // Codex M-D3P2-1
+    // M-81-2(사용자 승인 2026-12-04): 복구 선택 — Excel 에 포함(제외 해제) / Excel 제외로 기록(배송비 행은 제외 불가)
+    badges.push(`<button type="button" class="icon-btn" data-repair="active" title="손상된 제외 기록을 지우고 이 품목을 Excel 에 포함합니다">Excel 에 포함으로 복구</button>${HelperUtils.isShipping(item) ? '' : '<button type="button" class="icon-btn" data-repair="excluded" title="이 품목을 Excel 제외(체크 해제)로 다시 기록합니다">Excel 제외로 복구</button>'}`);
+  }
   if (item.quantityStatus === 'unknown') badges.push('<span class="badge error">수량 확인 필요</span>');
   if (isGmarketRow(item)) badges.push('<span class="badge warn" title="할인 적용 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 대조해 주세요">G마켓 값 재확인</span>');
   const rounding = issues.find(issue => issue.type === 'rounding');
   if (rounding) badges.push(`<span class="badge warn" title="${escapeHtml(rounding.message)}">단가 반올림 ${rounding.diff}원 차이</span>`);
   tr.querySelector('.badges').innerHTML = badges.join(' ');
+  for (const button of tr.querySelectorAll('button[data-repair]')) button.addEventListener('click', () => repairExcluded(item.id, button.dataset.repair));
   tr.classList.toggle('needs-review', issues.length > 0);
   const freeButton = tr.querySelector('.free');
   if (freeButton) freeButton.style.display = shippingUnknown ? '' : 'none';
@@ -448,6 +453,39 @@ function decorateRow(tr, index) {
   if (undoButton) undoButton.style.display = shippingFree ? '' : 'none';
   const deleteButton = tr.querySelector('.delete');
   deleteButton.title = shippingUnknown ? '미확인 배송비는 삭제 대신 금액 입력 또는 무료배송 확인으로 처리합니다' : '삭제';
+}
+// M-81-2 손상 excluded 복구(사용자 승인 2026-12-04): 2단계 확인 → 저장소 새 판독으로 그 품목의 저장 원값 excluded digest(token) 재확인 →
+//  excluded-repair 제출 → 응답 applied/duplicate + 새 판독에서 복구 결과(active: excluded 없음, excluded: 정상 제외·이 요청 id)를 확인할 때만 성공 표시.
+//  token = HelperUtils.srv1.digest(a2.realmCopy(excluded)).digest — 조정자와 같은 계산(화면에 표시된 값 기준, 저장 값이 다르면 요청하지 않음).
+const excludedDigest = value => { const copy = HelperUtils.a2.realmCopy(value); if (!copy.ok) return null; const r = HelperUtils.srv1.digest(copy.value); return r.ok ? r.digest : null; };
+async function repairExcluded(itemId, choice) {
+  const item = (draft?.items || []).find(entry => entry.id === itemId);
+  if (!item || item.excluded === undefined || HelperUtils.isExcludedRecord(item.excluded)) return;
+  const token = excludedDigest(item.excluded);
+  if (!token) { showSyncNotice('손상된 제외 기록을 읽을 수 없어 복구 요청을 보내지 않았습니다.'); return; }
+  const label = choice === 'active' ? 'Excel 에 포함' : 'Excel 제외(체크 해제)';
+  if (!confirm(`'${item.name}' 품목의 손상된 제외 상태를 "${label}"(으)로 복구할까요?\n\n품명·규격·수량·금액은 바뀌지 않습니다. 원래 손상 기록은 백업에 보관됩니다.`)) return;
+  if (!confirm(`다시 확인합니다: ${choice === 'active' ? '이 품목이 Excel 에 들어갑니다' : '이 품목은 목록에 남지만 Excel 에는 들어가지 않습니다'}. 복구할까요?`)) return;
+  let stored;
+  try { stored = (await chrome.storage.local.get('draft')).draft; } catch (error) { showSyncNotice(`저장 상태를 다시 확인하지 못해 복구 요청을 보내지 않았습니다(${error?.message || '저장소 조회 실패'}).`); return; }
+  const now = Array.isArray(stored?.items) ? stored.items.find(entry => entry && entry.id === itemId) : undefined;
+  if (!now || now.excluded === undefined || HelperUtils.isExcludedRecord(now.excluded) || excludedDigest(now.excluded) !== token) {
+    showSyncNotice('그사이 이 품목의 제외 상태가 바뀌었거나 이미 복구되어 요청을 보내지 않았습니다. 목록을 다시 확인해 주세요.');
+    return;
+  }
+  let result;
+  try { result = await DraftStore.submit({ type: 'excluded-repair', source: 'editor', itemId, recordDigest: token, choice }); } catch (error) { result = { status: 'error', error: error?.message }; }
+  let repaired = false;
+  try {
+    const back = (await chrome.storage.local.get('draft')).draft;
+    const after = Array.isArray(back?.items) ? back.items.find(entry => entry && entry.id === itemId) : undefined;
+    repaired = ['applied', 'duplicate'].includes(result?.status) && Boolean(after)
+      && (choice === 'active' ? after.excluded === undefined : HelperUtils.isExcludedRecord(after.excluded) && after.excluded.requestId === result.requestId);
+  } catch (error) { repaired = false; }
+  showSyncNotice(repaired ? `제외 상태를 복구했습니다(${label}). 원래 손상 기록은 백업에 보관했습니다.`
+    : result?.status === 'stale' ? '그사이 이 품목의 제외 상태가 바뀌어 복구하지 않았습니다. 목록을 다시 확인해 주세요.'
+    : result?.status === 'invalid' ? (result.error || '이 품목에는 이 복구를 쓸 수 없어 적용하지 않았습니다.')
+    : `복구 결과를 확인하지 못했습니다(${result?.error || result?.status || '응답 없음'}). 품목은 그대로 보존됩니다. 잠시 후 다시 확인해 주세요.`);
 }
 // P1-R05: 무료배송 확인은 행을 지우지 않고 상태로 기록한다 (배송 그룹 sellerKey 연결 유지, Excel 에서는 제외).
 function confirmFree(index) {

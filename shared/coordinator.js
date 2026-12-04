@@ -1486,6 +1486,58 @@
     const IDENTITY_DISCARD_FAIL = '같은 상품 확인 기록을 정리하지 못했습니다. 기록과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 시도해 주세요.';
     const S2_DISCARD_FAIL = '목록에 없는 품목의 확인 기록을 닫지 못했습니다(저장 확인 실패). 기록과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 시도해 주세요.';
     const IDENTITY_DISCARD_SCOPE = '이 요청은 순서를 판정할 수 없어 보류된 장바구니 기록에만 쓸 수 있습니다. 적용하지 않았습니다.';
+    // ---- M-81-2 손상 excluded 복구(사용자 승인 2026-12-04) — {type:'excluded-repair', itemId, recordDigest, choice:'active'|'excluded'} ----
+    //  recordDigest = 그 품목 저장 원값 excluded 의 SRV1 digest(a2.realmCopy → srv1.digest, 편집기와 같은 계산). excluded 가 있는데 isExcludedRecord 가 아닌
+    //  품목에만 쓴다 — 정상 제외·활성 품목·형식 오류·배송비 행의 'excluded' 선택은 invalid(excluded-repair-invalid, 효과 0), 품목 없음·digest 불일치는 stale(stale-version).
+    //  active = excluded 제거(Excel 포함), excluded = { reason:'unchecked', since:<이번 seq>, requestId }. id·사용자 값·다른 품목·배송 그룹 무변경.
+    //  감사: 원 손상 값은 기존 정상 백업 형식 draftBackup:<requestId>:<requestId>(conflict.items[0].current = 복구 전 품목 전체, incoming = 복구 뒤 품목,
+    //  choices.excludedRepair = {itemId, choice, recordDigest})에 phase1 표지와 함께 먼저 쓴다(새 키 계열·A2 event 추가 없음 — restore-backup 은 사용자 입력 필드만
+    //  되돌리므로 손상 값을 다시 만들지 않는다). draft set(품목·rev·done{b}) 뒤 readback 으로 done applied·품목 = 복구 결과를 확인한 뒤에만 성공·pending 정리.
+    //  재처리에서 같은 키의 백업이 다르면(그사이 품목·seq 가 바뀜) 덮어쓰지 않고 stale(효과 0, 그 백업은 감사 기록으로 남음).
+    const EXCLUDED_REPAIR_FAIL = '제외 상태 복구를 저장했는지 확인하지 못했습니다. 품목과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 확인해 주세요.';
+    const EXCLUDED_REPAIR_INVALID = '이 품목은 제외 상태가 손상된 품목이 아니거나 복구 선택이 올바르지 않아 복구하지 않았습니다.';
+    async function applyExcludedRepair(draft, op, h, context, terminal) {
+      const id = op.requestId;
+      const invalid = () => terminal({ status: 'invalid', code: 'excluded-repair-invalid', error: EXCLUDED_REPAIR_INVALID, requestId: id });
+      const stale = () => terminal({ status: 'stale', code: 'stale-version', requestId: id });
+      const fail = () => ({ status: 'error', requestOnly: true, error: EXCLUDED_REPAIR_FAIL, requestId: id });
+      if (typeof op.itemId !== 'string' || !op.itemId || typeof op.recordDigest !== 'string' || !op.recordDigest || !['active', 'excluded'].includes(op.choice)) return invalid();
+      if (!Array.isArray(draft.items)) return fail();
+      const index = draft.items.findIndex(item => U().isPlainObject(item) && item.id === op.itemId);
+      if (index < 0) return stale();
+      const was = draft.items[index];
+      if (was.excluded === undefined || U().isExcludedRecord(was.excluded)) return invalid(); // 활성·정상 제외 품목에는 쓰지 않는다
+      if (op.choice === 'excluded' && U().isShipping(was)) return invalid(); // 배송비 행은 Excel 제외 불가(identity-resolve exclude 와 같은 규칙)
+      const digest = rawDigest(was.excluded);
+      if (!digest) return fail();
+      if (digest !== op.recordDigest) return stale();
+      const seq = draft.seq + 1;
+      const next = clone(was);
+      if (op.choice === 'active') delete next.excluded;
+      else next.excluded = { reason: 'unchecked', since: seq, requestId: id };
+      const backupKey = `${BACKUP_PREFIX}${id}:${id}`;
+      const backup = { conflict: { id, items: [{ itemId: op.itemId, kind: 'both-modified', current: clone(was), incoming: clone(next), currentRev: revOf(draft, op.itemId) }] },
+        choices: { excludedRepair: { itemId: op.itemId, choice: op.choice, recordDigest: op.recordDigest } }, resolvedAt: op.createdAt ?? null, requestId: id };
+      const got = await S.get(backupKey);
+      if (U().hasKey(got, backupKey)) {
+        if (!(await pendingPhase1Ok(op, h))) return fail();
+        if (!U().sameCanonical(got[backupKey], backup)) return stale();
+      } else await S.set({ [backupKey]: backup, [OP_PREFIX + id]: { ...op, phase1: { hv: HV, h } } });
+      draft.items[index] = next;
+      touch(draft, op.itemId, seq);
+      draft.seq = seq;
+      draft.updatedAt = now();
+      const result = { status: 'applied', requestId: id, conflictKey: null, conflicts: [], added: 0, skipped: 0 };
+      recordDone(draft, op, result, { b: backupKey }, h);
+      prune(draft, protectedOpsOf(context), context.conflictIds);
+      await S.set({ [KEY]: draft });
+      const back = await a2Readback();
+      const doneBack = U().isPlainObject(back) && U().isPlainObject(back.done) ? U().strictDoneStatus(back.done[id], h) : null;
+      const itemBack = U().isPlainObject(back) && Array.isArray(back.items) ? back.items.find(item => U().isPlainObject(item) && item.id === op.itemId) : undefined;
+      if (!doneBack || doneBack.status !== 'applied' || !itemBack || !a2Same(itemBack, next)) return fail();
+      await removePendingIfSame(op);
+      return { ...result, draft };
+    }
     async function applyIdentityDiscard(draft, op, h, context, terminal) {
       const id = op.requestId;
       const fail = () => ({ status: 'error', requestOnly: true, error: IDENTITY_DISCARD_FAIL, requestId: id });
@@ -2252,7 +2304,7 @@
         if (!kept.ok) return { status: 'error', requestOnly: true, error: QUARANTINE_FAIL, requestId: id };
         return { status: 'rejected', kind: 'expired', reason, requestId: id, draft };
       }
-      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup', 'request-unverifiable-discard', 'identity-resolve', ...P8_RECOVERY_OPS].includes(op.type)) {
+      if (!['import', 'patch', 'resolve', 'legacy-apply', 'legacy-ack', 'restore-backup', 'request-unverifiable-discard', 'identity-resolve', 'excluded-repair', ...P8_RECOVERY_OPS].includes(op.type)) {
         const reason = `알 수 없는 요청 종류: ${op.type}`;
         // H-SP-1 잔여: 알 수 없는 종류는 멱등 격리 + pending 보존(권위 있는 종결 기록 형식이 없음 — developer recovery)
         const kept = await quarantineIdempotent(op, 'invalid', reason);
@@ -2273,6 +2325,7 @@
         const pairsForm = (U().hasKey(op, 'pairs') || U().hasKey(op, 'leftovers')) && !U().hasKey(op, 'resolution');
         return pairsForm ? applyIdentityPairs(draft, op, h, context, terminal) : applyIdentityDiscard(draft, op, h, context, terminal);
       }
+      if (op.type === 'excluded-repair') return applyExcludedRepair(draft, op, h, context, terminal); // M-81-2(사용자 승인 2026-12-04)
       if (op.type === 'request-unverifiable-discard') {
         // 해제 B(cond3:48 (b)·:50): {type,requestId,blockerId,recordDigest} 가 유효 blocker 와 정확히 맞을 때만 그 blocker 제거 + E2 audit +
         //  done[requestId] applied 를 한 W2 로 쓰고 readback 확인 뒤 pending 삭제. 원 done[sourceRequestId] 는 수정하지 않는다.

@@ -1160,7 +1160,8 @@
   //  B②(§14-7-15): restore-backup 의 backupKey·itemIds·baseRevs·backupDigest 를 끝에 추가 — 이 필드가 없는 기존 요청의 hv:2 는 그대로다(없는 필드는 opContent 에서 빠짐).
   //  A2(cond3:50): 해제 A 결속 replacesUnverifiable·해제 B discard 의 blockerId·recordDigest 를 끝에 추가 — 이 필드가 없는 기존 요청의 hv:2 는 그대로다.
   //  P-8 조건 ② D-8(a, 사용자 결정 2026-12-03): 복구·확인 op 의 결속 필드 statusRequestId·digestVersion·itemsDigest·entryId·sourceKey·sourceRecordDigest·sourceDigest 를 끝에 추가 — 없는 필드는 opContent 에서 빠지므로 기존 hv:2 불변.
-  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest', 'oh', 'ohv', 'replacesUnverifiable', 'blockerId', 'recordDigest', 'statusRequestId', 'digestVersion', 'itemsDigest', 'entryId', 'sourceKey', 'sourceRecordDigest', 'sourceDigest', 'resolution'];
+  const OP_CONTENT_FIELDS = ['type', 'mall', 'baseSeq', 'items', 'changes', 'conflictId', 'choices', 'seen', 'complete', 'coverage', 'partial', 'reviewId', 'gen', 'seenGen', 'pairs', 'leftovers', 'apply', 'extractedAt', 'digest', 'confirm', 'backupKey', 'itemIds', 'baseRevs', 'backupDigest', 'oh', 'ohv', 'replacesUnverifiable', 'blockerId', 'recordDigest', 'statusRequestId', 'digestVersion', 'itemsDigest', 'entryId', 'sourceKey', 'sourceRecordDigest', 'sourceDigest', 'resolution', 'itemId', 'choice'];
+  // ↑ M-81-2 excluded-repair(사용자 승인 2026-12-04): itemId·choice 끝 추가 — 기존 요청에는 없는 필드라 opContent 에서 빠지므로 기존 hv:2 hash 불변
   const opContent = op => Object.fromEntries(OP_CONTENT_FIELDS.filter(field => op?.[field] !== undefined).map(field => [field, op[field]]));
 
   // B④(§14-7-21): 관측 provenance·생성 기록·삭제 기록(tombstone) 판별 — 조정자·store 공용. 기본값 보충·추측 없이 원본 값 그대로 검사한다.

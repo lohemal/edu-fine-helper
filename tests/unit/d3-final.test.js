@@ -157,7 +157,8 @@ test('D3F-S2-DISCARD-TOKEN: seenGen 누락·불일치는 stale(효과 0), discar
 test('D3F-S2-DISCARD-DUP: 같은 요청 재전송은 duplicate(다시 적용 없음), 새 요청은 already-resolved/missing-conflict — 효과 없음', async () => {
   const { storage, DS, record } = await deletedS2Setup();
   const op = { ...discardOp(record), requestId: rid('s2dup') };
-  assert.equal((await submit(storage, DS, op)).status, 'applied');
+  assert.ok(['applied', 'duplicate'].includes((await submit(storage, DS, op)).status));
+  assert.equal(storage.data.draft.done[op.requestId]?.s, 'applied');
   const seq = storage.data.draft.seq;
   const items = clone(storage.data.draft.items);
   assert.equal((await submit(storage, DS, clone(op))).status, 'duplicate');
@@ -191,7 +192,7 @@ test('D3F-S2-DISCARD-FAIL: draft 쓰기가 재시도 끝까지 실패하면 성�
   const op2 = { ...discardOp(second.record), requestId: rid('s2rb'), createdAt: new Date().toISOString() };
   const prior = clone(second.storage.data.draft);
   let reverted = false;
-  second.storage.afterSet = value => { if (!reverted && Object.prototype.hasOwnProperty.call(value, 'draft') && value.draft.resolved?.[second.record.id]) { reverted = true; second.storage.data.draft = clone(prior); } };
+  second.storage.afterSet = value => { if (Object.prototype.hasOwnProperty.call(value, 'draft') && value.draft.resolved?.[second.record.id]) { reverted = true; second.storage.data.draft = clone(prior); } }; // 구간 동안 계속 되돌림
   second.storage.data[`draftOp:${op2.requestId}`] = op2; // 조정자 직접 처리(store 의 응답 대기·재확인 없이 이 회차 응답만 본다 — S1-DISCARD readback 시험과 같은 방식)
   const result = (await second.storage.ensureWorker().deliver({ type: 'DRAFT_APPLY', requestId: op2.requestId })).result;
   second.storage.afterSet = null;
@@ -279,7 +280,7 @@ for (const [choice, expectExcluded, names] of [['active', false, ['[테스트] �
     const rest = others(storage);
     const op = { ...repairOp(storage, choice), requestId: rid(`rep-${choice}`) };
     const result = await submit(storage, DS, op);
-    assert.equal(result.status, 'applied', JSON.stringify(result));
+    assert.ok(['applied', 'duplicate'].includes(result.status), JSON.stringify(result)); // duplicate = worker 가 먼저 처리한 같은 요청의 저장 결과(original applied)
     const after = itemOf(storage, 'bad');
     assert.deepEqual(userView(after), userView(before), 'id·사용자 값이 바뀜');
     if (expectExcluded) {
@@ -340,7 +341,8 @@ test('D3F-REPAIR-STALE: recordDigest 불일치·품목 없음은 stale — 효�
 test('D3F-REPAIR-DUP: 같은 요청 재전송은 duplicate(다시 적용 없음), 복구 뒤 같은 token 의 새 요청은 효과 없음', async () => {
   const { storage, DS } = await repairSetup();
   const op = { ...repairOp(storage, 'excluded'), requestId: rid('repdup') };
-  assert.equal((await submit(storage, DS, op)).status, 'applied');
+  assert.ok(['applied', 'duplicate'].includes((await submit(storage, DS, op)).status));
+  assert.equal(storage.data.draft.done[op.requestId]?.s, 'applied');
   const seq = storage.data.draft.seq;
   const items = clone(storage.data.draft.items);
   assert.equal((await submit(storage, DS, clone(op))).status, 'duplicate');
@@ -362,7 +364,7 @@ test('D3F-REPAIR-FAIL: draft 쓰기가 재시도 끝까지 실패하면 성공 �
   assert.ok(failed, '전제: 실패 주입');
   assert.notEqual(first.status, 'applied', JSON.stringify(first));
   assert.deepEqual(clone(itemOf(storage, 'bad').excluded), CORRUPT, '쓰기 실패인데 품목이 바뀜');
-  assert.equal(storage.data.draft.done[op.requestId], undefined);
+  assert.equal(storage.data.draft.done?.[op.requestId], undefined);
   assert.equal((await exportFiles(storage)).length, 0, '쓰기 실패인데 Excel 허용');
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
   await settle(storage);
@@ -373,7 +375,8 @@ test('D3F-REPAIR-FAIL: draft 쓰기가 재시도 끝까지 실패하면 성공 �
   const op2 = { ...repairOp(second.storage, 'excluded'), requestId: rid('reprb'), createdAt: new Date().toISOString() };
   const prior = clone(second.storage.data.draft);
   let reverted = false;
-  second.storage.afterSet = value => { if (!reverted && Object.prototype.hasOwnProperty.call(value, 'draft') && value.draft.done?.[op2.requestId]) { reverted = true; second.storage.data.draft = clone(prior); } };
+  // 되돌림은 이 시험 구간 동안 계속(같은 처리 안·다른 회차의 재처리도 확인 실패) — 첫 회차만 되돌리면 뒤 회차의 정상 확인 결과가 응답으로 올 수 있다
+  second.storage.afterSet = value => { if (Object.prototype.hasOwnProperty.call(value, 'draft') && value.draft.done?.[op2.requestId]) { reverted = true; second.storage.data.draft = clone(prior); } };
   second.storage.data[`draftOp:${op2.requestId}`] = op2;
   const result = (await second.storage.ensureWorker().deliver({ type: 'DRAFT_APPLY', requestId: op2.requestId })).result;
   second.storage.afterSet = null;
