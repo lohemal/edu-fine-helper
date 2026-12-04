@@ -453,9 +453,27 @@
       if (hasGroups && !U().isIdentityGroups(detail.groups)) continue;
       const groups = hasGroups ? detail.groups : [{ candidates: Array.isArray(detail.candidates) ? detail.candidates : [] }];
       out.push({ reviewId, candidateIds: groups.flatMap(group => group.candidates.map(c => c?.itemId)).filter(itemId => typeof itemId === 'string'),
-        groupKeys: hasGroups ? JSON.stringify([...new Set(detail.groups.map(group => group.groupKey))].sort()) : null });
+        groupKeys: hasGroups ? JSON.stringify([...new Set(detail.groups.map(group => group.groupKey))].sort()) : null,
+        atoms: hasGroups ? detail.groups.flatMap(group => groupKeyAtoms(group.groupKey)) : [],
+        createdSeq: Number.isInteger(pointer.createdSeq) ? pointer.createdSeq : Number.MAX_SAFE_INTEGER, detailKey: key });
     }
     return out;
+  }
+  // SI2(§13-16, 사용자 승인 2026-12-04): 묶음 키의 기본 키 목록 — 대응 묶음 키는 1차 묶음 키(reconcileGroupKey)들의 JSON 배열, 그 밖(배송 그룹
+  //  shipping:<id>·legacy-unmatched·origin-product-missing)은 문자열 하나. 기본 키를 하나라도 공유하면 같은 묶음(2차 후보 연결로 묶음 키가 합쳐져도
+  //  같은 품목을 두 review 가 가리키지 않게).
+  function groupKeyAtoms(groupKey) {
+    try { const parsed = JSON.parse(groupKey); if (Array.isArray(parsed)) return parsed.map(String); } catch (error) { /* 문자열 키 하나 */ }
+    return [String(groupKey)];
+  }
+  // SI2: 새 S1 묶음과 같은 (mall, groupKey)(기본 키 공유) 또는 같은 후보 품목을 가리키는 열린 대응 S1. 가장 오래된 것(포인터 createdSeq, 같으면 reviewId)이
+  //  갱신 대상(같은 reviewId 새 세대), 나머지는 superseded 로 닫는다(SI2 이전 저장 상태의 중복 제거). reviews 는 openReviewsOf 결과 —
+  //  관측 순서 보류 S1 은 이미 빠짐(Q6: 자동 갱신·대체·종료 대상 아님).
+  function sameGroupReviews(reviews, groups) {
+    const atoms = new Set(groups.flatMap(group => groupKeyAtoms(group.groupKey)));
+    const ids = new Set(groups.flatMap(group => group.candidates.map(candidate => candidate.itemId)));
+    return reviews.filter(review => review.atoms.some(atom => atoms.has(atom)) || review.candidateIds.some(itemId => ids.has(itemId)))
+      .sort((a, b) => (a.createdSeq - b.createdSeq) || (a.reviewId < b.reviewId ? -1 : a.reviewId > b.reviewId ? 1 : 0));
   }
   // §14-7-26 6절 S1 상세 본문(묶음 목록). 묶음이 하나면 최상위 reason·incoming·candidates 도 같은 값, 둘 이상이면 최상위 reason 'multi'.
   function identityBodyOf(op, groups) {
@@ -2273,6 +2291,7 @@
       let identityPlan = null;
       let closings = [];
       let reviewIdUsed = null;
+      let si2Refresh = null;
       let importForm = null;
       if (op.type === 'import') {
         // P2-2d3 d3-1(§14-7-26 2절): 요청 형식 6분류. 신규 필드 일부 누락·형식 오류는 효과·importStatus 없는 invalid(S3 와 섞지 않음).
@@ -2316,13 +2335,20 @@
           if (draft.items.some(item => item.source === op.mall && item.excluded !== undefined && !U().isExcludedRecord(item.excluded))) return { status: 'error', requestOnly: true, error: EXCLUDED_DAMAGED, requestId: id };
           outcome = reconcileImport(draft, op, seq, provenance, openIds, keptIdsOf(draft, op));
           // SI4(§13-16): 같은 쇼핑몰 완전 판독 apply 에서 열린 대응 S1(관측 순서 보류 제외 — Q6)의 후보 품목이 모두 모호하지 않게 대응되면 같은 draft set 에서 닫는다
-          // SI2(같은 묶음 review 하나 — 기존 reviewId 새 세대)는 보류: 기존 통과 시험 P2DE-R2H1-FAILURE(쓰기 실패 뒤 재시도 의미)와 충돌 — 보고 참조
           const reviews = openReviewsOf(draft, all, op.mall);
           const matchedIds = new Set(outcome.matched || []);
           closings = reviews.filter(review => review.candidateIds.length && review.candidateIds.every(itemId => matchedIds.has(itemId))).map(review => review.reviewId);
           if (outcome.groups.length) {
-            reviewIdUsed = id;
-            identityPlan = planIdentityGeneration({ all, draft, op, h, reviewId: reviewIdUsed, body: identityBodyOf(op, outcome.groups) });
+            // SI2(§13-16, 사용자 승인 2026-12-04): 같은 (mall, groupKey) 의 열린 대응 S1 이 있으면 새 review 를 만들지 않고 가장 오래된 그 review 를
+            //  같은 reviewId 의 새 세대(이번 관측의 묶음 전체·후보 rev·refreshedAt)로 갱신 — 나머지 같은 묶음 review 는 superseded 로 닫는다.
+            //  상세 선기록(planIdentityGeneration, phase1) → 포인터 교체는 효과·done 과 같은 draft set → readback 뒤 옛 세대 상세 정리(SI8).
+            //  재처리는 같은 세대 재사용(같은 body·createdSeq), 저장 실패면 포인터·done 무변경(옛 세대 그대로). 관측 순서 보류 S1 은 대상 아님(Q6).
+            const same = sameGroupReviews(reviews.filter(review => !closings.includes(review.reviewId)), outcome.groups);
+            reviewIdUsed = same.length ? same[0].reviewId : id;
+            si2Refresh = same.length ? { target: same[0], superseded: same.slice(1) } : null;
+            const body = identityBodyOf(op, outcome.groups);
+            if (si2Refresh) body.refreshedAt = typeof op.createdAt === 'string' ? op.createdAt : ''; // 결정적 값(재처리 같은 세대) — 갱신한 요청 시각
+            identityPlan = planIdentityGeneration({ all, draft, op, h, reviewId: reviewIdUsed, body });
             if (!identityPlan.ok) return identityRejected();
           }
         } else if (observation.mode === 'apply') outcome = applyImport(draft, op, seq, provenance); // 이전 형식(①) — 기존 계약 경로 그대로
@@ -2509,14 +2535,16 @@
           result.reviewId = id;
         } else if (closings.length || identityPlan?.ok) {
           const pointers = { ...(U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {}) };
-          if (closings.length) {
-            // SI4: 닫는 review 증거 identityResolved{how:'obsolete'} — 컨테이너가 손상이면 닫지 않는다(증거 없이 닫지 않음)
+          const supersededIds = si2Refresh ? si2Refresh.superseded.map(review => review.reviewId) : [];
+          if (closings.length || supersededIds.length) {
+            // SI4: 닫는 review 증거 identityResolved{how:'obsolete'}, SI2 중복 제거: {how:'superseded'} — 컨테이너가 손상이면 닫지 않는다(증거 없이 닫지 않음)
             const resolvedContainer = draft.identityResolved;
             if (resolvedContainer === undefined || resolvedContainer === null || U().isPlainObject(resolvedContainer)) {
               const evidence = { ...(U().isPlainObject(resolvedContainer) ? resolvedContainer : {}) };
               for (const reviewId of closings) { delete pointers[reviewId]; evidence[reviewId] = { how: 'obsolete', seq, requestId: id }; }
+              for (const reviewId of supersededIds) { delete pointers[reviewId]; evidence[reviewId] = { how: 'superseded', seq, requestId: id }; }
               draft.identityResolved = evidence;
-            }
+            } else if (si2Refresh) si2Refresh.superseded = []; // 닫지 못한 중복 review 는 열린 채 둔다(상세도 정리하지 않음)
           }
           draft.openIdentityReviews = pointers;
         }
@@ -2536,6 +2564,19 @@
       await S.set({ [KEY]: draft });
       // 3) 정리 (실패해도 다음 처리 때 다시 정리, 완료 기록은 I2 로 보호)
       if (op.type === 'resolve') await safeRemove(CONFLICT_PREFIX + op.conflictId);
+      if (si2Refresh && identityPlan?.ok) {
+        // SI2·SI8: 포인터가 새 세대로 저장된 것을 다시 읽어 확인한 뒤에만 옛 세대·superseded 상세를 지운다(실패·불일치면 남김 — SI7(a) 다음 회차 정리).
+        try {
+          const back = await readDraft();
+          const pointers = U().isPlainObject(back.openIdentityReviews) ? back.openIdentityReviews : {};
+          if (pointers[reviewIdUsed]?.gen === identityPlan.gen) {
+            if (si2Refresh.target.detailKey !== identityPlan.key) await safeRemove(si2Refresh.target.detailKey);
+            for (const review of si2Refresh.superseded) if (!U().hasKey(pointers, review.reviewId)) await safeRemove(review.detailKey);
+          }
+        } catch (error) {
+          safeLog('warn', 'S1 옛 세대 상세 정리 보류', error, id); // 커밋 뒤 정리 실패는 결과를 바꾸지 않는다(다음 회차 SI7 정리)
+        }
+      }
       await removeProcessedPending(op, processedDigest, processedCopy);
       return { ...result, draft };
     }
