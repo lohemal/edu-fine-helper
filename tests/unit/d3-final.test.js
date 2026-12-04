@@ -437,3 +437,81 @@ test('D3F-REPAIR-EDITOR: "제외 상태 손상" 품목에 복구 선택(포함·
   assert.equal(files.length, 1, '복구 뒤 Excel 차단');
   assert.deepEqual(files[0].rows, clone(U.exportRows(storage.data.draft.items)), 'Excel 행·금액이 목록 상태와 다름');
 });
+
+// ================================ 4. 제외된 품목이 든 배송 그룹(사용자 승인 2026-12-04) ================================
+//  사용자 확정 배송비 행 p 와 정확히 같은 그룹(seller·members) q 라도, 그 그룹 구성 상품(members) 중 p 를 마지막으로 확정·승계한 뒤 Excel 제외된 상품이 있으면
+//  (excluded.since > rev(p)) 자동 승계하지 않고 p 보존 + S1 shipping-group — 기존 identity-resolve(짝/새 그룹+유지·삭제)로 해결, 해결 뒤 같은 장바구니에서 재발 없음.
+const tokenOfS1 = (storage, reviewId) => {
+  const gen = storage.data.draft.openIdentityReviews[reviewId].gen;
+  const key = `draftIdentityReview:${reviewId}:${gen}`;
+  const u = storage.ensureWorker().context.HelperUtils;
+  return { gen, recordDigest: u.srv1.digest(u.a2.realmCopy(storage.data[key]).value).digest };
+};
+const shipGroupCart = (bChecked, other = null) => eCart(eSeller([eItem({ seq: 4701, product: 9701, name: '[테스트] 배송 가', price: '1,000' }), eItem({ seq: 4702, product: 9702, name: '[테스트] 배송 나', price: '2,000', checked: bChecked })], 's1', '2,500원'),
+  ...(other ? [eSeller([eItem({ seq: 4711, product: 9711, name: '[테스트] 다른 판매자 다', price: '1,500', seller: 's2' }), eItem({ seq: 4712, product: 9712, name: '[테스트] 다른 판매자 라', price: '500', seller: 's2', checked: other.dChecked })], 's2', '3,000원')] : []));
+async function shipExcludedSetup({ other = false } = {}) {
+  const { storage, DS } = await firstImport(shipGroupCart(true, other ? { dChecked: true } : null), other ? ['ga', 'na', 'da', 'ra'] : ['ga', 'na']);
+  const ship = shippingRows(storage).find(item => item.shipping.sellerKey === 's1');
+  await edit(storage, DS, ship.id, { totalPrice: 3000, shipping: { ...ship.shipping, status: 'paid', confirmedByUser: true } });
+  return { storage, DS, shipId: ship.id };
+}
+const shipS1 = storage => openS1(storage).find(entry => (entry.detail?.groups || []).some(g => g.reason === 'shipping-group'));
+test('D3F-SHIP-EXCLUDED: 사용자 확정 배송 그룹의 상품이 체크 해제(Excel 제외)되면 같은 구성 그룹이라도 자동 승계하지 않고 S1 shipping-group — 사용자 금액 보존·새 배송비 행 없음(이중 청구 없음)·Excel 차단', async () => {
+  const { storage, DS, shipId } = await shipExcludedSetup();
+  await importAt(storage, DS, shipGroupCart(false), ['n1', 'n2'], 1, 'uncheck');
+  assert.equal(U.isExcludedRecord(itemOf(storage, 'na').excluded), true, '전제: 체크 해제 상품 Excel 제외');
+  const s1 = shipS1(storage);
+  assert.ok(s1, '제외된 상품이 든 배송 그룹을 자동 승계함(S1 shipping-group 없음)');
+  const group = s1.detail.groups.find(g => g.reason === 'shipping-group');
+  assert.deepEqual(group.candidates.map(c => c.itemId), [shipId]);
+  assert.deepEqual(group.incoming.map(item => item.name), ['배송비']);
+  assert.deepEqual(shippingRows(storage).map(item => ({ id: item.id, totalPrice: item.totalPrice, confirmed: item.shipping.confirmedByUser })), [{ id: shipId, totalPrice: 3000, confirmed: true }], '사용자 금액이 바뀌거나 배송비 행이 늘어남');
+  assert.equal((await exportFiles(storage)).length, 0, 'S1 이 열려 있는데 Excel 생성');
+});
+test('D3F-SHIP-EXCLUDED-RESOLVE: 그 S1 은 기존 identity-resolve 로 해결 — 같은 그룹(짝)이면 사용자 금액 1행, 해결 뒤 최신 목록으로 Excel 행·금액 일치, 같은 장바구니 재가져오기에서 재발 없음 / 새 그룹+삭제면 새 행 1행', async () => {
+  {
+    const { storage, DS, shipId } = await shipExcludedSetup();
+    await importAt(storage, DS, shipGroupCart(false), ['n1', 'n2'], 1, 'uncheck');
+    const s1 = shipS1(storage);
+    const index = s1.detail.groups.flatMap(g => g.incoming).findIndex(item => item.name === '배송비');
+    const token = tokenOfS1(storage, s1.id);
+    const result = await submit(storage, DS, { type: 'identity-resolve', source: 'editor', reviewId: s1.id, gen: token.gen, recordDigest: token.recordDigest, pairs: { [index]: shipId }, leftovers: {} });
+    assert.equal(result.status, 'applied', JSON.stringify(result));
+    assert.deepEqual(shippingRows(storage).map(item => ({ id: item.id, totalPrice: item.totalPrice })), [{ id: shipId, totalPrice: 3000 }], '승계 실패·이중 행');
+    const files = await exportFiles(storage);
+    assert.equal(files.length, 1, '해결 뒤 Excel 차단');
+    assert.deepEqual(files[0].rows, clone(U.exportRows(storage.data.draft.items)), 'Excel 이 최신 목록 상태와 다름');
+    assert.deepEqual(files[0].rows.slice(1).map(row => [row[0], row[5]]), [['[테스트] 배송 가', 1000], ['배송비', 3000]], 'Excel 행·금액(제외 상품 없음·배송비 1행)');
+    await importAt(storage, DS, shipGroupCart(false), ['m1', 'm2'], 2, 'again');
+    assert.equal(shipS1(storage), undefined, '해결한 배송 그룹 S1 이 같은 장바구니에서 재발');
+    assert.deepEqual(shippingRows(storage).map(item => ({ id: item.id, totalPrice: item.totalPrice })), [{ id: shipId, totalPrice: 3000 }]);
+  }
+  {
+    const { storage, DS, shipId } = await shipExcludedSetup();
+    await importAt(storage, DS, shipGroupCart(false), ['n1', 'n2'], 1, 'uncheck');
+    const s1 = shipS1(storage);
+    const index = s1.detail.groups.flatMap(g => g.incoming).findIndex(item => item.name === '배송비');
+    const token = tokenOfS1(storage, s1.id);
+    const result = await submit(storage, DS, { type: 'identity-resolve', source: 'editor', reviewId: s1.id, gen: token.gen, recordDigest: token.recordDigest, pairs: { [index]: 'new' }, leftovers: { [shipId]: 'delete' } });
+    assert.equal(result.status, 'applied', JSON.stringify(result));
+    assert.deepEqual(shippingRows(storage).map(item => item.totalPrice), [2500], '새 그룹 행만 남아야 함(이중 청구 없음)');
+    const files = await exportFiles(storage);
+    assert.equal(files.length, 1);
+    assert.deepEqual(files[0].rows, clone(U.exportRows(storage.data.draft.items)));
+  }
+});
+test('D3F-SHIP-EXCLUDED-OTHER-SELLER: 다른 판매자 그룹의 상품 제외는 이 그룹 승계에 영향 없음(판매자 섞임 없음) — 이 그룹은 그대로 승계·S1 없음', async () => {
+  const { storage, DS, shipId } = await shipExcludedSetup({ other: true });
+  await importAt(storage, DS, shipGroupCart(true, { dChecked: false }), ['n1', 'n2', 'n3', 'n4'], 1, 'other');
+  assert.equal(U.isExcludedRecord(itemOf(storage, 'ra').excluded), true, '전제: 다른 판매자 상품 제외');
+  assert.equal(shipS1(storage), undefined, '다른 판매자 상품 제외로 이 그룹이 보류됨');
+  const s1Row = shippingRows(storage).filter(item => item.shipping.sellerKey === 's1');
+  assert.deepEqual(s1Row.map(item => ({ id: item.id, totalPrice: item.totalPrice })), [{ id: shipId, totalPrice: 3000 }], '이 그룹 사용자 금액 승계 실패');
+  assert.deepEqual(shippingRows(storage).filter(item => item.shipping.sellerKey === 's2').map(item => item.totalPrice), [3000], '다른 판매자 배송비 행');
+});
+test('D3F-SHIP-EXCLUDED-CONTROL: 제외 변화 없이 같은 구성 그룹을 다시 가져오면 기존대로 자동 승계(S1 없음)', async () => {
+  const { storage, DS, shipId } = await shipExcludedSetup();
+  await importAt(storage, DS, shipGroupCart(true), ['n1', 'n2'], 1, 'same');
+  assert.equal(shipS1(storage), undefined);
+  assert.deepEqual(shippingRows(storage).map(item => ({ id: item.id, totalPrice: item.totalPrice })), [{ id: shipId, totalPrice: 3000 }]);
+});
