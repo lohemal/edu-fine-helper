@@ -4843,8 +4843,11 @@ test('P2DE-B3-S1-PHASE1-FAIL (C02·R8-I12): 상세+phase1 set 실패 순간 둘 
   assert.equal(atFailure.data[`draftOp:${op.requestId}`]?.phase1, undefined, '실패한 set 의 phase1 표지가 남음');
   assert.deepEqual(clone(atFailure.data.draft.items), clone(before.items));
   assert.deepEqual(clone(atFailure.data.draft.clockMark ?? null), markBefore, '실패 순간 clockMark 가 바뀜');
-  assert.equal(await listCount(storage), q1Before, 'Q1 목록이 바뀜(정상 S1 은 P2-2e2 전 Excel 비차단)');
+  // 기대 변경(2026-12-04 사용자 승인 A — P2-2e2 정상 S1 Excel 차단): "실패 순간 Q1 불변"은 실패 순간 저장소 snapshot 으로 판정하고,
+  //  재시도 뒤 정상 보류 S1 은 Q1 목록에 들어가 Excel 을 막아야 한다(이전 단언 "정상 S1 은 P2-2e2 전 Excel 비차단"은 승인으로 대체).
+  assert.equal((await DS.listConflicts(clone(atFailure.data))).length, q1Before, '실패 순간 Q1 목록이 바뀜');
   assert.ok(storage.data.draft.openIdentityReviews?.[op.requestId], '재시도 뒤 보류 S1 없음');
+  assert.equal(await listCount(storage), q1Before + 1, '재시도 뒤 정상 S1 이 Q1 목록에 없음(Excel 비차단)');
 });
 test('P2DE-B3-S1-PHASE2-FAIL-RESTART (C03·R8-I11): 상세 선기록 직후 중단 → 재시작 재처리는 같은 상세를 다시 쓰지 않고(쓰기 1회) 포인터 1·완료 1', async () => {
   const { storage, DS, op } = await b3HoldCase();
