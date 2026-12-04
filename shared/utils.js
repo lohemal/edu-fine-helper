@@ -1012,8 +1012,10 @@
     if (typeof value.createdAt !== 'string' || typeof value.source !== 'string') return false;
     if (value.opType !== 'patch' && value.opType !== 'import') return false;
     if (!Array.isArray(value.items) || !value.items.length) return false;
-    const entryOk = entry => isPlainObject(entry) && typeof entry.itemId === 'string' && Boolean(entry.itemId) && CONFLICT_ENTRY_KINDS.includes(entry.kind)
-      && optionalObject(entry.current) && optionalObject(entry.incoming) && optionalRev(entry.currentRev) && optionalRev(entry.baseRev);
+    // P2-2d3 1차(§13-3·§13-8 S2): import-update 항목은 가져오기 요청 기록에서만, 정해진 형식(isImportUpdateEntry)만 정상
+    const entryOk = entry => (isPlainObject(entry) && entry.kind === 'import-update' ? value.opType === 'import' && isImportUpdateEntry(entry)
+      : isPlainObject(entry) && typeof entry.itemId === 'string' && Boolean(entry.itemId) && CONFLICT_ENTRY_KINDS.includes(entry.kind)
+      && optionalObject(entry.current) && optionalObject(entry.incoming) && optionalRev(entry.currentRev) && optionalRev(entry.baseRev));
     if (!value.items.every(entryOk)) return false;
     if (value.v !== undefined && value.v !== 2) return false;
     if (value.gen !== undefined && typeof value.gen !== 'string') return false;
@@ -1023,6 +1025,33 @@
     if (value.mig !== undefined && typeof value.mig !== 'string') return false;
     if (value.refreshedAt !== undefined && typeof value.refreshedAt !== 'string') return false;
     return true;
+  }
+  // P2-2d3 1차(§13-3·§13-8, 사용자 승인 2026-12-04): S2 항목 { itemId, kind:'import-update', fields:{ <공용 필드>:{ base, current, incoming } }, observed, currentRev }.
+  //  공용 필드만(name·quantity·quantityStatus·totalPrice — 사용자 필드 option 은 S2 대상 아님). base 는 기준선이 없으면 null(결정 A, 승격 품목).
+  //  observed = 이번 관측의 기준선 후보(extracted 형식). 허용 밖 키·값 형식이 하나라도 어긋나면 정상 기록이 아님(격리·Q1 경로).
+  const IMPORT_UPDATE_FIELDS = {
+    name: v => typeof v === 'string',
+    quantity: v => Number.isInteger(v) && v >= 0,
+    quantityStatus: v => v === '' || v === 'unknown',
+    totalPrice: v => Number.isInteger(v) && v >= 0
+  };
+  const IMPORT_UPDATE_KEYS = ['itemId', 'kind', 'fields', 'observed', 'currentRev'];
+  function isImportUpdateEntry(entry) {
+    const keysOf = (object, fields) => Object.keys(object).length === fields.length && fields.every(field => hasKey(object, field));
+    if (!isPlainObject(entry) || !keysOf(entry, IMPORT_UPDATE_KEYS) || entry.kind !== 'import-update') return false;
+    if (typeof entry.itemId !== 'string' || !entry.itemId || !Number.isInteger(entry.currentRev)) return false;
+    if (!isPlainObject(entry.fields)) return false;
+    const names = Object.keys(entry.fields);
+    if (!names.length || !names.every(name => hasKey(IMPORT_UPDATE_FIELDS, name))) return false;
+    for (const name of names) {
+      const field = entry.fields[name];
+      const ok = IMPORT_UPDATE_FIELDS[name];
+      if (!isPlainObject(field) || !keysOf(field, ['base', 'current', 'incoming'])) return false;
+      if (!(field.base === null || ok(field.base)) || !ok(field.current) || !ok(field.incoming)) return false;
+    }
+    const observed = entry.observed;
+    return isPlainObject(observed) && keysOf(observed, ['name', 'quantity', 'quantityStatus', 'totalPrice'])
+      && Object.entries(observed).every(([name, value]) => IMPORT_UPDATE_FIELDS[name](value));
   }
   // B②(§14-7-15): 정상 해결 백업 판별 — {conflict:{id, items[]}, choices, requestId, resolvedAt?}. conflictId·requestId 가 주어지면 같아야 한다
   //  (결정적 키 draftBackup:<c>:<r> 는 둘 다, 옛 키 draftBackup:<c> 는 c 만). legacy-apply 백업·손상 값은 정상 아님(복구 대상 아님).
@@ -1189,7 +1218,101 @@
     if (selected.length !== seenSelected.length || selected.some((key, index) => key !== seenSelected[index])) return { form: 'new', s3: 'contradiction' };
     return { form: 'new', s3: null };
   }
-  const isCorruptTombstoneContainer = value => value !== undefined && value !== null && (!isPlainObject(value) || Object.values(value).some(list => !Array.isArray(list)));
+  // ---- P2-2d3 1차(d3-2, 사용자 승인 2026-12-04) 품목 대응 순수 함수 — §13-6 1·2·3차, §13-15 교환 가능, §14-7-26 3절 계약 ----
+  //  입력 existing[] = { id, origin:{product,variant,seller,line,occ}, user: 사용자 입력 서명|null, open, excluded }, incoming[] = { origin }.
+  //  반환 { pairs:[{id,index}], reviews:[{reason,ids,indexes}], added:[index], missing:[id] } — 유일 대응 / 복수 후보(order-unstable·count-mismatch·
+  //  partial-not-unique) / 증거 부족(key-changed) / 대응 없음. 복수 후보·증거 부족은 임의 대응하지 않는다. 저장·입력 변경 없음.
+  //  쇼핑몰 무관(origin 필드만 본다). legacy·제외·배송비·origin 없는 새 품목은 호출자(조정자)가 범위에서 미리 뺀다.
+  const presentId = value => value !== null && value !== undefined && value !== '';
+  // 1차 묶음 키(§13-6): product·variant·seller(있음/없음과 값)·line(있음/없음과 값). occ 는 묶음 안 순번.
+  const reconcileGroupKey = o => JSON.stringify([o.product, o.variant ?? '', presentId(o.seller) ? o.seller : null, presentId(o.line) ? o.line : null]);
+  const sameBase = (a, b) => a.product === b.product && (a.variant ?? '') === (b.variant ?? '');
+  // 2차 후보: 같은 product·variant 이고 seller·line 각각 (양쪽 같음 / 한쪽만 있음 / 양쪽 없음)
+  const partialCandidate = (a, b) => sameBase(a, b)
+    && ['seller', 'line'].every(f => (presentId(a[f]) && presentId(b[f]) && a[f] === b[f]) || !presentId(a[f]) || !presentId(b[f]));
+  // 3차 값 변경 후보: 같은 product·variant 이고 seller 또는 line 이 양쪽에 있는데 값이 다름
+  const keyChanged = (a, b) => sameBase(a, b) && ['seller', 'line'].some(f => presentId(a[f]) && presentId(b[f]) && a[f] !== b[f]);
+  // §13-15 교환 가능: 열린 상태 없음 · 모두 활성 · 사용자 입력 서명이 모두 같음(없음 포함)
+  const interchangeable = rows => rows.every(r => !r.open && !r.excluded) && new Set(rows.map(r => r.user ?? null)).size === 1;
+  function connected(nodes, edges) {
+    const parent = new Map(nodes.map(n => [n, n]));
+    const find = n => { let r = n; while (parent.get(r) !== r) r = parent.get(r); while (parent.get(n) !== r) { const next = parent.get(n); parent.set(n, r); n = next; } return r; };
+    for (const [a, b] of edges) parent.set(find(a), find(b));
+    const groups = new Map();
+    for (const n of nodes) { const r = find(n); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(n); }
+    return [...groups.values()];
+  }
+  const occOf = o => (Number.isFinite(o?.occ) ? o.occ : Infinity);
+  function reconcilePlan({ existing = [], incoming = [] } = {}) {
+    const pairs = [];
+    const reviews = [];
+    const usedE = new Set();
+    const usedI = new Set();
+    const ex = existing.map((e, k) => ({ ...e, k }));
+    const inc = incoming.map((x, index) => ({ origin: x.origin, index }));
+    const eNode = e => `e:${e.k}`;
+    const iNode = x => `i:${x.index}`;
+    // 1차(정확): 묶음별 기존 n·새 m
+    const groups = new Map();
+    const groupOf = key => { if (!groups.has(key)) groups.set(key, { e: [], i: [] }); return groups.get(key); };
+    for (const e of ex) groupOf(reconcileGroupKey(e.origin)).e.push(e);
+    for (const x of inc) groupOf(reconcileGroupKey(x.origin)).i.push(x);
+    for (const g of groups.values()) {
+      const n = g.e.length;
+      const m = g.i.length;
+      if (!n || !m) continue;
+      if (n === 1 && m === 1) { pairs.push({ id: g.e[0].id, index: g.i[0].index }); usedE.add(g.e[0].k); usedI.add(g.i[0].index); continue; }
+      if (n === m && interchangeable(g.e)) {
+        const es = [...g.e].sort((a, b) => (occOf(a.origin) - occOf(b.origin)) || (a.k - b.k));
+        const is = [...g.i].sort((a, b) => (occOf(a.origin) - occOf(b.origin)) || (a.index - b.index));
+        es.forEach((e, j) => { pairs.push({ id: e.id, index: is[j].index }); usedE.add(e.k); usedI.add(is[j].index); });
+        continue;
+      }
+      reviews.push({ reason: n === m ? 'order-unstable' : 'count-mismatch', ids: g.e.map(e => e.id), indexes: g.i.map(x => x.index) });
+      g.e.forEach(e => usedE.add(e.k)); g.i.forEach(x => usedI.add(x.index));
+    }
+    // 2차(부분): 남은 것끼리 후보 관계 — 서로 유일하면 대응, 아니면 연결 요소 전체 S1(partial-not-unique)
+    const leftE = ex.filter(e => !usedE.has(e.k));
+    const leftI = inc.filter(x => !usedI.has(x.index));
+    const edges = [];
+    for (const e of leftE) for (const x of leftI) if (reconcileGroupKey(e.origin) !== reconcileGroupKey(x.origin) && partialCandidate(e.origin, x.origin)) edges.push([eNode(e), iNode(x)]);
+    const degree = new Map();
+    for (const [a, b] of edges) { degree.set(a, (degree.get(a) || 0) + 1); degree.set(b, (degree.get(b) || 0) + 1); }
+    const byNode = new Map([...ex.map(e => [eNode(e), e]), ...inc.map(x => [iNode(x), x])]);
+    for (const comp of connected([...new Set(edges.flat())], edges)) {
+      const es = comp.filter(n => n.startsWith('e:')).map(n => byNode.get(n));
+      const is = comp.filter(n => n.startsWith('i:')).map(n => byNode.get(n));
+      if (es.length === 1 && is.length === 1 && degree.get(eNode(es[0])) === 1 && degree.get(iNode(is[0])) === 1) pairs.push({ id: es[0].id, index: is[0].index });
+      else reviews.push({ reason: 'partial-not-unique', ids: es.map(e => e.id), indexes: is.map(x => x.index) });
+      es.forEach(e => usedE.add(e.k)); is.forEach(x => usedI.add(x.index));
+    }
+    // 3차(값 변경): 남은 것끼리 key-changed 연결 요소 → 증거 부족 S1(사용자 입력 유무 무관, Q4)
+    const leftE3 = ex.filter(e => !usedE.has(e.k));
+    const leftI3 = inc.filter(x => !usedI.has(x.index));
+    const edges3 = [];
+    for (const e of leftE3) for (const x of leftI3) if (keyChanged(e.origin, x.origin)) edges3.push([eNode(e), iNode(x)]);
+    for (const comp of connected([...new Set(edges3.flat())], edges3)) {
+      const es = comp.filter(n => n.startsWith('e:')).map(n => byNode.get(n));
+      const is = comp.filter(n => n.startsWith('i:')).map(n => byNode.get(n));
+      reviews.push({ reason: 'key-changed', ids: es.map(e => e.id), indexes: is.map(x => x.index) });
+      es.forEach(e => usedE.add(e.k)); is.forEach(x => usedI.add(x.index));
+    }
+    return {
+      pairs,
+      reviews,
+      added: inc.filter(x => !usedI.has(x.index)).map(x => x.index),
+      missing: ex.filter(e => !usedE.has(e.k)).map(e => e.id)
+    };
+  }
+  // 결정 ① B(§13-6·§13-11-1): 이전 버전 품목(origin 없음)의 URL 상품 번호 — 추출기 product 와 같은 표기(goodscode:<코드>, products:<번호>). 없으면 null.
+  function legacyProductOf(url) {
+    const text = typeof url === 'string' ? url : '';
+    const elevenst = text.match(/11st\.co\.kr\/products\/(\d+)/i);
+    if (elevenst) return `products:${elevenst[1]}`;
+    const code = text.match(/[?&]goodscode=([A-Za-z0-9_-]+)/i);
+    return code ? `goodscode:${code[1]}` : null;
+  }
+  const isCorruptTombstoneContainer =value => value !== undefined && value !== null && (!isPlainObject(value) || Object.values(value).some(list => !Array.isArray(list)));
 
   // B③(§14-7-18, 14-3-10-3) 관측 요약 oh:v1 — 추출 결과 하나(선택·미선택·배송 행 모두)와 고정 coverage 목록으로 만든다.
   //  행 레코드는 판독 근거(productEvidence·sellerEvidence·lineEvidence·confidence, 배송 그룹 sellerEvidence·memberEvidence — R4-N4)를 포함하고
@@ -1584,5 +1707,5 @@
   });
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, reconcilePlan, reconcileGroupKey, legacyProductOf, isImportUpdateEntry, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
 })();
