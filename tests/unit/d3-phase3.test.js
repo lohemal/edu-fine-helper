@@ -254,7 +254,125 @@ test('D3P3-SI4: 부재 S1 의 품목이 다음 완전 판독에서 다시 모호
   assert.equal(storage.data.draft.identityResolved?.[s1.id]?.how, 'obsolete');
   assert.deepEqual(products(storage).map(item => item.id).sort(), ['ga', 'na']);
 });
-// D3P3-SI2(같은 묶음 review 하나)는 보류 — 기존 통과 시험 P2DE-R2H1-FAILURE 와 충돌(쓰기 실패 뒤 같은 처리 안의 재시도가 새 세대를 커밋), 결정 필요(보고)
+// ---- SI2(§13-16, 사용자 승인 2026-12-04): (mall, groupKey) 마다 열린 review 하나 — 같은 묶음 S1 을 다시 만드는 가져오기는 기존 review 를 새 관측으로 갱신 ----
+const si2Two = eCart(eSeller([eItem({ seq: 4501, product: 9501, name: '[테스트] 가' }), eItem({ seq: 4502, product: 9502, name: '[테스트] 나' })]));
+const si2One = price => eCart(eSeller([eItem({ seq: 4501, product: 9501, name: '[테스트] 가', price })]));
+async function si2Setup() {
+  const { storage, DS } = await firstImport(si2Two, ['ga', 'na']);
+  await importAt(storage, DS, si2One('3,100'), ['n1'], 1, 'si2a');
+  const [first] = openS1(storage);
+  assert.equal(first?.detail?.reason, 'removal-unconfirmed', '전제: 부재 S1');
+  return { storage, DS, first };
+}
+test('D3P3-SI2: 같은 묶음에서 S1 이 계속되는 가져오기를 반복해도 열린 review 는 하나(같은 reviewId 새 세대 — 새 관측·후보 rev·refreshedAt)이고 상세 기록도 정리 뒤 하나', async () => {
+  const { storage, DS, first } = await si2Setup();
+  const { op } = await importAt(storage, DS, si2One('3,200'), ['n2'], 2, 'si2b');
+  const open = openS1(storage);
+  assert.equal(open.length, 1, '열린 review 가 둘');
+  assert.equal(open[0].id, first.id, '같은 묶음인데 새 reviewId');
+  assert.notEqual(open[0].pointer.gen, first.pointer.gen, '새 관측으로 갱신되지 않음');
+  assert.equal(open[0].detail.creator, op.requestId, '갱신한 요청이 상세 creator 가 아님');
+  assert.equal(typeof open[0].detail.refreshedAt, 'string', 'refreshedAt 없음');
+  assert.equal(open[0].detail.groups[0].candidates[0].currentRev, storage.data.draft.revs.na, '후보 rev 가 최신이 아님');
+  assert.equal(itemOf(storage, 'ga').totalPrice, 3200, '대응 품목은 일반 규칙대로 갱신');
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(storage);
+  assert.deepEqual(storage.keys('draftIdentityReview:'), [`draftIdentityReview:${first.id}:${open[0].pointer.gen}`], '옛 세대 상세가 정리되지 않음');
+  assert.equal((await exportFiles(storage)).length, 0, 'S1 이 열려 있는데 Excel 생성');
+});
+test('D3P3-SI2-Q6: 관측 순서 보류 S1(observation-out-of-order)은 SI2 갱신·대체·자동 종료 대상이 아니다 — 같은 쇼핑몰 대응 S1 만 갱신', async () => {
+  const { storage, DS } = await firstImport(si2Two, ['ga', 'na']);
+  await importAt(storage, DS, si2One('3,100'), ['n1'], 5, 'q6a');
+  const [apply] = openS1(storage);
+  const older = importOp(cart(si2One('2,900'), ['o1']), { at: at(3), tag: 'q6old', baseSeq: storage.data.draft.seq });
+  await submit(storage, DS, older);
+  const held = openS1(storage).find(entry => entry.detail?.reason === 'observation-out-of-order');
+  assert.ok(held, '전제: 관측 보류 S1');
+  const heldBefore = clone(held);
+  await importAt(storage, DS, si2One('3,300'), ['n2'], 6, 'q6b');
+  const open = openS1(storage);
+  assert.equal(open.length, 2, `열린 S1 수 ${open.length}`);
+  const heldAfter = open.find(entry => entry.id === held.id);
+  assert.ok(heldAfter, '관측 보류 S1 이 닫히거나 대체됨(Q6)');
+  assert.deepEqual(clone(heldAfter), heldBefore, '관측 보류 S1 이 갱신됨(Q6)');
+  const applyAfter = open.find(entry => entry.id === apply.id);
+  assert.ok(applyAfter && applyAfter.pointer.gen !== apply.pointer.gen, '대응 S1 이 같은 reviewId 로 갱신되지 않음');
+  assert.equal(storage.data.draft.identityResolved?.[held.id], undefined, '관측 보류 S1 에 종료 증거');
+});
+test('D3P3-SI2-FAILURE: SI2 갱신의 draft 쓰기가 자동 재시도 끝까지 실패하면 열린 표식·done 무변경(미커밋 세대 비노출), 다음 회차 1회 적용·상세 키 중복 없음, 같은 요청 재전송은 duplicate', async () => {
+  const { storage, DS, first } = await si2Setup();
+  const op = importOp(cart(si2One('3,200'), ['n2']), { at: at(2), tag: 'si2f', baseSeq: storage.data.draft.seq });
+  let failed = false;
+  storage.failWhen = value => { if (Object.prototype.hasOwnProperty.call(value, 'draft')) { failed = true; return true; } return false; };
+  const firstResult = await submitRaw(storage, DS, op);
+  await waitFor(() => failed && storage.data.draftQueueStatus?.state === 'blocked', 8000);
+  assert.ok(failed, '전제: 실패 주입');
+  assert.notEqual(firstResult.status, 'applied', `쓰기 실패인데 성공 응답 ${JSON.stringify(firstResult)}`);
+  assert.deepEqual(clone(storage.data.draft.openIdentityReviews), { [first.id]: clone(first.pointer) }, '쓰기 실패 뒤 열린 표식이 바뀜');
+  assert.equal(storage.data.draft.done[op.requestId], undefined, '쓰기 실패인데 완료 기록');
+  storage.failWhen = null;
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(storage);
+  assert.equal(storage.data.draft.done[op.requestId]?.s, 'applied', '재처리 뒤 적용되지 않음');
+  const open = openS1(storage);
+  assert.equal(open.length, 1);
+  assert.equal(open[0].id, first.id);
+  assert.notEqual(open[0].pointer.gen, first.pointer.gen);
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(storage);
+  assert.deepEqual(storage.keys('draftIdentityReview:'), [`draftIdentityReview:${first.id}:${open[0].pointer.gen}`], '상세 키 중복');
+  const seq = storage.data.draft.seq;
+  const again = await submitRaw(storage, DS, clone(op));
+  assert.equal(again.status, 'duplicate', JSON.stringify(again));
+  assert.equal(storage.data.draft.seq, seq, '재전송이 다시 적용됨');
+  assert.deepEqual(clone(storage.data.draft.openIdentityReviews[first.id]), clone(open[0].pointer), '재전송이 세대를 바꿈');
+});
+test('D3P3-SI2-RETRY-ONCE: 한 번의 저장소 오류 뒤 같은 처리 안의 재시도가 성공하면 정상 적용(실패로 오판하지 않음) — 세대 갱신 1회', async () => {
+  const { storage, DS, first } = await si2Setup();
+  const op = importOp(cart(si2One('3,200'), ['n2']), { at: at(2), tag: 'si2r', baseSeq: storage.data.draft.seq });
+  let failed = false;
+  storage.failWhen = value => { if (!failed && Object.prototype.hasOwnProperty.call(value, 'draft')) { failed = true; return true; } return false; };
+  const result = await submitRaw(storage, DS, op);
+  storage.failWhen = null;
+  assert.ok(failed, '전제: 실패 주입');
+  assert.equal(result.status, 'applied', JSON.stringify(result));
+  const open = openS1(storage);
+  assert.equal(open.length, 1);
+  assert.equal(open[0].id, first.id);
+  assert.notEqual(open[0].pointer.gen, first.pointer.gen);
+  await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
+  await settle(storage);
+  assert.equal(storage.keys('draftIdentityReview:').length, 1, '상세 키 중복');
+});
+test('D3P3-SI2-STALE (SI5): 갱신 전 세대 token 으로 보낸 해결 요청은 stale-review — 효과 0, 최신 세대 token 은 적용', async () => {
+  const { storage, DS, first } = await si2Setup();
+  const oldToken = await tokenOf(storage, first.id);
+  await importAt(storage, DS, si2One('3,200'), ['n2'], 2, 'si2s');
+  const before = clone(storage.data.draft);
+  const stale = await submitRaw(storage, DS, resolveOp(first.id, {}, { na: 'delete' }, { gen: oldToken.gen, recordDigest: oldToken.recordDigest }));
+  assert.equal(stale.code, 'stale-review', JSON.stringify(stale));
+  assert.deepEqual(clone(storage.data.draft.items), before.items, '옛 세대 해결이 품목을 바꿈');
+  assert.deepEqual(clone(storage.data.draft.openIdentityReviews), before.openIdentityReviews);
+  const fresh = await submit(storage, DS, resolveOp(first.id, {}, { na: 'keep' }));
+  assert.equal(fresh.status, 'applied', JSON.stringify(fresh));
+  assert.deepEqual(openS1(storage), []);
+});
+test('D3P3-SI2-DEDUP: 같은 묶음을 가리키는 열린 review 가 이미 둘이면(SI2 이전 저장 상태) 새 가져오기가 가장 오래된 review 하나로 갱신하고 나머지는 superseded 로 닫는다', async () => {
+  const { storage, DS, first } = await si2Setup();
+  const dupId = 'r1-0-si2dup';
+  const dupGen = 'gen-dup';
+  const detail = clone(first.detail);
+  storage.data[`draftIdentityReview:${dupId}:${dupGen}`] = { ...detail, id: dupId, gen: dupGen, creator: dupId, createdSeq: first.pointer.createdSeq + 1 };
+  storage.data.draft = { ...storage.data.draft, openIdentityReviews: { ...storage.data.draft.openIdentityReviews, [dupId]: { gen: dupGen, createdSeq: first.pointer.createdSeq + 1, mall: MALL } } };
+  const { op } = await importAt(storage, DS, si2One('3,200'), ['n2'], 2, 'si2d');
+  const open = openS1(storage);
+  assert.deepEqual(open.map(entry => entry.id), [first.id], `열린 review ${open.map(entry => entry.id).join(', ')}`);
+  assert.notEqual(open[0].pointer.gen, first.pointer.gen);
+  const evidence = clone(storage.data.draft.identityResolved?.[dupId]);
+  assert.equal(evidence?.how, 'superseded', JSON.stringify(evidence));
+  assert.equal(evidence?.requestId, op.requestId);
+  assert.ok(itemOf(storage, 'na'), '중복 review 정리로 품목이 바뀜');
+});
 
 // ================================ 배송 그룹 S1 해결 ================================
 test('D3P3-SHIP-RESOLVE: 배송 그룹 S1 을 "같은 배송 그룹"으로 해결하면 사용자 금액 3,000원 행에 승계(새 행 없음), "새 그룹"+delete 면 새 행 추가·이전 행 백업 삭제, 배송비 행 exclude 는 invalid — 이중 청구 없음', async () => {
