@@ -110,9 +110,23 @@ function renderLegacyPanel(record) {
   $('conflictBody').innerHTML = (body.length ? body.join('') : '<p>확인 가능한 후보 기록이 없습니다(기록 누락).</p>') + `<p>현재 목록: ${(draft?.items || []).length}개 품목</p>`;
 }
 // P2-2e2(2026-12-04 승인 A): 정상 S1(같은 상품 확인 필요) — 보류된 장바구니 값(incoming)과 현재 목록 값(candidates)을 나란히 보여 준다(§13-8 편집기 UI).
-const S1_REASON_TEXT = { 'observation-out-of-order': '이미 반영된 장바구니보다 먼저 읽었거나 읽은 시각의 순서를 판정할 수 없는 장바구니라 자동으로 반영하지 않았습니다' };
+// M-SI2-2·L-UI-REASON(사용자 승인 2026-12-04): 사유는 한국어 문구로만 보여 준다(내부 코드 비노출). 모르는 사유는 일반 문구.
+const S1_REASON_TEXT = {
+  'observation-out-of-order': '이미 반영된 장바구니보다 먼저 읽었거나 읽은 시각의 순서를 판정할 수 없는 장바구니라 자동으로 반영하지 않았습니다',
+  'key-changed': '장바구니 줄 번호나 판매자 정보가 바뀌어 같은 상품인지 확정할 수 없습니다',
+  'count-mismatch': '같은 상품의 장바구니 줄 수가 바뀌어 어느 줄이 어느 품목인지 알 수 없습니다',
+  'order-unstable': '같은 상품이 여러 줄이고 줄마다 고친 값이 달라 순서만으로 맞출 수 없습니다',
+  'partial-not-unique': '같은 상품일 수 있는 품목이 여러 개라 자동으로 고를 수 없습니다',
+  'legacy-unmatched': '이전 버전에서 저장한 품목을 장바구니 품목과 자동으로 연결하지 못했습니다',
+  'removal-unconfirmed': '이번 장바구니에 보이지 않는 품목입니다(삭제했는지 확인이 필요합니다)',
+  'shipping-group': '배송비 묶음 구성이 바뀌어 확인한 배송비를 어느 묶음에 이어 쓸지 확인이 필요합니다',
+  'origin-product-missing': '상품 번호를 읽지 못한 품목이 있어 이번 장바구니 전체를 반영하지 않았습니다'
+};
+const S1_REASON_FALLBACK = '자동으로 맞출 수 없는 품목이 있어 반영하지 않았습니다';
+const s1ReasonText = record => (record.reason === 'multi' && Array.isArray(record.groups) ? `확인할 묶음이 ${record.groups.length}개 있습니다(묶음마다 따로 고르세요)` : (S1_REASON_TEXT[record.reason] || S1_REASON_FALLBACK));
 function renderIdentityPanel(record) {
-  $('conflictSummary').innerHTML = `<p><b>같은 상품 확인 필요</b> · ${escapeHtml(record.mall)} · ${escapeHtml(S1_REASON_TEXT[record.reason] || record.reason)}.</p>`
+  if (Array.isArray(record.groups) && record.reason !== 'observation-out-of-order') return renderIdentityGroups(record);
+  $('conflictSummary').innerHTML = `<p><b>같은 상품 확인 필요</b> · ${escapeHtml(record.mall)} · ${escapeHtml(s1ReasonText(record))}.</p>`
     + '<p>현재 목록은 바뀌지 않았습니다. 확인을 마치기 전에는 Excel을 만들 수 없습니다(자동으로 닫히지 않음).</p>'
     + (conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : '');
   const incoming = record.incoming.map((item, index) => `<li data-incoming="${index}">${escapeHtml(describeItem(item))}</li>`).join('');
@@ -124,6 +138,25 @@ function renderIdentityPanel(record) {
       : ''}</div>`
     + (record.reason === 'observation-out-of-order' ? '<p class="note">현재 목록이 맞다면 [보류된 장바구니 폐기]를 누르세요. 보류된 오래된 장바구니 값은 적용되지 않고 버려지며 현재 목록은 바뀌지 않습니다. 보류된 값이 맞다면 폐기한 뒤 장바구니를 다시 가져오세요.</p>' : '')
     + (record.reason !== 'observation-out-of-order' && record.recordDigest ? s1PairForm(record) : '');
+}
+// M-SI2-2(사용자 승인 2026-12-04): 묶음 목록 S1 — 묶음마다 구역(사유·보류 값·현재 값·짝 선택). 짝 선택지는 그 묶음의 같은 종류 후보만, 순번은 기록의 전역 순번.
+function renderIdentityGroups(record) {
+  $('conflictSummary').innerHTML = `<p><b>같은 상품 확인 필요</b> · ${escapeHtml(record.mall)} · ${escapeHtml(s1ReasonText(record))}.</p>`
+    + '<p>현재 목록은 바뀌지 않았습니다. 확인을 마치기 전에는 Excel을 만들 수 없습니다(자동으로 닫히지 않음).</p>'
+    + (conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : '');
+  const isShip = item => Boolean(item && item.shipping);
+  const canPair = Boolean(record.recordDigest);
+  const seen = new Set();
+  const sections = record.groups.map((group, groupIndex) => {
+    const incoming = group.incoming.map(({ index, item }) => `<li data-incoming="${index}">${escapeHtml(describeItem(item))}</li>`).join('');
+    const current = group.candidates.map(entry => `<li data-candidate="${escapeHtml(entry.itemId)}">${escapeHtml(describeItem(entry.current))}</li>`).join('');
+    const pairRows = canPair ? group.incoming.map(({ index, item }) => `<p><label>보류된 ${index + 1}: ${escapeHtml(describeItem(item))} → <select data-pair="${index}"><option value="">선택</option>${group.candidates.filter(c => isShip(c.current) === isShip(item)).map(c => `<option value="${escapeHtml(c.itemId)}">같은 상품: ${escapeHtml(describeItem(c.current))}</option>`).join('')}<option value="new">새 품목으로 추가</option></select></label></p>`).join('') : '';
+    const leftRows = canPair ? group.candidates.filter(c => !seen.has(c.itemId) && seen.add(c.itemId)).map(c => `<p><label>목록 품목 ${escapeHtml(describeItem(c.current))} — 짝이 없으면: <select data-leftover="${escapeHtml(c.itemId)}"><option value="">선택</option><option value="keep">그대로 유지</option>${isShip(c.current) ? '' : '<option value="exclude">Excel 에서 제외</option>'}<option value="delete">삭제(백업 보관)</option></select></label></p>`).join('') : '';
+    return `<section data-section="s1-group" data-group="${groupIndex}"><h3>묶음 ${groupIndex + 1}: ${escapeHtml(S1_REASON_TEXT[group.reason] || S1_REASON_FALLBACK)}</h3>`
+      + `<p>보류된 장바구니 값(${group.incoming.length}개)</p><ul>${incoming || '<li>없음</li>'}</ul><p>현재 목록 값(${group.candidates.length}개)</p><ul>${current || '<li>없음</li>'}</ul>${pairRows}${leftRows}</section>`;
+  });
+  $('conflictBody').innerHTML = sections.join('')
+    + (canPair ? `<div class="dialog-actions" id="identityActions" data-review="${escapeHtml(record.reviewId)}"><button type="button" class="primary" data-action="s1-resolve" data-review="${escapeHtml(record.reviewId)}" data-gen="${escapeHtml(record.gen)}" data-digest="${escapeHtml(record.recordDigest)}">선택한 대로 적용</button></div>` : '');
 }
 // P2-2d3 3차(§13-3 S1 해결, §13-8 identity-resolve): 새 품목마다 "같은 상품(기존 품목)" 또는 "새 품목으로 추가", 짝 없는 기존 후보마다 유지·Excel 제외·삭제(백업).
 function s1PairForm(record) {
@@ -238,6 +271,12 @@ function openConflictDialog() {
   renderConflictDialog();
   if (!$('conflictDialog').open) $('conflictDialog').showModal();
 }
+// storage-design §14-3-4(정책 ③) 편집기 거부 사유 — 코드별 고정 안내 문구(코드는 화면에 보이지 않음). 그 밖의 invalid 는 기존 문구(choice-missing).
+const RESOLVE_REASON_TEXT = {
+  'meta-conflict': "현재 목록 값과 저장하려던 값의 상품 식별 정보(판매자·상품·옵션 근거)가 서로 달라 자동으로 적용하지 않았습니다. '현재 목록 값'을 고르거나, 장바구니를 다시 가져와 식별 정보를 확인해 주세요. 충돌은 그대로 남아 있습니다.",
+  'restore-base-missing': "삭제된 품목을 복원할 식별 정보 기준이 없어 자동으로 복원하지 않았습니다. '현재 목록 값'(삭제 유지)을 고르거나 품목을 직접 추가해 주세요.",
+  'tombstone-generation-mismatch': "삭제 기록이 이 품목의 다른 버전을 가리켜 자동으로 복원하지 않았습니다. '현재 목록 값'을 고르거나 품목을 직접 추가해 주세요."
+};
 async function resolveCurrent(choices) {
   const record = conflictList[0];
   if (!record) return;
@@ -253,6 +292,7 @@ async function resolveCurrent(choices) {
     : result.status === 'rejected' ? `충돌 해결 요청이 적용되지 않고 보관되었습니다(${result.reason || '사유 미상'}).`
     : result.status === 'stale' ? '그사이 다른 창에서 이 품목이 다시 바뀌어 적용하지 않았습니다. 최신 값으로 다시 표시했으니 다시 선택해 주세요.'
     : result.code === 'legacy-unsupported' ? '이전 버전 충돌 기록의 값은 적용하거나 자동으로 해결할 수 없습니다. 구형 기록은 복구가 필요한 상태로 유지되며 Excel 생성이 차단됩니다.'
+    : result.status === 'invalid' && RESOLVE_REASON_TEXT[result.code] ? RESOLVE_REASON_TEXT[result.code] // §14-3-4 사유 코드별 고정 문구(P2DE-EDITOR-REASON)
     : result.status === 'invalid' ? '모든 품목의 값을 선택해 주세요.'
     : `충돌 해결 저장에 실패했습니다(${result.error || '반영을 확인하지 못함'}). 충돌 기록은 그대로 보존되어 있습니다. 다시 시도해 주세요.`;
   renderConflictDialog();

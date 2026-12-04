@@ -262,6 +262,16 @@
   //   4) 열린 표식이 있는 데이터에서 표식 없는 과거 상세 기록 → 미해결 아님(background 가 증거로 정리·검토 격리)
   //  조회 자체가 실패하면 예외를 그대로 던진다(호출 측이 "확인 불가"로 처리).
   // snapshot: 호출자가 이미 읽은 chrome.storage.local.get(null) 결과(편집기 Excel C1/C2 — 충돌 판정과 행을 같은 snapshot 에서). 없으면 새로 읽는다.
+  // M-SI2-2: S1 상세 groups → 편집기 묶음 보기(묶음 순서로 이어 붙인 전역 순번 = 조정자 identity-resolve 순번)
+  function groupViews(groups) {
+    let offset = 0;
+    return groups.map(group => {
+      const incoming = Array.isArray(group?.incoming) ? group.incoming : [];
+      const view = { reason: typeof group?.reason === 'string' ? group.reason : '', incoming: incoming.map((item, index) => ({ index: offset + index, item })), candidates: Array.isArray(group?.candidates) ? group.candidates : [] };
+      offset += incoming.length;
+      return view;
+    });
+  }
   async function listConflicts(snapshot) {
     const all = (snapshot !== undefined ? snapshot : await chrome.storage.local.get(null)) || {};
     const U = globalThis.HelperUtils;
@@ -320,7 +330,9 @@
         list.push({ key, id: `identity:${reviewId}`, identityReview: true, reviewId, gen: pointer.gen, recordDigest, mall: typeof detail.mall === 'string' ? detail.mall : '', reason: typeof detail.reason === 'string' ? detail.reason : '',
           // P2-2d3 3차: 묶음 목록(groups) 상세는 묶음 순서로 이어 붙인 incoming·candidates(조정자 identity-resolve 순번과 같은 규칙)
           incoming: Array.isArray(detail.groups) ? detail.groups.flatMap(group => (Array.isArray(group?.incoming) ? group.incoming : [])) : Array.isArray(detail.incoming) ? detail.incoming : [],
-          candidates: Array.isArray(detail.groups) ? detail.groups.flatMap(group => (Array.isArray(group?.candidates) ? group.candidates : [])) : Array.isArray(detail.candidates) ? detail.candidates : [], createdAt: typeof detail.createdAt === 'string' ? detail.createdAt : '' });
+          candidates: Array.isArray(detail.groups) ? detail.groups.flatMap(group => (Array.isArray(group?.candidates) ? group.candidates : [])) : Array.isArray(detail.candidates) ? detail.candidates : [], createdAt: typeof detail.createdAt === 'string' ? detail.createdAt : '',
+          // M-SI2-2(사용자 승인 2026-12-04): 편집기 묶음별 구역 — 묶음마다 사유·보류 품목(전역 순번)·후보. 짝 선택지는 그 묶음 후보만(조정자도 같은 묶음만 허용).
+          ...(Array.isArray(detail.groups) ? { groups: groupViews(detail.groups) } : {}) });
         continue;
       }
       list.push({ key: key || KEY, id: `identity:${reviewId}`, identityReview: true, recoveryNeeded: true, missing: true, items: [], createdAt: '' });

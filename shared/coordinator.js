@@ -499,7 +499,10 @@
   //  관측 순서 보류 S1 은 이미 빠짐(Q6: 자동 갱신·대체·종료 대상 아님).
   function sameGroupReviews(reviews, groups) {
     const atoms = new Set(groups.flatMap(group => groupKeyAtoms(group.groupKey)));
-    const ids = new Set(groups.flatMap(group => group.candidates.map(candidate => candidate.itemId)));
+    // M-SI2-1(사용자 승인 2026-12-04): 식별 근거 없는 관측(origin-product-missing)은 대응·배송 재판정을 하지 않은 관측이라 다른 묶음(배송 그룹 포함)의 증거를
+    //  대신할 수 없다 — 후보(그 쇼핑몰 활성 상품 전체) 공유로 다른 review 를 갱신·대체하지 않고 같은 사유 review 만 갱신(나머지 S1 은 그대로, 별도 review).
+    const opmOnly = groups.length > 0 && groups.every(group => group.reason === 'origin-product-missing');
+    const ids = new Set(opmOnly ? [] : groups.flatMap(group => group.candidates.map(candidate => candidate.itemId)));
     return reviews.filter(review => review.atoms.some(atom => atoms.has(atom)) || review.candidateIds.some(itemId => ids.has(itemId)))
       .sort((a, b) => (a.createdSeq - b.createdSeq) || (a.reviewId < b.reviewId ? -1 : a.reviewId > b.reviewId ? 1 : 0));
   }
@@ -1646,6 +1649,10 @@
       const incoming = groups.flatMap(group => group.incoming);
       const candidates = groups.flatMap(group => group.candidates.map(c => ({ ...c, reason: group.reason })));
       const candidateIds = candidates.map(c => c.itemId);
+      // M-SI2-2(사용자 승인 2026-12-04): 짝은 같은 묶음 안에서만 — 전역 순번이 속한 묶음 번호와 후보가 속한 묶음 번호(들)를 비교한다.
+      const incomingGroup = groups.flatMap((group, groupIndex) => group.incoming.map(() => groupIndex));
+      const candidateGroups = new Map();
+      groups.forEach((group, groupIndex) => group.candidates.forEach(c => { if (!candidateGroups.has(c.itemId)) candidateGroups.set(c.itemId, new Set()); candidateGroups.get(c.itemId).add(groupIndex); }));
       // 선택 검증(형식·완전성·중복·종류)
       const pairs = op.pairs === undefined ? {} : op.pairs;
       const leftovers = op.leftovers === undefined ? {} : op.leftovers;
@@ -1658,6 +1665,7 @@
         if (!/^(0|[1-9][0-9]*)$/.test(index) || Number(index) >= incoming.length) return invalid();
         if (target === 'new') continue;
         if (typeof target !== 'string' || !candidateIds.includes(target) || paired.has(target)) return invalid();
+        if (!candidateGroups.get(target)?.has(incomingGroup[Number(index)])) return invalid(); // 다른 묶음의 후보(M-SI2-2)
         const current = draft.items.find(item => item.id === target);
         if (current && U().isShipping(current) !== U().isShipping(incoming[Number(index)])) return invalid();
         paired.add(target);
