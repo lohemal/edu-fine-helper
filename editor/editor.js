@@ -70,8 +70,9 @@ function showConflicts(list) {
     return;
   }
   const missing = list.filter(entry => entry.missing).length;
+  const identityCount = list.filter(entry => entry.identityReview && !entry.missing).length;
   $('conflictNotice').hidden = false;
-  $('conflictNotice').querySelector('.text').textContent = `미해결 저장 충돌 ${list.length}건${missing ? ` (그중 ${missing}건은 상세 기록이 누락되어 복구가 필요합니다)` : ''} — 두 값 모두 보존되어 있으며, 선택하기 전에는 어느 쪽도 삭제되지 않습니다.`;
+  $('conflictNotice').querySelector('.text').textContent = `${identityCount ? `같은 상품 확인 필요 ${identityCount}건(가져온 장바구니를 아직 반영하지 않음) · ` : ''}미해결 저장 충돌 ${list.length}건${missing ? ` (그중 ${missing}건은 상세 기록이 누락되어 복구가 필요합니다)` : ''} — 두 값 모두 보존되어 있으며, 선택하기 전에는 어느 쪽도 삭제되지 않습니다.`;
   renderConflictDialog();
   // 새 충돌이 생겼거나 처음 발견하면 확인 창을 연다.
   if (list.length > previous && !$('conflictDialog').open) $('conflictDialog').showModal();
@@ -108,12 +109,25 @@ function renderLegacyPanel(record) {
   });
   $('conflictBody').innerHTML = (body.length ? body.join('') : '<p>확인 가능한 후보 기록이 없습니다(기록 누락).</p>') + `<p>현재 목록: ${(draft?.items || []).length}개 품목</p>`;
 }
+// P2-2e2(2026-12-04 승인 A): 정상 S1(같은 상품 확인 필요) — 보류된 장바구니 값(incoming)과 현재 목록 값(candidates)을 나란히 보여 준다(§13-8 편집기 UI).
+const S1_REASON_TEXT = { 'observation-out-of-order': '이미 반영된 장바구니보다 먼저 읽었거나 읽은 시각의 순서를 판정할 수 없는 장바구니라 자동으로 반영하지 않았습니다' };
+function renderIdentityPanel(record) {
+  $('conflictSummary').innerHTML = `<p><b>같은 상품 확인 필요</b> · ${escapeHtml(record.mall)} · ${escapeHtml(S1_REASON_TEXT[record.reason] || record.reason)}.</p>`
+    + '<p>현재 목록은 바뀌지 않았습니다. 확인을 마치기 전에는 Excel을 만들 수 없습니다(자동으로 닫히지 않음).</p>'
+    + (conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : '');
+  const incoming = record.incoming.map((item, index) => `<li data-incoming="${index}">${escapeHtml(describeItem(item))}</li>`).join('');
+  const current = record.candidates.map(entry => `<li data-candidate="${escapeHtml(entry.itemId)}">${escapeHtml(describeItem(entry.current))}</li>`).join('');
+  $('conflictBody').innerHTML = `<section data-section="s1-incoming"><h3>보류된 장바구니 값(${record.incoming.length}개)</h3><ul>${incoming || '<li>없음</li>'}</ul></section>`
+    + `<section data-section="s1-current"><h3>현재 목록 값(${record.candidates.length}개)</h3><ul>${current || '<li>없음</li>'}</ul></section>`
+    + `<div class="dialog-actions" id="identityActions" data-review="${escapeHtml(record.reviewId)}"></div>`;
+}
 function renderConflictDialog() {
   const record = conflictList[0];
   if (!record) return;
   $('conflictCount').textContent = `미해결 충돌 ${conflictList.length}건 (오래된 순서로 하나씩 확인합니다)`;
-  for (const id of ['conflictKeepCurrent', 'conflictUseIncoming', 'conflictApply']) $(id).hidden = Boolean(record.legacyReview);
+  for (const id of ['conflictKeepCurrent', 'conflictUseIncoming', 'conflictApply']) $(id).hidden = Boolean(record.legacyReview || (record.identityReview && !record.missing));
   if (record.legacyReview) return renderLegacyPanel(record);
+  if (record.identityReview && !record.missing) return renderIdentityPanel(record);
   if (record.missing) {
     // P1-R6(R12): 열린 표식은 있는데 상세 기록이 없음 — 해결 여부·값을 알 수 없으므로 해결 처리하지 않는다.
     $('conflictSummary').innerHTML = `<p class="conflict-message">무결성 오류: 이 충돌은 미해결로 기록되어 있지만 상세 기록(${escapeHtml(record.key)})이 누락되었습니다. 어떤 값을 남길지 알 수 없어 해결 처리하지 않으며, 상세 기록이 복구될 때까지 Excel 생성을 막습니다. 백업(draftBackup:*)이나 다른 기기의 데이터로 복구가 필요합니다.</p>${conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : ''}`;

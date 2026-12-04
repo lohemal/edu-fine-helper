@@ -307,12 +307,17 @@
       const cls = U.legacyCandidatesOf(all, id, undefined);
       list.push({ key, id, legacyReview: true, recoveryNeeded: true, unmarked: true, missing: true, legacyState: cls.state, candidateCount: cls.count, candidateKeys: cls.keys, candidates: cls.candidates.map(U.legacyCandidateView), items: [], createdAt: '' });
     }
-    // B②(§14-7-15, 중간 단계): S1 포인터가 손상됐거나 가리키는 상세가 없거나 손상이면 recoveryNeeded 로 Excel 을 막는다.
-    //  정상 포인터(정상 상세)는 여기서 세지 않는다 — 정상 S1 의 Excel 차단은 P2-2e2 범위(그 전에는 Release·배포 금지).
+    // B②(§14-7-15): S1 포인터가 손상됐거나 가리키는 상세가 없거나 손상이면 recoveryNeeded 로 Excel 을 막는다.
+    //  P2-2e2(2026-12-04 사용자 승인 A, Q1·SI10): 정상 포인터(정상 상세)도 열린 S1 으로 목록에 넣어 Excel 을 막고 편집기에 표시한다(해결 전까지, 자동 종료 없음).
     const identity = U.isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {};
     for (const [reviewId, pointer] of Object.entries(identity)) {
       const key = U.isPlainObject(pointer) && typeof pointer.gen === 'string' && pointer.gen ? `${U.IDENTITY_PREFIX}${reviewId}:${pointer.gen}` : null;
-      if (key && U.hasKey(all, key) && U.isRegularIdentityDetail(all[key], key)) continue;
+      if (key && U.hasKey(all, key) && U.isRegularIdentityDetail(all[key], key)) {
+        const detail = all[key];
+        list.push({ key, id: `identity:${reviewId}`, identityReview: true, reviewId, gen: pointer.gen, mall: typeof detail.mall === 'string' ? detail.mall : '', reason: typeof detail.reason === 'string' ? detail.reason : '',
+          incoming: Array.isArray(detail.incoming) ? detail.incoming : [], candidates: Array.isArray(detail.candidates) ? detail.candidates : [], createdAt: typeof detail.createdAt === 'string' ? detail.createdAt : '' });
+        continue;
+      }
       list.push({ key: key || KEY, id: `identity:${reviewId}`, identityReview: true, recoveryNeeded: true, missing: true, items: [], createdAt: '' });
     }
     if (U.isCorruptTombstoneContainer(draft.metaTombstone)) corrupt.push('metaTombstone'); // B④(§14-7-21 §9)
