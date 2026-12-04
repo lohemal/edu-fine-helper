@@ -335,7 +335,7 @@ test('D3P1-AMBIGUOUS: 줄 번호가 빠진 새 품목의 후보가 둘(A·C)이�
 });
 
 // ================================ 대응되지 않은 기존 품목(4절·결정 B) ================================
-test('D3P1-UNMATCHED: 장바구니에 없는 기존 품목 — 읽은 뒤 수정(rev>baseSeq)은 import-replace 충돌로 보존(결정 B), 그 밖은 S1(removal-unconfirmed), 체크 해제는 삭제·제외 없이 보존', async () => {
+test('D3P1-UNMATCHED: 장바구니에 없는 기존 품목 — 읽은 뒤 수정(rev>baseSeq)은 import-replace 충돌로 보존(결정 B), 그 밖은 S1(removal-unconfirmed), 체크 해제는 삭제 없이 Excel 제외(2차 d3-4, 2026-12-04 승인으로 1차 임시 처리 대체)', async () => {
   const html = eCart(eSeller([
     eItem({ seq: 1001, product: 6001, name: '[테스트] 남는 상품' }), eItem({ seq: 1002, product: 6002, name: '[테스트] 고친 상품' }),
     eItem({ seq: 1003, product: 6003, name: '[테스트] 사라진 상품' }), eItem({ seq: 1004, product: 6004, name: '[테스트] 체크 해제 상품' })
@@ -352,10 +352,11 @@ test('D3P1-UNMATCHED: 장바구니에 없는 기존 품목 — 읽은 뒤 수정
   const conflicts = conflictRecords(storage).flatMap(record => record.items);
   assert.deepEqual(conflicts.map(entry => ({ itemId: entry.itemId, kind: entry.kind })), [{ itemId: 'edited', kind: 'import-replace' }], '결정 B: 수정된 미대응 품목은 import-replace 충돌');
   assert.deepEqual(itemOf(storage, 'gone'), before.gone, '사라진 품목이 삭제·변경됨');
-  assert.deepEqual(itemOf(storage, 'unchecked'), before.unchecked, '체크 해제 품목이 삭제·변경됨(excluded 는 2차)');
-  assert.equal(itemOf(storage, 'unchecked').excluded, undefined, '1차에서는 excluded 를 쓰지 않음');
+  const { excluded, ...uncheckedRest } = itemOf(storage, 'unchecked');
+  assert.deepEqual(uncheckedRest, before.unchecked, '체크 해제 품목이 삭제·변경됨');
+  assert.equal(excluded?.reason, 'unchecked', '체크 해제 품목이 Excel 제외(unchecked)로 바뀌지 않음(d3-4)');
   const removal = allGroups(storage).filter(g => g.reason === 'removal-unconfirmed').flatMap(g => g.candidates.map(c => c.itemId)).sort();
-  assert.deepEqual(removal, ['gone', 'unchecked'], '부재·체크 해제 품목은 S1(removal-unconfirmed)로 보존(G0 전)');
+  assert.deepEqual(removal, ['gone'], '부재 품목은 S1(removal-unconfirmed)로 보존(G0 전), 체크 해제는 S1 이 아니라 제외');
   assert.ok(!allGroups(storage).some(g => g.candidates.some(c => c.itemId === 'edited' || c.itemId === 'stay')), '유지·충돌 대상이 S1 에도 들어감');
   assert.equal(itemOf(storage, 'stay').provenance.requestId, op.requestId, '남는 상품은 정상 대응');
   assert.equal(Object.keys(storage.data.draft.metaTombstone || {}).filter(id => ['stay', 'edited', 'gone', 'unchecked'].includes(id)).length, 0, '상품 품목 삭제 기록(교체)이 생김');
