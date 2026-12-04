@@ -123,6 +123,28 @@ const S1_REASON_TEXT = {
   'origin-product-missing': '상품 번호를 읽지 못한 품목이 있어 이번 장바구니 전체를 반영하지 않았습니다'
 };
 const S1_REASON_FALLBACK = '자동으로 맞출 수 없는 품목이 있어 반영하지 않았습니다';
+// 보류 폐기 안내(사용자 승인 2026-12-04 선택지 A — 문구만, 저장 필드·스키마 변경 없음). v1.1.2 이전 품목은 관측 출처가 없어, 같은 쇼핑몰에 그 품목의
+//  확인 기록이 열려 있으면 이후 가져오기가 계속 보류된다(보류를 폐기해도 다시 보류). 그 품목 기록을 짝 지정·유지·제외·삭제로 해결해야 풀린다.
+//  출처를 추정하거나 그 기록을 자동으로 닫지 않는다. 조건이 맞을 때만 보여 준다(legacyHoldGuidanceApplies).
+const LEGACY_HOLD_GUIDANCE = '안내: [보류된 장바구니 폐기]는 지금 보류된 장바구니 기록만 버립니다. 출처 정보가 없는 이전 버전 품목의 확인 기록은 따로 남을 수 있습니다. 그 이전 버전 품목을 짝 지정·유지·제외·삭제 중 하나로 해결해야 이후 이 쇼핑몰 장바구니 가져오기가 정상 반영될 수 있습니다.';
+const legacyHoldGuidanceHtml = () => `<p class="note" data-guidance="legacy-hold">${escapeHtml(LEGACY_HOLD_GUIDANCE)}</p>`;
+// 이 편집기에서 보류를 폐기한 쇼핑몰(메모리 전용 — 저장하지 않음). 폐기 뒤 남은 이전 품목 기록 화면에 안내를 이어서 보여 주는 데만 쓴다.
+const discardedHoldMalls = new Set();
+// 출처 없는 이전 품목이 후보인 열린 확인 기록: 관측 순서 보류가 아닌 정상 기록 + 후보 중 하나가 관측 출처 없이(기록 시점 값) 지금 목록에 그 쇼핑몰 품목으로 남아 있음
+function hasLegacyCandidate(entry, items) {
+  if (!entry?.identityReview || entry.missing || entry.reason === 'observation-out-of-order' || !entry.mall || !Array.isArray(entry.candidates)) return false;
+  return entry.candidates.some(c => c && c.current && c.current.source === entry.mall && !HelperUtils.isObservationProvenance(c.current.provenance)
+    && (items || []).some(item => item && item.id === c.itemId && item.source === entry.mall));
+}
+// 안내 조건: 같은 쇼핑몰에 출처 없는 이전 품목 기록이 열려 있고, (보는 기록이 관측 순서 보류) 또는 (보는 기록이 그 이전 품목 기록이고 같은 쇼핑몰 보류가 열려 있거나 이 편집기에서 그 쇼핑몰 보류를 폐기함)
+function legacyHoldGuidanceApplies(record, list, items, discarded) {
+  if (!record?.identityReview || record.missing || !record.mall) return false;
+  const isHeld = entry => Boolean(entry?.identityReview && !entry.missing && entry.reason === 'observation-out-of-order' && entry.mall === record.mall);
+  if (!(list || []).some(entry => entry?.mall === record.mall && hasLegacyCandidate(entry, items))) return false;
+  if (isHeld(record)) return true;
+  return hasLegacyCandidate(record, items) && ((list || []).some(isHeld) || Boolean(discarded?.has(record.mall)));
+}
+const legacyHoldGuidanceFor = record => (legacyHoldGuidanceApplies(record, conflictList, draft?.items, discardedHoldMalls) ? legacyHoldGuidanceHtml() : '');
 const s1ReasonText = record => (record.reason === 'multi' && Array.isArray(record.groups) ? `확인할 묶음이 ${record.groups.length}개 있습니다(묶음마다 따로 고르세요)` : (S1_REASON_TEXT[record.reason] || S1_REASON_FALLBACK));
 function renderIdentityPanel(record) {
   if (Array.isArray(record.groups) && record.reason !== 'observation-out-of-order') return renderIdentityGroups(record);
@@ -137,12 +159,14 @@ function renderIdentityPanel(record) {
       ? `<button type="button" class="secondary" data-action="s1-discard" data-review="${escapeHtml(record.reviewId)}" data-gen="${escapeHtml(record.gen)}" data-digest="${escapeHtml(record.recordDigest)}">보류된 장바구니 폐기</button>`
       : ''}</div>`
     + (record.reason === 'observation-out-of-order' ? '<p class="note">현재 목록이 맞다면 [보류된 장바구니 폐기]를 누르세요. 보류된 오래된 장바구니 값은 적용되지 않고 버려지며 현재 목록은 바뀌지 않습니다. 보류된 값이 맞다면 폐기한 뒤 장바구니를 다시 가져오세요.</p>' : '')
+    + legacyHoldGuidanceFor(record)
     + (record.reason !== 'observation-out-of-order' && record.recordDigest ? s1PairForm(record) : '');
 }
 // M-SI2-2(사용자 승인 2026-12-04): 묶음 목록 S1 — 묶음마다 구역(사유·보류 값·현재 값·짝 선택). 짝 선택지는 그 묶음의 같은 종류 후보만, 순번은 기록의 전역 순번.
 function renderIdentityGroups(record) {
   $('conflictSummary').innerHTML = `<p><b>같은 상품 확인 필요</b> · ${escapeHtml(record.mall)} · ${escapeHtml(s1ReasonText(record))}.</p>`
     + '<p>현재 목록은 바뀌지 않았습니다. 확인을 마치기 전에는 Excel을 만들 수 없습니다(자동으로 닫히지 않음).</p>'
+    + legacyHoldGuidanceFor(record)
     + (conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : '');
   const isShip = item => Boolean(item && item.shipping);
   const canPair = Boolean(record.recordDigest);
@@ -232,12 +256,16 @@ async function discardHeldS1(button) {
     closed = result?.status === 'applied' && draftNow && !(draftNow.openIdentityReviews && Object.prototype.hasOwnProperty.call(draftNow.openIdentityReviews, review))
       && draftNow.identityResolved?.[review]?.how === 'user';
   } catch (error) { closed = false; }
+  if (closed && shown.mall) discardedHoldMalls.add(shown.mall); // 메모리 전용(안내 표시용)
   conflictMessage = closed ? ''
     : result?.status === 'stale' ? '그사이 이 기록이 바뀌어 처리하지 않았습니다. 목록을 다시 불러왔습니다.'
     : result?.status === 'invalid' ? (result.error || '이 기록에는 폐기를 쓸 수 없습니다.')
     : `처리 결과를 확인하지 못했습니다(${result?.error || result?.status || '응답 없음'}). 기록은 그대로 보존됩니다. 잠시 후 다시 확인해 주세요.`;
   try { await sync.refreshConflicts(); } catch (error) { /* 표시 갱신 실패 */ }
-  if (closed) showSyncNotice('보류된 장바구니 기록을 폐기했습니다(현재 목록 유지).');
+  if (closed) {
+    const legacyLeft = conflictList.some(entry => entry.mall === shown.mall && hasLegacyCandidate(entry, draft?.items));
+    showSyncNotice(`보류된 장바구니 기록을 폐기했습니다(현재 목록 유지).${legacyLeft ? ` ${LEGACY_HOLD_GUIDANCE}` : ''}`);
+  }
   renderConflictDialog();
 }
 function renderConflictDialog() {
