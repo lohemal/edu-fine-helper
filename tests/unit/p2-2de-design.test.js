@@ -349,10 +349,14 @@ test('P2DE-R2H1-FAILURE: S1 이 있는 묶음을 다시 가져오다 draft 쓰�
   const [reviewId] = Object.keys(storage.data.draft.openIdentityReviews || {});
   assert.ok(reviewId, '전제: S1 생성');
   const gen = storage.data.draft.openIdentityReviews[reviewId].gen;
+  // 실패 주입 정정(사용자 승인 2026-12-04, SI2 선행): 일반 요청 경로는 저장소 오류를 같은 처리 안에서 재시도(applyWithRetry)하므로 1회 실패로는
+  //  "쓰기 실패" 상태가 되지 않는다(재시도 성공 = 정상 커밋). S1-DISCARD 시험과 같이 자동 재시도가 모두 끝나 회차가 blocked 가 될 때까지
+  //  draft 쓰기를 계속 실패시킨다 — 의도(쓰기 실패 시 열린 표식은 이전 generation·미커밋 상세 비노출, 나중 재시도에서 상세 키 중복 없음)·단언 불변.
   let failed = false;
-  storage.failWhen = value => { if (!failed && value.draft) { failed = true; return true; } return false; };
+  storage.failWhen = value => { if (value.draft) { failed = true; return true; } return false; };
   await e4Gap(storage);
   await importHtmlPipeline(storage, twin(3));
+  await waitFor(() => failed && storage.data.draftQueueStatus?.state === 'blocked', 8000);
   assert.equal(storage.data.draft.openIdentityReviews[reviewId]?.gen, gen, 'draft 쓰기 실패 뒤 열린 표식이 미커밋 generation 으로 바뀜');
   storage.failWhen = null;
   await storage.ensureWorker().deliver({ type: 'DRAFT_PROCESS' });
