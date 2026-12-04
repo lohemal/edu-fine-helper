@@ -243,8 +243,12 @@
     const excludedItems = mallProducts.filter(item => U().isExcludedRecord(item.excluded) && hasProduct(item)); // 손상 excluded 는 복원·대응·변경하지 않음(Codex M-D3P2-1)
     const legacy = scope.filter(item => !hasProduct(item));
     const originItems = scope.filter(hasProduct);
-    // 호출자(applyOne)가 모든 새 상품 품목에 origin.product 가 있을 때만 부른다(reconcilable). 없는 품목이 섞인 요청의 D3-Q1(origin-product-missing)
-    //  처리는 기존 통과 시험(E10 도우미의 origin 없는 합성 완전 판독 요청)과 충돌해 보류했다 — 보고 참조.
+    // D3-Q1(§14-7-26 3절, 사용자 승인 2026-12-04 (a))·§13-4: 식별 근거(origin.product) 없는 새 관측 품목이 있으면 그 관측의 대응·부재 판정을 믿을 수 없다 —
+    //  목록·rev·provenance·배송비 행·제외 상태 모두 그대로 두고 관측 전체(원문)를 S1(origin-product-missing) 하나에 보존. 이름·금액만으로 임의 대응하지 않는다.
+    if (incoming.some(item => !hasProduct(item))) {
+      return { conflicts: [], added: 0, skipped: 0, held: incomingAll.length, updated: 0,
+        groups: [{ groupKey: 'origin-product-missing', reason: 'origin-product-missing', incoming: incomingAll, candidates: scope.map(item => s1Candidate(draft, item)) }] };
+    }
     const planOf = (items, list) => U().reconcilePlan({
       existing: items.map(item => ({ id: item.id, origin: planOrigin(item.origin), user: userSignature(item), open: openIds.has(item.id), excluded: false })),
       incoming: list.map(item => ({ origin: planOrigin(item.origin) }))
@@ -413,9 +417,6 @@
     draft.items = kept;
     return { conflicts, groups, updated, fresh: incomingShipping.filter(q => !consumed.has(q) && !held.has(q)) };
   }
-  // 품목 대응 경로 대상: 모든 새 상품 품목(배송비 제외)에 식별 근거 origin.product 가 있음. 아니면 이전(P1) 경로 그대로(D3-Q1 보류 — 1차 보고).
-  //  실제 추출기는 상품 링크가 없으면 confidence low → coverage.complete false(S3)라, 정상 완전 판독 요청은 모두 이 조건을 만족한다.
-  const reconcilable = op => (op.items || []).every(raw => { const item = U().normalizeItem({ ...raw, id: raw?.id || 'probe' }); return U().isShipping(item) || hasProduct(item); });
   // §14-7-26 6절 S1 상세 본문(묶음 목록). 묶음이 하나면 최상위 reason·incoming·candidates 도 같은 값, 둘 이상이면 최상위 reason 'multi'.
   function identityBodyOf(op, groups) {
     const body = { mall: op.mall, reason: groups.length === 1 ? groups[0].reason : 'multi', createdAt: typeof op.createdAt === 'string' ? op.createdAt : '', groups: clone(groups) };
@@ -2097,7 +2098,7 @@
           await removeProcessedPending(op, processedDigest, processedCopy);
           return { ...fresh.opResults[id], draft: fresh };
         };
-        if (observation.mode === 'apply' && importForm?.form === 'new' && !importForm.s3 && reconcilable(op)) {
+        if (observation.mode === 'apply' && importForm?.form === 'new' && !importForm.s3) {
           // P2-2d3 1차(§14-7-26 3·4·6절): 신규 형식 완전 판독 apply 는 품목 대응(reconcile). S1 묶음은 planIdentityGeneration 하나로만(상세+phase1 선기록 → 같은 draft set 에 포인터)
           const all = (await S.get(null)) || {};
           const openIds = openItemIdsOf(draft, all, op.mall);
