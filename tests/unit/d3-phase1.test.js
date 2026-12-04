@@ -221,7 +221,9 @@ test('D3P1-S2-RECORD-STRICT: import-update 항목은 정해진 형식만 정상 
   assert.equal(U.isRegularConflictRecord(record([{ ...entry, fields: { totalPrice: { base: 1, current: '2', incoming: 3 } } }]), 'r'), false, '값 형식');
   assert.equal(U.isRegularConflictRecord(record([{ ...entry, observed: null }]), 'r'), false, 'observed 누락');
   assert.equal(U.isRegularConflictRecord(record([{ ...entry, currentRev: 'x' }]), 'r'), false, 'currentRev 형식');
-  assert.equal(U.isRegularConflictRecord({ ...record([entry]), opType: 'patch' }, 'r'), false, 'import-update 는 import 요청 기록에만');
+  // 계획 B(사용자 승인 2026-12-04, §13-7 3): 편집기 저장 기록(patch)의 장바구니 값과의 충돌도 S2 — import·patch 기록에서만 정상
+  assert.equal(U.isRegularConflictRecord({ ...record([entry]), opType: 'patch' }, 'r'), true, 'import-update 는 patch 기록에서도 정상(계획 B)');
+  for (const opType of ['resolve', 'identity-resolve', 'restore-backup', undefined]) assert.equal(U.isRegularConflictRecord({ ...record([entry]), opType }, 'r'), false, `import-update 는 import·patch 기록에만(${opType})`);
 });
 
 test('D3P1-S2-RESOLVE-GUARD: S2(import-update) 기록에 기존 품목 단위 해결(incoming)이 와도 품목을 지우거나 바꾸지 않는다(필드 해결은 2차)', async () => {

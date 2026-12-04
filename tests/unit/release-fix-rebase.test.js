@@ -81,12 +81,15 @@ test('REBASE-SAME-FIELD: 같은 필드(총금액)를 편집기·가져오기가 
   const before = itemOf(storage, 'pen');
   const result = await submit(storage, DS, stalePatch(baseItem, baseRev, { totalPrice: 4000, option: 'BOX' }));
   assert.equal(result.status, 'applied', JSON.stringify(result));
-  assert.deepEqual(itemOf(storage, 'pen'), before, '충돌인데 일부 필드가 적용됨');
+  // 계획 B(사용자 승인 2026-12-04, §13-7 3): 장바구니 값과의 같은 단위 충돌은 필드 단위 S2 — 충돌 단위(총금액)는 자동 병합 없이 현재 값, 충돌 안 한 규격만 적용
+  const after = itemOf(storage, 'pen');
+  assert.deepEqual({ ...after, option: before.option }, before, '충돌 단위(총금액)나 숨은 메타데이터가 바뀜');
+  assert.equal(after.option, 'BOX', '충돌 안 한 단위(규격) 미적용');
   const records = conflictRecords(storage);
   assert.equal(records.length, 1, '충돌 기록 없음');
   assert.equal(records[0].items[0].itemId, 'pen');
-  assert.equal(records[0].items[0].incoming.totalPrice, 4000, '편집기 값이 충돌 기록에 보존되지 않음');
-  assert.equal(records[0].items[0].incoming.option, 'BOX');
+  assert.equal(records[0].items[0].kind, 'import-update', '장바구니 값과의 충돌이 S2 가 아님');
+  assert.deepEqual(records[0].items[0].fields.totalPrice, { base: 3000, current: 3500, incoming: 4000 }, '편집기 값·현재 값·기준이 충돌 기록에 보존되지 않음');
 });
 
 test('REBASE-SAME-VALUE: 편집기·가져오기가 같은 필드를 같은 값으로 바꾸면 그 값, 다른 편집 필드는 적용', async () => {

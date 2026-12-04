@@ -78,6 +78,16 @@ async function conflictOf(storage, DS, patch) {
   return records[0];
 }
 const resolveOp = (record, choices) => ({ type: 'resolve', source: 'editor', conflictId: record.id, choices, seenGen: record.gen });
+// 계획 B(사용자 승인 2026-12-04, §13-7 3): 장바구니 값과의 같은 단위 충돌(상대 증명)은 필드 단위 S2(opType patch). 충돌 안 한 단위만 바로 적용.
+async function s2Of(storage, DS, patch, fields) {
+  const result = await submit(storage, DS, patch);
+  assert.equal(result.status, 'applied', JSON.stringify(result));
+  const records = conflictRecords(storage);
+  assert.equal(records.length, 1, '전제: 확인 기록 1건');
+  assert.deepEqual([records[0].opType, records[0].items.map(e => e.kind)], ['patch', ['import-update']], '전제: 편집기 S2');
+  assert.deepEqual(Object.keys(records[0].items[0].fields).sort(), fields, '전제: 충돌 필드');
+  return records[0];
+}
 
 test('RBM-REPRO: 편집기 4,000·가져오기 3,800(기준선 3,500) 같은 필드 충돌 — [저장하려던 값]을 고르면 4,000 적용(readback), 편집기가 바꾸지 않은 장바구니 변경(품명)은 유지, 숨은 메타데이터는 현재 값, 충돌 닫힘', async () => {
   const { storage, DS, baseItem, baseRev } = await setup({ price: '3,800', name: '[테스트] 보드마카 검정' });
@@ -85,9 +95,10 @@ test('RBM-REPRO: 편집기 4,000·가져오기 3,800(기준선 3,500) 같은 필
   assert.equal(current.totalPrice, 3800, '전제: 가져오기 3,800');
   assert.equal(current.extracted.totalPrice, 3800, '전제: 현재 기준선 3,800');
   assert.equal(baseItem.extracted.totalPrice, 3500, '전제: 편집기 기준선 3,500');
-  const record = await conflictOf(storage, DS, stalePatch('pen', baseItem, baseRev, { totalPrice: 4000, option: 'BOX' }));
-  assert.equal(record.items[0].incoming.totalPrice, 4000, '편집기 값 보존');
-  const result = await submit(storage, DS, resolveOp(record, { pen: 'incoming' }));
+  const record = await s2Of(storage, DS, stalePatch('pen', baseItem, baseRev, { totalPrice: 4000, option: 'BOX' }), ['totalPrice']);
+  assert.equal(record.items[0].fields.totalPrice.incoming, 4000, '편집기 값 보존');
+  assert.deepEqual([itemOf(storage, 'pen').option, itemOf(storage, 'pen').totalPrice], ['BOX', 3800], '충돌 안 한 규격은 바로 적용, 충돌 총금액은 고를 때까지 현재 값');
+  const result = await submit(storage, DS, resolveOp(record, { pen: { totalPrice: 'incoming' } }));
   assert.equal(result.status, 'applied', `[저장하려던 값] 선택이 막힘: ${JSON.stringify(result)}`);
   const after = itemOf(storage, 'pen');
   assert.deepEqual([after.id, after.totalPrice, after.option, after.name], ['pen', 4000, 'BOX', '[테스트] 보드마카 검정'], '편집기 값 적용 + 편집기가 안 바꾼 품명은 장바구니 값');
@@ -103,13 +114,14 @@ test('RBM-REPRO: 편집기 4,000·가져오기 3,800(기준선 3,500) 같은 필
 test('RBM-CURRENT: 같은 충돌에서 [현재 목록 값]을 고르면 3,800 유지·충돌 닫힘·편집기 값은 백업에 남음', async () => {
   const { storage, DS, baseItem, baseRev } = await setup();
   const current = itemOf(storage, 'pen');
-  const record = await conflictOf(storage, DS, stalePatch('pen', baseItem, baseRev, { totalPrice: 4000 }));
-  const result = await submit(storage, DS, resolveOp(record, { pen: 'current' }));
+  const record = await s2Of(storage, DS, stalePatch('pen', baseItem, baseRev, { totalPrice: 4000 }), ['totalPrice']);
+  assert.deepEqual(itemOf(storage, 'pen'), current, '전제: 충돌 안 한 편집 없음 — 목록 무변경');
+  const result = await submit(storage, DS, resolveOp(record, { pen: { totalPrice: 'current' } }));
   assert.equal(result.status, 'applied', JSON.stringify(result));
   assert.deepEqual(itemOf(storage, 'pen'), current, '현재 값 유지');
   assert.deepEqual(openConflictIds(storage), []);
   const backups = storage.keys('draftBackup:').map(key => storage.data[key]);
-  assert.ok(backups.some(b => b?.conflict?.items?.[0]?.incoming?.totalPrice === 4000), '편집기 값 4,000 이 백업에 없음');
+  assert.ok(backups.some(b => b?.conflict?.items?.[0]?.fields?.totalPrice?.incoming === 4000), '편집기 값 4,000 이 백업에 없음');
 });
 
 test('RBM-IDENTITY: 식별 정보(origin 판매자·상품)가 진짜로 다른 편집기 값은 여전히 거부(meta-conflict) — 목록·충돌 무변경', async () => {
@@ -133,8 +145,9 @@ test('RBM-ATOMIC-QUANTITY: 수량+수량 상태는 한 묶음 — [저장하려�
     const { storage, DS, baseItem, baseRev } = await setup({ qty: 3, price: '10,500', name: '[테스트] 보드마카 3개' });
     const current = itemOf(storage, 'pen');
     assert.equal(current.quantity, 3, '전제: 가져오기 수량 3');
-    const record = await conflictOf(storage, DS, stalePatch('pen', baseItem, baseRev, { quantity: 0, quantityStatus: 'unknown', totalPrice: 3500 }));
-    const result = await submit(storage, DS, resolveOp(record, { pen: choice }));
+    const record = await s2Of(storage, DS, stalePatch('pen', baseItem, baseRev, { quantity: 0, quantityStatus: 'unknown', totalPrice: 3500 }), ['quantity', 'quantityStatus']);
+    assert.deepEqual(itemOf(storage, 'pen'), current, '전제: 고를 때까지 수량 묶음은 현재 값');
+    const result = await submit(storage, DS, resolveOp(record, { pen: { quantity: choice } }));
     assert.equal(result.status, 'applied', `${choice}: ${JSON.stringify(result)}`);
     const after = itemOf(storage, 'pen');
     if (choice === 'incoming') {
@@ -171,8 +184,8 @@ test('RBM-ATOMIC-SHIPPING: 배송비 총금액+배송비 상태(무료배송 확
 test('RBM-STORAGE-FAIL: [저장하려던 값] 해결의 저장이 실패하면 성공 응답 없음·목록 3,800·충돌 유지 → 재처리에서 1회 4,000 적용', async () => {
   const { storage, DS, baseItem, baseRev } = await setup();
   const current = itemOf(storage, 'pen');
-  const record = await conflictOf(storage, DS, stalePatch('pen', baseItem, baseRev, { totalPrice: 4000 }));
-  const op = { ...resolveOp(record, { pen: 'incoming' }), requestId: `r1-${Date.now().toString(36)}-rbmfail`, createdAt: new Date().toISOString() };
+  const record = await s2Of(storage, DS, stalePatch('pen', baseItem, baseRev, { totalPrice: 4000 }), ['totalPrice']);
+  const op = { ...resolveOp(record, { pen: { totalPrice: 'incoming' } }), requestId: `r1-${Date.now().toString(36)}-rbmfail`, createdAt: new Date().toISOString() };
   let failed = false;
   storage.failWhen = value => { if (Object.prototype.hasOwnProperty.call(value, 'draft')) { failed = true; return true; } return false; };
   const first = await DS.submit(op);

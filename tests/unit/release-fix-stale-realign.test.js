@@ -82,6 +82,8 @@ const recordOf = (storage, id) => clone(storage.data[`draftConflict:${id}`]);
 async function staleSetup(patchEdit = () => {}) {
   const { storage, DS, baseItem, baseRev } = await setup();
   const patch = stalePatch('pen', baseItem, baseRev, { totalPrice: 4000 });
+  // 계획 B: 장바구니 상대를 증명할 수 있는 충돌은 S2 가 되므로, 기준선 재정렬 대상인 품목 단위 충돌(both-modified)을 만들려고 증명 근거(기준 원문의 관측)를 뺀다
+  delete patch.changes[0].baseItem.extracted;
   patchEdit(patch);
   const record = await conflictOf(storage, DS, patch);
   const third = importOp(cart(CART({ price: '3,900' }), ['pen3']), { k: 3, tag: 'third', baseSeq: storage.data.draft.seq });
@@ -169,7 +171,9 @@ test('SRA-STORAGE-FAIL: stale 갱신 뒤 해결 저장이 실패하면 성공 �
 
 test('SRA-REFRESH-FAIL: stale 갱신 기록 쓰기가 실패해도 성공 응답·적용 없음, 재처리 뒤 갱신·선택 정상', async () => {
   const { storage, DS, baseItem, baseRev } = await setup();
-  const record = await conflictOf(storage, DS, stalePatch('pen', baseItem, baseRev, { totalPrice: 4000 }));
+  const unprovable = stalePatch('pen', baseItem, baseRev, { totalPrice: 4000 });
+  delete unprovable.changes[0].baseItem.extracted; // 계획 B: both-modified 전제(장바구니 상대 증명 근거 없음)
+  const record = await conflictOf(storage, DS, unprovable);
   await submit(storage, DS, importOp(cart(CART({ price: '3,900' }), ['pen3']), { k: 3, tag: 'third', baseSeq: storage.data.draft.seq }));
   const op = { ...resolveOp(record, { pen: 'incoming' }), requestId: `r1-${Date.now().toString(36)}-srarf`, createdAt: new Date().toISOString() };
   let failed = false;
