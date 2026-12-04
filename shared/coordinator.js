@@ -200,7 +200,10 @@
   const s1Candidate = (draft, item) => ({ itemId: item.id, current: clone(item), currentRev: revOf(draft, item.id) });
   const groupKeyOf = origins => JSON.stringify([...new Set(origins.map(origin => U().reconcileGroupKey(planOrigin(origin))))].sort());
   // 열린 상태(§13-15): 열린 S1·S2·기존 충돌이 가리키는 품목 id. 기록을 읽을 수 없으면 판단할 수 없어 그 쇼핑몰 품목 전부를 열린 것으로 본다(교환 가능 판정 보수적).
-  function openItemIdsOf(draft, all, mall) {
+  //  exempt(E1/SI4, 사용자 승인 2026-12-04): 열린 상태에서 뺄 대응 S1 reviewId — 같은 쇼핑몰의 정상 대응 S1(관측 순서 보류 제외, openReviewsOf)이 만든 열린 상태는
+  //   그 묶음을 새 완전 관측으로 다시 판정할 때 교환 가능(§13-15 조건 2) 판정을 막지 않는다(막으면 count-mismatch S1 이 자동 폐기될 수 없음).
+  //   S2·기존 충돌·관측 순서 보류 S1·손상 상세가 만든 열린 상태는 그대로다. 사용자 값이 다른 행은 서명 조건으로 여전히 S1.
+  function openItemIdsOf(draft, all, mall, exempt = new Set()) {
     const ids = new Set();
     let allOpen = false;
     let damaged = false;
@@ -223,6 +226,7 @@
           allOpen = true;
           continue;
         }
+        if (exempt.has(reviewId)) continue;
         const groups = U().hasKey(detail, 'groups') ? detail.groups : [detail];
         for (const group of groups) for (const candidate of (Array.isArray(group?.candidates) ? group.candidates : [])) if (typeof candidate?.itemId === 'string') ids.add(candidate.itemId);
       }
@@ -2482,7 +2486,8 @@
         if (observation.mode === 'apply' && importForm?.form === 'new' && !importForm.s3) {
           // P2-2d3 1차(§14-7-26 3·4·6절): 신규 형식 완전 판독 apply 는 품목 대응(reconcile). S1 묶음은 planIdentityGeneration 하나로만(상세+phase1 선기록 → 같은 draft set 에 포인터)
           const all = (await S.get(null)) || {};
-          const openIds = openItemIdsOf(draft, all, op.mall);
+          // E1/SI4: 이 쇼핑몰의 정상 대응 S1(Q6 관측 순서 보류 제외)의 열린 상태는 재판정에서 무시 — 1:1 로 분명히 대응되면 아래 closings 로 폐기
+          const openIds = openItemIdsOf(draft, all, op.mall, new Set(openReviewsOf(draft, all, op.mall).map(review => review.reviewId)));
           // Codex M-D3P1-5: 같은 쇼핑몰의 열린 S1 상세 groups 가 손상이면 대응 관련 품목을 판독할 수 없다 — 효과·완료 기록 없이 요청 보존(requestOnly, 기존 결과 형식)
           if (openIds.damaged) return { status: 'error', requestOnly: true, error: IDENTITY_GROUPS_DAMAGED, requestId: id };
           // Codex 81e2fbb M-81-1: 이 쇼핑몰에 Excel 제외 상태가 손상된 품목이 있으면 그 품목의 대응·제외 여부를 판단할 수 없어 같은 상품이 중복 추가될 수 있다 —
