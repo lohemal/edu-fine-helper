@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "에듀파인 품의 도우미",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "G마켓·11번가 장바구니 상품을 읽어 에듀파인 품의용 Excel 파일을 만듭니다.",
   "permissions": ["activeTab", "storage", "scripting"],
   "host_permissions": ["https://*.gmarket.co.kr/*", "https://*.gmarket.com/*", "https://*.11st.co.kr/*", "https://11st.co.kr/*"],
