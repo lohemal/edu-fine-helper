@@ -93,11 +93,10 @@ async function multiSetup() {
   assert.deepEqual(reasons, ['key-changed', 'key-changed', 'shipping-group'], `전제: 묶음 3개 ${JSON.stringify(reasons)}`);
   return { storage, DS, shipId: ship.id, review: s1s[0] };
 }
-// 식별 근거(origin.product) 없는 관측 — 실제 추출기 결과에서 한 품목의 origin.product 만 지움(완전 판독 표지는 그대로)
+// 식별 근거(origin.product) 없는 관측 — 실제 추출기 결과에 origin 없는 품목 하나를 더함(P2DE-D3-1-ORIGIN-PRODUCT-MISSING 과 같은 방식, seen 은 origin 있는 품목만)
 function opmOp(storage, k, tag) {
   const op = importOp(cart(CART(true), ['o1', 'o2', 'o3', 'o4']), { k, tag, baseSeq: storage.data.draft.seq });
-  const target = op.items.find(item => item.name === '[테스트] 묶음 가');
-  target.origin = { ...target.origin, product: '' };
+  op.items.push({ id: `noorigin-${tag}`, selected: true, name: '[테스트] 식별 없음', option: 'EA', optionText: '빨강', quantity: 2, totalPrice: 4000, source: MALL, url: '' });
   return op;
 }
 const pairsBy = (review, map) => {
