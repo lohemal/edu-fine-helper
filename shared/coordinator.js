@@ -1496,7 +1496,7 @@
     // ---- P2-2d3 3차 S1 짝 지정 해결(§13-3·§13-8 identity-resolve {reviewId, pairs, leftovers}, §13-16 SI3·SI7·SI8, 사용자 승인 2026-12-04) ----
     //  pairs = { <S1 기록 incoming 순번(묶음 순서로 이어 붙인 전역 순번)>: <후보 itemId> | 'new' } — 모든 순번을 정해야 한다.
     //  leftovers = { <짝 짓지 않은 후보 itemId>: 'keep'|'exclude'|'delete' } — 짝 짓지 않은 후보 전부, 짝 지은 후보는 넣지 않는다. 배송비 행은 exclude 불가.
-    //  token(gen·recordDigest)은 있으면 최신 snapshot 과 같아야 한다(다르면 stale-review). 후보 currentRev 가 하나라도 다르면 적용하지 않고 기록을 최신 후보로
+    //  token(gen·recordDigest)은 필수 — 누락·형식 오류·최신 포인터 gen/상세 SRV1 digest 불일치는 stale-review(효과 0, Codex M-F41-1). 후보 currentRev 가 하나라도 다르면 적용하지 않고 기록을 최신 후보로
     //  새 세대(같은 reviewId·creator)로 바꾼 뒤 stale-review(효과 0, 포인터·상세 같은 set). 관측 순서 보류 S1 은 discard-held 전용(짝 지정 invalid).
     //  적용: 짝 = 2차 대응 품목 갱신(updateMatched — id·규격 유지, 3자 비교, S2) / 배송비 행은 승계(inheritShipping), 'new' = 새 품목 추가,
     //  keep = 무변경(부재 S1 이면 kept{itemId: 생성 관측 oh}), exclude = Excel 제외, delete = 삭제 기록 + 백업. 바뀌는 품목은 백업(draftBackup:<reviewId>:<requestId>)
@@ -1508,11 +1508,11 @@
       const fail = () => ({ status: 'error', requestOnly: true, error: IDENTITY_RESOLVE_FAIL, requestId: id });
       const invalid = () => terminal({ status: 'invalid', code: 'identity-pairs-invalid', error: IDENTITY_PAIRS_INVALID, requestId: id });
       const stale = (extra = {}) => terminal({ status: 'stale', code: 'stale-review', requestId: id }, undefined, extra);
-      if (typeof op.reviewId !== 'string' || !op.reviewId) return stale();
+      if (typeof op.reviewId !== 'string' || !op.reviewId || typeof op.gen !== 'string' || !op.gen || typeof op.recordDigest !== 'string' || !op.recordDigest) return stale(); // Codex M-F41-1: token 필수(누락·형식 오류 = stale-review, 효과 0)
       const pointers = draft.openIdentityReviews;
       if (pointers !== undefined && pointers !== null && !U().isPlainObject(pointers)) return fail();
       const pointer = U().isPlainObject(pointers) && U().hasKey(pointers, op.reviewId) ? pointers[op.reviewId] : null;
-      if (!U().isPlainObject(pointer) || typeof pointer.gen !== 'string' || (op.gen !== undefined && op.gen !== pointer.gen)) return stale();
+      if (!U().isPlainObject(pointer) || typeof pointer.gen !== 'string' || op.gen !== pointer.gen) return stale();
       const key = U().IDENTITY_PREFIX + op.reviewId + ':' + pointer.gen;
       let all;
       try { all = (await S.get(null)) || {}; } catch (error) { return fail(); }
@@ -1520,7 +1520,7 @@
       if (detail === undefined || !U().isRegularIdentityDetail(detail, key)) return stale();
       const digest = rawDigest(detail);
       if (!digest) return fail();
-      if (op.recordDigest !== undefined && op.recordDigest !== digest) return stale();
+      if (op.recordDigest !== digest) return stale();
       if (detail.reason === 'observation-out-of-order') return invalid();
       const hasGroups = U().hasKey(detail, 'groups');
       if (hasGroups && !U().isIdentityGroups(detail.groups)) return fail();
