@@ -344,3 +344,122 @@ test('D3P2-RESULT-WRITE-FAIL: draft 쓰기가 실패하면 결과 수치가 기�
   assert.deepEqual([result.status, result.held, result.updated], ['applied', 1, 1]);
   assert.equal(storage.keys('draftIdentityReview:').length, 1);
 });
+
+// ================================ Codex baae092 보완(M-D3P2-1·M-D3P1-5 잔여·M-D3P2-2·M-D3P2-3) ================================
+// M-D3P2-1: excluded 정확 형식 { reason:'unchecked', since:정수(≥0), requestId:비어 있지 않은 문자열 } 만 정상. 손상 excluded 는 조용히 Excel 에서 빼지 않고 Excel 차단.
+const CORRUPT_EXCLUDED = [true, 'unchecked', { reason: 'other', since: 1, requestId: 'r' }, { reason: 'unchecked', since: '1', requestId: 'r' }, { reason: 'unchecked', since: -1, requestId: 'r' }, { reason: 'unchecked', since: 1, requestId: '' }, { reason: 'unchecked', since: 1, requestId: 'r', extra: 1 }, { reason: 'unchecked', since: 1 }];
+test('D3P2-EXCLUDED-SCHEMA (M-D3P2-1): 정확 형식만 정상 제외 — 손상 excluded 는 정규화에서 버리지 않고, exportRows·inspect 가 조용히 빼지 않는다', () => {
+  const valid = { reason: 'unchecked', since: 3, requestId: 'r1-x' };
+  assert.equal(U.isExcludedRecord(valid), true);
+  const row = excluded => ({ id: 'x', selected: true, name: '[테스트] 제외 대상', option: 'EA', quantity: 1, totalPrice: 1000, source: MALL, url: '', ...(excluded === undefined ? {} : { excluded }) });
+  assert.deepEqual(U.exportRows([row(valid)]).slice(1), [], '정상 제외 품목이 Excel 행에 들어감');
+  for (const bad of CORRUPT_EXCLUDED) {
+    assert.equal(U.isExcludedRecord(bad), false, `${JSON.stringify(bad)} 를 정상으로 봄`);
+    assert.deepEqual(U.normalizeItem(row(bad)).excluded, bad, `${JSON.stringify(bad)}: 정규화가 손상 값을 버리거나 바꿈(조용한 활성화)`);
+    assert.deepEqual(U.exportRows([row(bad)]).slice(1).map(r => r[0]), ['[테스트] 제외 대상'], `${JSON.stringify(bad)}: 손상 제외가 Excel 행에서 조용히 빠짐`);
+    assert.ok(U.inspect([{ ...row(bad), totalPrice: 0 }]).errors.length > 0, `${JSON.stringify(bad)}: 손상 제외 품목의 출력 검사를 건너뜀`);
+  }
+});
+for (const [label, bad] of [['TRUE', true], ['SINCE-STRING', { reason: 'unchecked', since: '1', requestId: 'r' }], ['EXTRA-KEY', { reason: 'unchecked', since: 1, requestId: 'r', extra: 1 }]]) {
+  test(`D3P2-EXCLUDED-CORRUPT-EXCEL [${label}] (M-D3P2-1): 손상 excluded 품목이 있으면 Excel 을 만들지 않는다(fail-closed), 정상 제외만 있으면 만든다`, async () => {
+    const base = [{ id: 'ok', selected: true, name: '[테스트] 정상', option: 'EA', quantity: 1, totalPrice: 1000, source: MALL, url: '' }];
+    const corrupt = createStorage(seedDraft([...base, { id: 'bad', selected: true, name: '[테스트] 손상 제외', option: 'EA', quantity: 1, totalPrice: 500, source: MALL, url: '', excluded: bad }]));
+    assert.equal((await exportFiles(corrupt)).length, 0, '손상 excluded 인데 Excel 생성');
+    const fine = createStorage(seedDraft([...base, { id: 'ex', selected: true, name: '[테스트] 정상 제외', option: 'EA', quantity: 1, totalPrice: 500, source: MALL, url: '', excluded: { reason: 'unchecked', since: 1, requestId: 'r1-x' } }]));
+    const files = await exportFiles(fine);
+    assert.equal(files.length, 1, '정상 제외만 있는데 Excel 차단');
+    assert.deepEqual(files[0].rows.slice(1).map(r => r[0]), ['[테스트] 정상']);
+  });
+}
+test('D3P2-EXCLUDED-CORRUPT-IMPORT (M-D3P2-1): 손상 excluded 품목은 가져오기가 복원·대응·변경하지 않는다', async () => {
+  const { storage, DS } = await firstImport(AB(true), ['a', 'b']);
+  const draft = clone(storage.data.draft);
+  draft.items.find(item => item.id === 'b').excluded = { reason: 'unchecked', since: 'x', requestId: 'r' };
+  await storage.set({ draft });
+  const before = itemOf(storage, 'b');
+  await importAt(storage, DS, AB(true, '2,200'), ['m1', 'm2'], 1, 'corrupt');
+  assert.deepEqual(itemOf(storage, 'b'), before, '손상 excluded 품목이 복원·변경됨');
+});
+
+// M-D3P1-5 잔여: incoming 원소 구조, 의미상 빈 묶음, candidate itemId 중복 → 손상(그 쇼핑몰 대응 보류)
+async function seedGroups(storage, groups) {
+  const rid = 'r1-seeded-s1b';
+  const gen = 's256:seededgen2';
+  const draft = clone(storage.data.draft);
+  draft.openIdentityReviews = { ...(draft.openIdentityReviews || {}), [rid]: { gen, createdSeq: draft.seq, mall: MALL } };
+  await storage.set({ draft, [`draftIdentityReview:${rid}:${gen}`]: { id: rid, gen, creator: rid, createdSeq: draft.seq, mall: MALL, reason: 'multi', createdAt: '', groups } });
+}
+const cand = itemId => ({ itemId, current: null, currentRev: 1 });
+const inc = name => ({ id: 'i', selected: true, name, option: 'EA', quantity: 1, totalPrice: 1, unitPrice: 1, source: MALL, url: '' });
+for (const [label, groups] of [
+  ['INCOMING-NOT-OBJECT', [{ groupKey: 'k', reason: 'key-changed', incoming: [7], candidates: [cand('a')] }]],
+  ['INCOMING-NO-NAME', [{ groupKey: 'k', reason: 'key-changed', incoming: [{ id: 'i' }], candidates: [cand('a')] }]],
+  ['BOTH-EMPTY', [{ groupKey: 'k', reason: 'removal-unconfirmed', incoming: [], candidates: [] }]],
+  ['KEY-CHANGED-NO-INCOMING', [{ groupKey: 'k', reason: 'key-changed', incoming: [], candidates: [cand('a')] }]],
+  ['COUNT-MISMATCH-NO-CANDIDATE', [{ groupKey: 'k', reason: 'count-mismatch', incoming: [inc('x')], candidates: [] }]],
+  ['REMOVAL-NO-CANDIDATE', [{ groupKey: 'k', reason: 'removal-unconfirmed', incoming: [inc('x')], candidates: [] }]],
+  ['DUP-ITEMID-IN-GROUP', [{ groupKey: 'k', reason: 'removal-unconfirmed', incoming: [], candidates: [cand('a'), cand('a')] }]],
+  ['DUP-ITEMID-ACROSS', [{ groupKey: 'k', reason: 'removal-unconfirmed', incoming: [], candidates: [cand('a')] }, { groupKey: 'k2', reason: 'removal-unconfirmed', incoming: [], candidates: [cand('a')] }]]
+]) {
+  test(`D3P2-S1-GROUPS-STRICT [${label}] (M-D3P1-5 잔여): 의미상 비었거나 구조가 어긋난 열린 S1 묶음은 손상 — 그 쇼핑몰 대응 보류(요청 보존·효과 0)`, async () => {
+    assert.equal(U.isIdentityGroups(groups), false, '손상 묶음을 정상으로 봄');
+    const html = price => eCart(eSeller([eItem({ seq: 2801, product: 7801, name: '[테스트] 엄격', price })]));
+    const { storage, DS } = await firstImport(html('3,000'), ['s']);
+    await seedGroups(storage, groups);
+    const seq = storage.data.draft.seq;
+    const op = importOp(cart(html('3,300'), ['n']), { at: at(1), tag: 'strict', baseSeq: seq });
+    await Promise.race([DS.submit(op).then(clone, () => null), sleep(800)]);
+    assert.equal(storage.data.draft.seq, seq, '손상 묶음인데 적용됨');
+    assert.equal(storage.data.draft.done?.[op.requestId], undefined);
+    assert.ok(storage.data[`draftOp:${op.requestId}`], '대기 요청이 지워짐');
+  });
+}
+test('D3P2-S1-GROUPS-STRICT 대조: 실제 대응이 만드는 묶음(사유별 정상 조건)은 모두 정상 형식이다', async () => {
+  for (const groups of [
+    [{ groupKey: 'k', reason: 'removal-unconfirmed', incoming: [], candidates: [cand('a')] }],
+    [{ groupKey: 'k', reason: 'legacy-unmatched', incoming: [], candidates: [cand('a')] }],
+    [{ groupKey: 'k', reason: 'shipping-group', incoming: [], candidates: [cand('a')] }],
+    [{ groupKey: 'k', reason: 'origin-product-missing', incoming: [inc('x')], candidates: [] }],
+    [{ groupKey: 'k', reason: 'key-changed', incoming: [inc('x')], candidates: [cand('a')] }, { groupKey: 'k2', reason: 'removal-unconfirmed', incoming: [], candidates: [cand('b')] }]
+  ]) assert.equal(U.isIdentityGroups(groups), true, JSON.stringify(groups));
+  const { storage, DS } = await firstImport(eCart(eSeller([eItem({ seq: 2901, product: 7901, name: '[테스트] 하나' }), eItem({ seq: 2902, product: 7902, name: '[테스트] 둘' })])), ['one', 'two']);
+  await importAt(storage, DS, eCart(eSeller([eItem({ seq: 2903, product: 7901, name: '[테스트] 하나' })])), ['n'], 1, 'make-s1');
+  for (const { detail } of openS1(storage)) assert.equal(U.isIdentityGroups(detail.groups), true, '실제 S1 상세가 엄격 판별을 통과하지 못함');
+});
+
+// M-D3P2-2: updated 에 같은 회차의 체크 해제(excluded) 전환 품목 수 포함 — 영속 결과·재전송·응답 회수 일치
+test('D3P2-UPDATED-INCLUDES-EXCLUDED (M-D3P2-2): updated = 값 갱신 + 같은 회차 제외 전환 품목 수, 영속 결과(이번 seq 로 바뀐 기존 품목 수)와 같고 재전송·응답 회수에서 같다', async () => {
+  const html = (bChecked, cSeq, price) => eCart(eSeller([eItem({ seq: 3001, product: 8001, name: '[테스트] 가', price }), eItem({ seq: 3002, product: 8002, name: '[테스트] 나', checked: bChecked }), eItem({ seq: cSeq, product: 8003, name: '[테스트] 다' })]));
+  const { storage, DS } = await firstImport(html(true, 3003, '1,000'), ['ga', 'na', 'da']);
+  const op = importOp(cart(html(false, 3004, '1,100'), ['n1', 'n2', 'n3']), { at: at(1), tag: 'upd', baseSeq: storage.data.draft.seq });
+  const result = await submit(storage, DS, op);
+  assert.ok(itemOf(storage, 'na').excluded, '전제: 제외 전환');
+  const seq = storage.data.draft.seq;
+  const changedExisting = (storage.data.draft.items || []).filter(item => storage.data.draft.revs[item.id] === seq && storage.data.draft.born[item.id] < seq).map(item => item.id).sort();
+  assert.deepEqual(changedExisting, ['ga', 'na'], '전제: 이번 회차에 바뀐 기존 품목');
+  assert.deepEqual([result.reviewId, result.held, result.updated], [op.requestId, 1, changedExisting.length], 'updated 에 제외 전환이 빠짐');
+  const again = await submit(storage, DS, clone(op));
+  assert.deepEqual([again.status, again.held, again.updated], ['duplicate', 1, 2]);
+  const projected = U.resultDetails(clone(storage.data.draft.opResults[op.requestId]), { opType: 'import', status: 'applied', requestId: op.requestId });
+  assert.deepEqual([projected.ok, projected.details?.held, projected.details?.updated], [true, 1, 2]);
+});
+
+// M-D3P2-3: 편집기 S2 묶음 선택은 주 필드와 종속 필드(totalPrice+shipping, quantity+quantityStatus)의 base/current/incoming 을 모두 보여 주고 함께 바뀜을 안내
+test('D3P2-S2-EDITOR-UNIT (M-D3P2-3): 배송비 금액과 상태가 함께 다른 S2 는 한 선택(금액) 안에 상태의 기준·현재·장바구니 값도 보여 주고 함께 바뀐다고 안내한다', async () => {
+  const { storage, DS } = await firstImport(shipCart(), ['p']);
+  const ship = shippingRows(storage)[0];
+  await edit(storage, DS, ship.id, { totalPrice: 0, shipping: { ...ship.shipping, status: 'free', confirmedByUser: true } });
+  await importAt(storage, DS, shipCart(), ['n'], 1, 'unit');
+  const entry = conflictRecords(storage).flatMap(record => record.items).find(e => e.itemId === ship.id);
+  assert.deepEqual(Object.keys(entry?.fields || {}).sort(), ['shipping', 'totalPrice'], '전제: 금액·상태 S2');
+  const editor = await openEditor(storage);
+  await waitFor(() => editor.$('conflictBody').textContent.length > 0, 2000);
+  const body = editor.$('conflictBody');
+  assert.deepEqual([...body.querySelectorAll('input[type=radio][data-field]')].map(input => input.dataset.field).sort(), ['totalPrice', 'totalPrice'], '종속 필드에 별도 선택이 생김');
+  const text = body.textContent;
+  assert.match(text, /배송비 상태/, '종속 필드(배송비 상태) 표시 없음');
+  assert.match(text, /무료배송/, '현재 상태 값 없음');
+  assert.match(text, /유료/, '장바구니 상태 값 없음');
+  assert.match(text, /함께/, '한 선택이 둘을 함께 바꾼다는 안내 없음');
+  editor.close();
+});
