@@ -7,8 +7,9 @@
   // P2C-C1: 장바구니 행을 상품 링크와 독립적으로 세는 근거(행마다 하나인 수량 입력란). 버튼만 있는 행은 셀 수 없다.
   const ROW_CONTROLS = 'input.input_count_modify,input[name^="qty_"]';
   // P2CR-C1: 장바구니 행 컨테이너. 상품 링크·수량 입력란이 없는 판독 실패 행도 세기 위해 행 자체를 독립 근거로 센다.
-  // (합성 fixture 기준 '.prd_item' — 운영 DOM 은 G0 미검증)
-  const ROW_CONTAINER = '.prd_item';
+  // G0 사용자 점검(2026-12-04): 실제 11번가 장바구니의 상품 한 줄 = li.s_cart_prd(7행 — 안에 상품 링크 7·금액 7, 중첩 0). '.prd_item' 은 실제 0개 —
+  //  합성 fixture 호환으로 함께 둔다(두 선택자 모두 같은 규칙으로 각 행을 검증). div.c_order_count3 는 수량 하위 영역이라 행이 아니다(G0 C·D=0).
+  const ROW_CONTAINER = '.prd_item,li.s_cart_prd';
   const OPTION = ['.option_txt', '.prd_option', '[class*="option"]', '[class*="selected"]', '[class*="variant"]', '[class*="choice"]'];
 
   function logBody(element) {
@@ -176,11 +177,17 @@
     for (const item of products) if (!item.origin.product) unread.push({ reason: '상품 식별값(상품 링크)을 읽지 못함' });
     const rowControls = [...document.querySelectorAll(ROW_CONTROLS)].filter(B.visible);
     for (const control of rowControls) if (!roots.some(entry => entry.root.contains(control))) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
+    // 숨김 행(fail-closed): 화면에 보이지 않는 행 컨테이너 안에 상품 링크가 있으면 조용히 빼지 않고 완전 판독을 막는다.
+    for (const hidden of [...document.querySelectorAll(ROW_CONTAINER)].filter(container => !B.visible(container))) {
+      if (hidden.querySelector(PRODUCT_LINKS)) unread.push({ reason: '화면에 보이지 않는 장바구니 행' });
+    }
     const allContainers = [...document.querySelectorAll(ROW_CONTAINER)].filter(B.visible);
     const containers = allContainers.filter(container => !allContainers.some(other => other !== container && container.contains(other)));
     const nestedContainers = allContainers.length - containers.length;
     if (nestedContainers) unread.push({ reason: '행 컨테이너가 중첩되어 행 경계를 확인할 수 없음' });
-    const overlaps = (container, entry) => container.contains(entry.root) || entry.root.contains(container);
+    // 행 결속(2026-12-04): 행 컨테이너가 품목 영역(링크·수량·금액)을 감쌀 때만 그 행의 근거로 본다. 품목 영역이 컨테이너를 감싸는 경우
+    //  (예: 수량 칸만 감싼 요소)는 행 경계가 아니므로 근거로 보지 않는다 → 그 품목은 행 밖으로 판정되어 complete:false.
+    const overlaps = (container, entry) => container.contains(entry.root);
     let containerMerged = 0;
     for (const container of containers) {
       const inside = roots.filter(entry => overlaps(container, entry)).length;
