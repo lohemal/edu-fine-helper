@@ -390,6 +390,21 @@
       delete normalized.unitPrice;
       return JSON.stringify(normalized);
     };
+    // §13-7 7: 결과 품목(result)에 보낸 뒤 편집기에서 다시 고친 사용자 단위(sentItem 대비 mine 이 달라진 name·option·quantity+quantityStatus·totalPrice+배송비 확인)만 얹는다
+    const USER_UNITS = [['name'], ['option'], ['quantity', 'quantityStatus'], ['totalPrice', 'shipping']];
+    function mergeUserUnits(result, sentItem, mine) {
+      const out = clone(result);
+      for (const unit of USER_UNITS) {
+        const pick = item => JSON.stringify(unit.map(field => (field === 'shipping' ? (item?.shipping ? { status: item.shipping.status, confirmedByUser: item.shipping.confirmedByUser === true } : null) : item?.[field] ?? null)));
+        if (pick(mine) === pick(sentItem)) continue;
+        for (const field of unit) {
+          if (field === 'shipping') { if (mine.shipping && out.shipping) out.shipping = { ...out.shipping, status: mine.shipping.status, confirmedByUser: mine.shipping.confirmedByUser }; }
+          else if (mine[field] === undefined) delete out[field];
+          else out[field] = clone(mine[field]);
+        }
+      }
+      return out;
+    }
     let base = new Map();
     let baseSeq = 0;
     let inflight = null;       // { requestId, changes: Map, sent: Map, waiting }
@@ -443,7 +458,12 @@
         if (sent) {
           const editedAfterSend = cmp(mine) !== own.sent.get(id);
           if (fresh) nextBase.set(id, fresh);
-          nextLocal.set(id, conflicted.has(id) && !editedAfterSend ? (fresh ? fresh.item : null) : mine);
+          // A1/MISS-3(storage-design §13-7 7, 사용자 승인 2026-12-04): 보낸 품목의 결과(조정자가 필드 단위로 합친 값 — 사용자 규격 + 최신 장바구니 값·메타데이터)를
+          //  받으면, 보낸 뒤 다시 고치지 않은 품목은 결과로 바꾼다(옛 값을 들고 있다가 다음 저장에서 되돌리지 않게). 보낸 뒤 고친 품목은 그 뒤 고친 사용자 단위만
+          //  편집기 값으로 두고 나머지는 결과로(필드 단위). 충돌 품목은 기존 규칙.
+          if (conflicted.has(id)) nextLocal.set(id, !editedAfterSend ? (fresh ? fresh.item : null) : mine);
+          else if (!fresh || !mine || !sent.item) nextLocal.set(id, mine);
+          else nextLocal.set(id, editedAfterSend ? mergeUserUnits(fresh.item, sent.item, mine) : fresh.item);
           continue;
         }
         const changedHere = cmp(mine) !== cmp(old ? old.item : null);

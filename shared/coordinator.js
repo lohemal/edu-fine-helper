@@ -584,6 +584,35 @@
     if (!U().isPlainObject(base) || base.id !== id || !Number.isInteger(change.baseRev) || bornOf(draft, id) > change.baseRev) return false;
     return sameUser(current, base) && (current.origin?.product ?? null) === (base.origin?.product ?? null);
   }
+  // A1/MISS-3 필드 단위 rebase(storage-design §13-7 3, 사용자 승인 2026-12-04): baseItem 기준 세대·상품은 확인됐지만 그사이 현재 품목의 사용자 필드도 바뀐 경우.
+  //  사용자 편집 단위(name·option·quantity+quantityStatus·totalPrice+배송비 status·confirmedByUser)마다 편집기만 바꿈 → 편집기 값, 현재만 바꿈 → 현재 유지,
+  //  같게 바꿈 → 그 값, 다르게 바꿈 → null(자동 병합 없음 — 호출자가 기존 품목 단위 충돌로 보존). 숨은 메타데이터·그 밖 필드·provenance 는 현재 값(M8·X1).
+  const REBASE_UNITS = [
+    ['name', n => n.name],
+    ['option', n => n.option],
+    ['quantity', n => ({ quantity: n.quantity, quantityStatus: n.quantityStatus === 'unknown' ? 'unknown' : '' })],
+    ['totalPrice', n => ({ totalPrice: n.totalPrice, ...(n.shipping ? { status: n.shipping.status, confirmedByUser: n.shipping.confirmedByUser === true } : {}) })]
+  ];
+  function fieldRebased(draft, id, change, current, incoming) {
+    const base = change.baseItem;
+    if (!U().isPlainObject(base) || base.id !== id || !Number.isInteger(change.baseRev) || bornOf(draft, id) > change.baseRev) return null;
+    if ((current.origin?.product ?? null) !== (base.origin?.product ?? null)) return null;
+    const norm = item => U().normalizeItem({ ...item, id });
+    const [b, e, c] = [norm(base), norm(incoming), norm(current)];
+    if (Boolean(b.shipping) !== Boolean(c.shipping) || Boolean(e.shipping) !== Boolean(c.shipping)) return null;
+    const raw = clone(current);
+    for (const [unit, get] of REBASE_UNITS) {
+      const [bv, ev, cv] = [JSON.stringify(get(b)), JSON.stringify(get(e)), JSON.stringify(get(c))];
+      if (ev === bv || ev === cv) continue; // 편집기 변경 없음 또는 같은 값으로 수렴 → 현재 값
+      if (cv !== bv) return null;           // 같은 단위를 서로 다르게 바꿈
+      if (unit === 'quantity') { raw.quantity = e.quantity; if (e.quantityStatus === 'unknown') raw.quantityStatus = 'unknown'; else delete raw.quantityStatus; }
+      else if (unit === 'totalPrice') { raw.totalPrice = e.totalPrice; if (e.shipping) raw.shipping = { ...clone(current.shipping), status: e.shipping.status, confirmedByUser: e.shipping.confirmedByUser === true }; }
+      else raw[unit] = e[unit];
+    }
+    const next = U().normalizeItem(raw);
+    keepProvenance(next, current);
+    return next;
+  }
   function rebased(incoming, current) {
     const next = clone(incoming);
     for (const field of ['origin', 'extracted']) { if (current[field] !== undefined) next[field] = clone(current[field]); else delete next[field]; }
@@ -694,6 +723,13 @@
       // B④(§14-7-21 §8, REBASE): 검증된 baseItem 이면(같은 세대·그사이 메타데이터만 바뀜·같은 상품) 사용자 필드만 적용하고 현재 메타·provenance 유지
       if (current && incoming && rebaseVerified(draft, id, change, current)) {
         draft.items[index] = rebased(incoming, current); touch(draft, id, seq); applied++;
+        continue;
+      }
+      // A1/MISS-3(§13-7 3): 그사이 사용자 필드도 바뀌었으면 필드 단위로 합친다 — 같은 단위 충돌이면 아래 품목 단위 충돌(기존 체계)로 보존
+      const merged = current && incoming ? fieldRebased(draft, id, change, current, incoming) : null;
+      if (merged) {
+        if (!same(merged, current)) { draft.items[index] = merged; touch(draft, id, seq); }
+        applied++;
         continue;
       }
       conflicts.push({
