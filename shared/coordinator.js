@@ -804,6 +804,18 @@
   };
   const RESOLVE_META_CONFLICT = U().TERMINAL_TEXT.resolveMetaConflict; // HEAD N-2b: K-1 공유 표
   // 반환: 병합한 품목, 또는 양쪽 메타데이터가 서로 다르면 null
+  // stale 갱신 기준선 재정렬(사용자 조건부 승인 2026-12-04, §13-7 4 — 숨은 메타데이터는 patch·resolve 로 되돌리지 않음):
+  //  품목 단위 충돌(both-modified)의 편집기 쪽 값(incoming)과 현재 품목의 식별 근거가 같을 때만 — origin 이 양쪽에 있고 같으며, 배송비 행 여부와
+  //  배송 그룹(양쪽 없음 또는 같음)이 같을 때 — incoming.extracted 를 현재 품목 값으로 맞춘다. id·사용자 값·origin·배송 그룹은 바꾸지 않는다.
+  //  근거가 다르거나 부족하면 그대로 둔다(resolveIncomingMeta 의 C4B 거부 유지). 기록의 다른 필드·선택 규칙·자동 해결 없음은 그대로.
+  function realignedIncoming(entry, current) {
+    const incoming = entry.incoming;
+    if (entry.kind !== 'both-modified' || !U().isPlainObject(incoming) || !U().isPlainObject(current)) return {};
+    if (!U().isPlainObject(incoming.origin) || !U().isPlainObject(current.origin) || !U().sameCanonical(incoming.origin, current.origin)) return {};
+    if (U().isShipping(incoming) !== U().isShipping(current) || !U().sameCanonical(incoming.shipping?.group ?? null, current.shipping?.group ?? null)) return {};
+    if (!U().isPlainObject(incoming.extracted) || !U().isPlainObject(current.extracted) || U().sameCanonical(incoming.extracted, current.extracted)) return {};
+    return { incoming: { ...clone(incoming), extracted: clone(current.extracted) } };
+  }
   function resolveIncomingMeta(current, incoming) {
     const merged = {};
     for (const [field, get] of RESOLVE_META_FIELDS) {
@@ -940,7 +952,7 @@
         refreshedAt: now(),
         items: record.items.map(entry => {
           const current = draft.items.find(item => item.id === entry.itemId) || null;
-          return { ...entry, current: clone(current), currentRev: current ? revOf(draft, entry.itemId) : null };
+          return { ...entry, ...realignedIncoming(entry, current), current: clone(current), currentRev: current ? revOf(draft, entry.itemId) : null };
         })
       };
       return { stale: true, refreshed };
