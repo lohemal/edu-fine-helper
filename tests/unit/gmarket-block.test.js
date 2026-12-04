@@ -19,6 +19,11 @@ const SAVED_ITEMS = () => [
   { id: 'u1', selected: true, name: '출처 불명 품목', option: 'EA', quantity: 1, totalPrice: 4000, unitPrice: 4000, source: '알 수 없음', url: 'https://item.gmarket.co.kr/Item?goodscode=9' }
 ];
 const bytes = storage => JSON.stringify(storage.data);
+// v1.2.0 통합(C 조정, 2026-12-05): 후보의 P2-2d3 결정 ① B(§13-6, 사용자 승인)에서는 식별 근거(origin)가 없는 이전 버전 11번가 품목이
+//  있으면 새 형식 11번가 가져오기의 새 품목이 확인(S1)으로 보류된다. 이 파일의 "11번가 가져오기는 정상 저장" 대조 시험 3건만
+//  기존 11번가 품목(e1 '풀')에 실제 추출기 형식 origin 을 붙인 시드를 쓴다 — 시드 분리 선례 D3-Q1 (a)(사용자 승인 2026-12-04, helpers P1_ITEMS_D3)와 같은 방식.
+//  나머지 시험(G마켓 차단·경고·초기화 경계)은 이전 버전 형식 SAVED_ITEMS 그대로다.
+const SAVED_ITEMS_D3 = () => SAVED_ITEMS().map(item => (item.id === 'e1' ? extraction('11번가', [item]).items[0] : item));
 
 // 팝업의 확장 API 호출을 기록한다(추출기 요청·주입, background 제출, 저장소 읽기).
 function spy(popup) {
@@ -105,7 +110,8 @@ test('C안: 같은 G마켓 팝업에서 여러 번 눌러도 매번 차단되고
 
 // ---- 팝업: 11번가 대조 --------------------------------------------------------------
 test('C안 대조: 11번가 탭 가져오기는 기존과 같이 추출·저장하고 기존 G마켓 품목은 유지한다', async () => {
-  const storage = createStorage(seedDraft(SAVED_ITEMS()));
+  const storage = createStorage(seedDraft(SAVED_ITEMS_D3())); // v1.2.0 통합 C 조정: 위 SAVED_ITEMS_D3 설명
+  const pulBefore = JSON.stringify(storage.data.draft.items.find(item => item.id === 'e1'));
   const popup = await openPopup(storage, extraction('11번가', [product('en', '새 11번가 상품', '11번가', { sellerKey: 's1' })]), ELEVENST_URL);
   const calls = spy(popup);
   assert.doesNotMatch(popup.$('siteStatus').textContent, /중단/);
@@ -114,7 +120,9 @@ test('C안 대조: 11번가 탭 가져오기는 기존과 같이 추출·저장�
   assert.equal(calls.tabsSendMessage, 1);
   const names = storage.data.draft.items.map(item => item.name);
   assert.ok(names.includes('새 11번가 상품'), '11번가 품목 저장');
-  assert.ok(!names.includes('풀'), '기존 11번가 품목은 교체(기존 동작)');
+  // v1.2.0 통합 C 조정: v1.1.2 의 "기존 11번가 품목은 교체(기존 동작)" 단언은 후보의 승인된 d3 규칙(§14-7-26: 가져오기는 기존 품목을
+  //  조용히 교체·삭제하지 않는다)과 모순 — 장바구니에 없는 기존 11번가 품목은 지우지 않고 그대로 보관되는 것을 단언한다.
+  assert.equal(JSON.stringify(storage.data.draft.items.find(item => item.id === 'e1')), pulBefore, '기존 11번가 품목이 조용히 교체·삭제·변경됨');
   assert.ok(names.includes('할인 보드마카') && names.includes('직접 입력 품목'), 'G마켓·직접 추가 품목 유지');
   popup.close();
 });
@@ -135,7 +143,9 @@ test('C안 경고: 출처가 G마켓인 기존 행에만 재확인 표시가 붙
   assert.match(text, /2개/, 'G마켓 행 수');
   for (const word of [/금액/, /옵션/, /품목 수/, /장바구니/, /주문 내역/]) assert.match(text, word);
   // 보완(2026-11-22 승인): 옵션 EA 저장 가능성, 편집기에서 옵션 복원·수정 불가, 기존 Excel 파일 출처 부재와 원본 대조
-  for (const word of [/'EA'/, /할인/, /복원하거나 수정할 수 없습니다/, /이미 만든 Excel 파일/, /출처 정보가 없/]) assert.match(text, word);
+  // v1.2.0 통합 C 조정: 후보는 P2-1(54289fa)에서 규격 칸을 편집 가능하게 했다 — "수정할 수 없습니다"는 더 이상 사실이 아니므로
+  //  원래 쇼핑몰 옵션의 "복원할 수 없습니다"만 단언한다(후보 문구 editor/editor.js showGmarketNotice, p2-safety-gmarket-block 경고 시험과 같은 기준).
+  for (const word of [/'EA'/, /할인/, /복원할 수 없습니다/, /이미 만든 Excel 파일/, /출처 정보가 없/]) assert.match(text, word);
   assert.doesNotMatch(text, /옵션을 (고쳐|수정해) 주세요/, '옵션을 편집기에서 고칠 수 있다고 안내함');
   page.close();
 });
@@ -312,7 +322,7 @@ for (const [label, url] of [['G마켓', GMARKET_URLS[0]], ['11번가', ELEVENST_
 }
 
 test('보완: 탭 확인이 끝난 뒤 G마켓은 차단 안내, 11번가는 정상 가져오기 (초기화 방어가 기존 동작을 바꾸지 않음)', async () => {
-  const storage = createStorage(seedDraft(SAVED_ITEMS()));
+  const storage = createStorage(seedDraft(SAVED_ITEMS_D3())); // v1.2.0 통합 C 조정: SAVED_ITEMS_D3 설명 참고
   const gm = await openPopupPending(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]));
   gm.query.resolve([{ id: 1, url: GMARKET_URLS[0] }]);
   await sleep(30);
@@ -383,7 +393,7 @@ for (const [label, url] of [['11번가', ELEVENST_URL.url], ['G마켓', GMARKET_
 }
 
 test('보완: 저장소 초기화가 끝난 뒤에는 11번가 가져오기가 정상 동작하고 G마켓은 차단 안내를 보인다', async () => {
-  const storage = createStorage(seedDraft(SAVED_ITEMS()));
+  const storage = createStorage(seedDraft(SAVED_ITEMS_D3())); // v1.2.0 통합 C 조정: SAVED_ITEMS_D3 설명 참고
   const gate = deferred();
   const st = await openPopupPending(storage, extraction('11번가', [product('en', '새 11번가 상품', '11번가', { sellerKey: 's1' })]), { storageGate: gate });
   st.query.resolve([{ id: 2, url: ELEVENST_URL.url }]);

@@ -2,6 +2,15 @@
 // 실행: NODE_PATH=<jsdom 이 있는 node_modules> node --test tests/unit
 //  A. 핫픽스 안전 단언: G마켓 가져오기 차단, 초기화 전·실패 경계, 기존 G마켓 행 경고(표시만)
 //  B. 차등 단언: 같은 합성 입력을 배포본(base)과 핫픽스(work)에 넣어 11번가 가져오기·편집·Excel·저장 결과가 같은지
+// ---- v1.2.0 통합(2026-12-05) 조정 -----------------------------------------------------------------------------
+//  이 파일은 배포 v1.1.2(b51263b)를 후보(5d9b2df)에 병합하며 함께 들어왔다. 차등 단언(B)은 "핫픽스(work) = 배포본 d0c2af3" 를
+//  저장 바이트까지 요구하는데, 후보는 승인된 P1/P2 작업으로 저장 경로(background 조정자 DraftStore.submit)·저장 형식(revs·origin 등)과
+//  편집기(규격 편집)를 바꿨다. 이 하네스는 background 를 구동하지 않으므로 후보에서 저장이 일어나는 차등 시험은 원리상 같을 수 없다.
+//  - 그대로 둔 시험: A(차단·초기화 경계·경고) 전부와 저장이 없는 차등 시험(선택 없음·상품 없음·추출 실패·주입 경로·편집기 열기만·
+//    Excel 내보내기·0원 검증·팝업 초기 표시) — 후보에서도 배포본과 같음을 계속 확인한다.
+//  - 문구 조정 1건: 경고 안내의 "복원하거나 수정할 수 없습니다" → "복원할 수 없습니다"(후보 P2-1 54289fa 에서 규격 칸 편집 가능).
+//  - 이 파일에서 뺀 시험 9건(원문: git show v1.1.2:tests/unit/hotfix-v112.test.js)과 같은 안전 성질을 후보 경로(background 포함)로
+//    확인하는 시험은 각 자리의 주석에 적었다. 사용자 결정에 따라 되돌릴 수 있다(docs/release-gate/2026-12-05-v112-integration-map.md).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { tree, createStorage, deferred, openPopup, openEditor, SEED, extraction, item, TABS, sleep } = require('./harness');
@@ -159,7 +168,7 @@ test('경고: source 가 정확히 G마켓인 행(상품·배송비)에만 표�
   assert.equal(page.noticeHidden(), false);
   const text = page.noticeText();
   assert.match(text, /G마켓에서 가져온 행 2개/);
-  for (const word of [/할인/, /금액/, /옵션/, /품목 수/, /장바구니/, /주문 내역/, /'EA'/, /복원하거나 수정할 수 없습니다/, /이미 만든 Excel 파일/, /출처 정보가 없/]) assert.match(text, word);
+  for (const word of [/할인/, /금액/, /옵션/, /품목 수/, /장바구니/, /주문 내역/, /'EA'/, /복원할 수 없습니다/, /이미 만든 Excel 파일/, /출처 정보가 없/]) assert.match(text, word);
   assert.doesNotMatch(text, /옵션을 (고쳐|수정해) 주세요/);
 });
 
@@ -181,20 +190,10 @@ test('경고: 편집기를 열고 경고를 보여 줘도 저장소에 쓰지 �
   assert.equal(storage.bytes(), before);
 });
 
-test('경고: G마켓 행을 편집해도 표시가 유지되고 출처는 바뀌지 않으며, G마켓 행을 모두 지우면 안내가 사라진다', async () => {
-  const storage = createStorage(SEED());
-  const page = await openEditor(work, storage);
-  page.type(page.rowByName('합성 G마켓 상품').querySelector('[data-field="totalPrice"]'), 16000);
-  await page.flush();
-  const saved = storage.data.draft.items.find(i => i.id === 'g1');
-  assert.equal(saved.totalPrice, 16000);
-  assert.equal(saved.source, 'G마켓');
-  assert.match(page.rowByName('합성 G마켓 상품').textContent, GM_MARK);
-  page.click(page.rowByName('합성 G마켓 상품').querySelector('.delete'));
-  page.click(page.rowByName('배송비').querySelector('.delete'));
-  await page.flush();
-  assert.equal(page.noticeHidden(), true);
-});
+// v1.2.0 통합: '경고: G마켓 행을 편집해도 표시가 유지되고 출처는 바뀌지 않으며, G마켓 행을 모두 지우면 안내가 사라진다' 를 뺐다.
+//  후보 편집기 저장은 background 조정자를 거치는데 이 하네스는 background 를 구동하지 않아 저장(16000) 단언이 성립할 수 없다.
+//  같은 성질(후보 경로): gmarket-block.test.js 'C안 경고: G마켓 행 편집은 기존과 같이 저장되고 경고는 유지되며, G마켓 행을 모두 지우면 안내가 사라진다',
+//  p2-safety-gmarket-block.test.js 'P2 안전 정책 경고: G마켓 행 편집은 기존과 같이 저장되고 표시는 유지되며, G마켓 행을 모두 지우면 안내가 사라진다'.
 
 // ===== B. 차등 검증: 배포본(base) = 핫픽스(work) =========================================
 async function popupImportRun(read, { seed, tab, ext, sendMessageError, sendMessageFailOnce }) {
@@ -215,7 +214,12 @@ const ELEVENST_CASES = {
   '상품을 찾지 못함': () => extraction('11번가', [], { detectedLinks: 3 }),
   '추출 실패 응답': () => ({ ok: false, error: '장바구니 분석 중 오류: 합성 오류' })
 };
-for (const [label, ext] of Object.entries(ELEVENST_CASES)) {
+// v1.2.0 통합: '차등: 11번가 가져오기 — 새 품목·중복 제외·기존 11번가 교체' 는 반복에서 뺐다(사례 정의는 주입 경로 시험이 그대로 씀).
+//  배포본은 기존 11번가 품목을 교체하고 draft 만 직접 쓰지만, 후보는 승인된 d3 규칙(§14-7-26: 기존 품목을 조용히 교체·삭제하지 않음,
+//  결정 ① B)과 background 조정자 저장을 쓴다. 같은 성질(후보 경로): gmarket-block.test.js 'C안 대조: 11번가 탭 가져오기는 …'(통합 C 조정),
+//  p2-safety-gmarket-block.test.js 'P2 안전 정책 대조: 11번가 탭 가져오기는 실제 추출기 결과를 …', v120-integration.test.js 빈 저장소 가져오기.
+const V120_STORING_CASES = new Set(['새 품목·중복 제외·기존 11번가 교체']);
+for (const [label, ext] of Object.entries(ELEVENST_CASES).filter(([label]) => !V120_STORING_CASES.has(label))) {
   test(`차등: 11번가 가져오기 — ${label} (배포본과 저장 바이트·메시지 동일)`, async () => {
     const a = await popupImportRun(base, { seed: SEED(), tab: TABS.elevenst, ext: ext() });
     const b = await popupImportRun(work, { seed: SEED(), tab: TABS.elevenst, ext: ext() });
@@ -228,24 +232,10 @@ test('차등: 11번가 content script 미연결 시 추출기 주입 경로 (배
   assert.deepEqual(b, a);
   assert.equal(a.calls.executeScript, 1);
 });
-test('차등: 11번가 content script 미연결 → 추출기 주입 → 재시도 성공·저장 (배포본과 동일)', async () => {
-  const opts = { seed: SEED(), tab: TABS.elevenst, ext: ELEVENST_CASES['새 품목·중복 제외·기존 11번가 교체'](), sendMessageFailOnce: 'Could not establish connection. Receiving end does not exist.' };
-  const a = await popupImportRun(base, opts);
-  const b = await popupImportRun(work, { ...opts, seed: SEED(), ext: ELEVENST_CASES['새 품목·중복 제외·기존 11번가 교체']() });
-  assert.deepEqual(b, a);
-  assert.equal(a.calls.executeScript, 1, '추출기 주입 1회');
-  assert.equal(a.calls.tabsSendMessage, 2, '주입 후 재요청');
-  assert.match(a.message, /품목을 저장했습니다/);
-  assert.equal(a.writes, 1, '저장 1회');
-  assert.ok(JSON.parse(a.bytes).draft.items.some(i => i.name === '새 11번가 상품'), '재시도 결과 저장');
-});
-
-test('차등: 빈 저장소에서 11번가 가져오기 (배포본과 동일)', async () => {
-  const ext = ELEVENST_CASES['새 품목·중복 제외·기존 11번가 교체'];
-  const a = await popupImportRun(base, { seed: {}, tab: TABS.elevenst, ext: ext() });
-  const b = await popupImportRun(work, { seed: {}, tab: TABS.elevenst, ext: ext() });
-  assert.deepEqual(b, a);
-});
+// v1.2.0 통합: '차등: 11번가 content script 미연결 → 추출기 주입 → 재시도 성공·저장 (배포본과 동일)'(v1.1.2 f8272db)과
+//  '차등: 빈 저장소에서 11번가 가져오기 (배포본과 동일)' 를 뺐다 — 저장이 background 조정자를 거쳐 이 하네스에서는 저장 단계가 끝나지 않는다.
+//  같은 성질(후보 경로): v120-integration.test.js '11번가 content script 미연결이면 추출기를 한 번 주입하고 다시 요청해 저장한다…',
+//  '빈 저장소에서 11번가 가져오기는 체크된 상품만 저장하고…'. 주입 경로 자체(저장 전 단계)의 배포본 차등은 위 시험이 계속 확인한다.
 
 async function editorRun(read, seed, actions) {
   const storage = createStorage(seed);
@@ -278,7 +268,12 @@ const EDITOR_CASES = {
     page.click(page.$('exportBtn'));
   }
 };
-for (const [label, actions] of Object.entries(EDITOR_CASES)) {
+// v1.2.0 통합: 저장이 일어나는 편집기 차등 5건('G마켓·11번가 행 편집'·'직접 추가'·'삭제'·'초기화'·'편집 후 Excel 내보내기')은 반복에서 뺐다.
+//  배포본은 draft 를 직접 쓰지만 후보 편집기는 background 조정자를 거치고(저장 형식 revs·seq 등 추가), 규격 칸도 편집 가능하다(P2-1).
+//  같은 성질(후보 경로): editor-ui.test.js·autosave.test.js·option-spec.test.js·integrity.test.js 의 편집·추가·삭제·초기화·Excel 시험.
+//  저장이 없는 '열기만'·'Excel 내보내기' 는 배포본 차등을 계속 확인한다.
+const V120_STORING_EDITOR_CASES = new Set(['G마켓·11번가 행 편집', '직접 추가', '삭제', '초기화', '편집 후 Excel 내보내기']);
+for (const [label, actions] of Object.entries(EDITOR_CASES).filter(([label]) => !V120_STORING_EDITOR_CASES.has(label))) {
   test(`차등: 편집기 — ${label} (배포본과 저장·검증·Excel 결과 동일)`, async () => {
     const a = await editorRun(base, SEED(), actions);
     const b = await editorRun(work, SEED(), actions);
