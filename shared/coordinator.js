@@ -232,7 +232,7 @@
     return result;
   }
   // 반환 { conflicts(S2·import-replace), added, skipped, groups(S1 묶음 — 비어 있으면 S1 없음), held, updated }. draft(메모리)를 고친다 — 저장은 호출자.
-  //  held = S1 기록에만 두고 목록에 적용하지 않은 새 관측 품목 수(배송비 행 포함), updated = 값을 갱신한 기존 품목 수(유일 대응·승격·제외 복원·배송비 승계).
+  //  held = S1 기록에만 두고 목록에 적용하지 않은 새 관측 품목 수(배송비 행 포함), updated = 이번 회차에 목록에서 바뀐 기존 품목 수(유일 대응·승격·제외 복원·배송비 승계·체크 해제 제외 전환).
   function reconcileImport(draft, op, seq, provenance, openIds) {
     const baseSeq = Number(op.baseSeq) || 0;
     const mall = op.mall;
@@ -240,7 +240,7 @@
     const incoming = incomingAll.filter(item => !U().isShipping(item));
     const mallProducts = draft.items.filter(item => item.source === mall && !U().isShipping(item));
     const scope = mallProducts.filter(item => item.excluded === undefined);
-    const excludedItems = mallProducts.filter(item => item.excluded !== undefined && hasProduct(item));
+    const excludedItems = mallProducts.filter(item => U().isExcludedRecord(item.excluded) && hasProduct(item)); // 손상 excluded 는 복원·대응·변경하지 않음(Codex M-D3P2-1)
     const legacy = scope.filter(item => !hasProduct(item));
     const originItems = scope.filter(hasProduct);
     // 호출자(applyOne)가 모든 새 상품 품목에 origin.product 가 있을 때만 부른다(reconcilable). 없는 품목이 섞인 요청의 D3-Q1(origin-product-missing)
@@ -342,7 +342,7 @@
       added++;
     }
     const held = groups.reduce((sum, group) => sum + group.incoming.length, 0);
-    return { conflicts, added, skipped, groups, held, updated: plan.pairs.length + restorations.length + promotions.length + shipping.updated, excluded: excludedCount };
+    return { conflicts, added, skipped, groups, held, updated: plan.pairs.length + restorations.length + promotions.length + shipping.updated + excludedCount }; // Codex M-D3P2-2: 같은 회차 제외 전환 포함
   }
   // seen 원소(§14-7-26 2절)와 품목 origin 의 식별 필드 일치(값 없음은 null 로 정규화)
   const seenField = value => (value === undefined || value === '' ? null : value);

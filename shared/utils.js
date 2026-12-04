@@ -69,7 +69,8 @@
     if (origin) normalized.origin = origin;
     if (extracted) normalized.extracted = extracted;
     // P2-2d3 2차(결정 ③ B·§13-17): Excel 제외 상태 { reason:'unchecked', since, requestId } — 조정자만 쓰고 정규화(편집기 저장 포함)에서 그대로 보존
-    if (item.excluded && typeof item.excluded === 'object' && !Array.isArray(item.excluded)) normalized.excluded = metaCopy(item.excluded);
+    //  Codex M-D3P2-1: 손상 값도 버리지 않고 그대로 보존(버리면 조용히 활성 품목이 됨) — 정상 판별은 isExcludedRecord, 손상은 Excel 차단
+    if (item.excluded !== undefined) normalized.excluded = JSON.parse(JSON.stringify(item.excluded ?? null));
     return normalized;
   };
 
@@ -82,9 +83,9 @@
     const errors = [];
     const warnings = [];
     const issues = [];
-    if (!items.filter(item => !item.excluded).length) errors.push('품목이 없습니다.');
+    if (!items.filter(item => !isExcludedRecord(item.excluded)).length) errors.push('품목이 없습니다.');
     items.forEach((item, index) => {
-      if (item.excluded) return; // §13-17: Excel 제외 품목은 출력하지 않으므로 출력 검사 대상 아님
+      if (isExcludedRecord(item.excluded)) return; // §13-17: Excel 제외 품목은 출력하지 않으므로 출력 검사 대상 아님
       const row = `${index + 1}행`;
       if (!item.name) errors.push(`${row}: 품명을 입력하세요.`);
       if (isShipping(item)) {
@@ -118,7 +119,7 @@
   // 에듀파인 업로드 행 (열 순서·형식은 v1.1.1 그대로: 내용 / 규격 / 단위 / 수량 / 예상단가)
   //  - 미확인(unknown)·무료(free) 배송비는 금액이 없으므로 행을 만들지 않는다 (0원으로 확정하지 않음).
   const exportRows = rawItems => {
-    const items = (rawItems || []).map(normalizeItem).filter(item => !item.excluded && (!isShipping(item) || item.shipping.status === 'paid')); // §13-17: 제외 품목은 Excel 행에서 뺀다(5열 불변)
+    const items = (rawItems || []).map(normalizeItem).filter(item => !isExcludedRecord(item.excluded) && (!isShipping(item) || item.shipping.status === 'paid')); // §13-17: 제외 품목은 Excel 행에서 뺀다(5열 불변)
     return [
       ['내용', '규격', '단위', '수량', '예상단가'],
       ...items.map(item => [cleanName(item.name), item.option, '', item.quantity, item.unitPrice])
@@ -1120,10 +1121,32 @@
   function isIdentityGroups(groups) {
     const keysOf = (object, fields) => Object.keys(object).length === fields.length && fields.every(field => hasKey(object, field));
     if (!Array.isArray(groups) || !groups.length) return false;
+    const ids = new Set();
     return groups.every(group => isPlainObject(group) && keysOf(group, ['groupKey', 'reason', 'incoming', 'candidates'])
       && typeof group.groupKey === 'string' && IDENTITY_GROUP_REASONS.includes(group.reason) && Array.isArray(group.incoming) && Array.isArray(group.candidates)
+      // Codex M-D3P1-5 잔여: incoming 원소는 정규화 품목(평범한 객체·문자열 품명), 사유별로 의미상 빈 묶음 금지, candidate itemId 는 상세 전체에서 중복 없음
+      && group.incoming.every(item => isPlainObject(item) && typeof item.name === 'string')
+      && identityGroupNonEmpty(group)
       && group.candidates.every(c => isPlainObject(c) && keysOf(c, ['itemId', 'current', 'currentRev']) && typeof c.itemId === 'string' && Boolean(c.itemId)
-        && (c.current === null || isPlainObject(c.current)) && (c.currentRev === null || Number.isInteger(c.currentRev))));
+        && (c.current === null || isPlainObject(c.current)) && (c.currentRev === null || Number.isInteger(c.currentRev)) && !ids.has(c.itemId) && Boolean(ids.add(c.itemId))));
+  }
+  // §14-7-26 3·4·6절 사유별 묶음 조건: 대응 모호·증거 부족(1·2·3차)은 기존 후보와 새 관측이 모두 있음, 부재·legacy·배송 그룹은 기존 후보가 있음,
+  //  식별 근거 없는 새 관측·관측 순서 보류는 새 관측이 있음. 어느 쪽도 비어 있는 묶음은 손상(차단 대상이 없는 S1).
+  const BOTH_REQUIRED = ['multi-candidate', 'count-mismatch', 'order-unstable', 'partial-not-unique', 'key-changed'];
+  const CANDIDATES_REQUIRED = ['removal-unconfirmed', 'legacy-unmatched', 'shipping-group'];
+  const INCOMING_REQUIRED = ['origin-product-missing', 'observation-out-of-order'];
+  function identityGroupNonEmpty(group) {
+    if (!group.candidates.length && !group.incoming.length) return false;
+    if (BOTH_REQUIRED.includes(group.reason)) return group.candidates.length > 0 && group.incoming.length > 0;
+    if (CANDIDATES_REQUIRED.includes(group.reason)) return group.candidates.length > 0;
+    if (INCOMING_REQUIRED.includes(group.reason)) return group.incoming.length > 0;
+    return true;
+  }
+  // Codex M-D3P2-1(§13-17): Excel 제외 상태 정확 형식 — { reason:'unchecked', since: 0 이상 정수, requestId: 비어 있지 않은 문자열 } 만 정상.
+  //  그 밖(손상)은 정상 제외로 보지 않는다 — Excel 에서 조용히 빼지 않고 편집기 Excel 판정이 차단한다(fail-closed).
+  function isExcludedRecord(value) {
+    return isPlainObject(value) && Object.keys(value).length === 3 && hasKey(value, 'reason') && hasKey(value, 'since') && hasKey(value, 'requestId')
+      && value.reason === 'unchecked' && Number.isInteger(value.since) && value.since >= 0 && typeof value.requestId === 'string' && Boolean(value.requestId);
   }
   // canonical 동일 비교(사본 중복 확인). canonical 계산이 안 되는 값은 JSON 문자열로 비교한다.
   function sameCanonical(a, b) {
@@ -1730,5 +1753,5 @@
   });
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, reconcilePlan, reconcileGroupKey, legacyProductOf, isImportUpdateEntry, isIdentityGroups, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, reconcilePlan, reconcileGroupKey, legacyProductOf, isImportUpdateEntry, isIdentityGroups, isExcludedRecord, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
 })();

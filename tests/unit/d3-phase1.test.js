@@ -482,7 +482,7 @@ async function seedOpenS1(storage, { mall = MALL, groups }) {
   draft.openIdentityReviews = { ...(draft.openIdentityReviews || {}), [rid]: { gen, createdSeq: draft.seq, mall } };
   await storage.set({ draft, [`draftIdentityReview:${rid}:${gen}`]: { id: rid, gen, creator: rid, createdSeq: draft.seq, mall, reason: 'multi', createdAt: '', groups } });
 }
-const goodGroup = itemId => ({ groupKey: 'k', reason: 'key-changed', incoming: [], candidates: [{ itemId, current: null, currentRev: 1 }] });
+const goodGroup = itemId => ({ groupKey: 'k', reason: 'key-changed', incoming: [{ id: 'i', name: '[테스트] 새 관측' }], candidates: [{ itemId, current: null, currentRev: 1 }] }); // key-changed 는 기존 후보·새 관측이 모두 있어야 정상(Codex M-D3P1-5 잔여 엄격화)
 for (const [label, groups] of [
   ['NOT-ARRAY', 'x'],
   ['EMPTY', []],

@@ -223,10 +223,14 @@ const s2Value = (field, value) => {
 function s2Fieldset(entry, index) {
   const item = (draft?.items || []).find(candidate => candidate.id === entry.itemId);
   const rows = s2ChoiceKeys(entry.fields).map(field => {
-    const value = entry.fields[field];
-    return `<div class="s2-field" data-s2-field="${escapeHtml(field)}"><p><b>${escapeHtml(S2_LABEL[field] || field)}</b> · 기준(마지막으로 반영한 장바구니 값): ${escapeHtml(s2Value(field, value.base))}</p>
-      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="current"> 현재 목록 값(직접 고친 값): ${escapeHtml(s2Value(field, value.current))}</label>
-      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="incoming"> 장바구니 값: ${escapeHtml(s2Value(field, value.incoming))}</label></div>`;
+    // Codex M-D3P2-3: 한 선택이 함께 바꾸는 종속 필드(quantity+quantityStatus, totalPrice+shipping)의 기준·현재·장바구니 값을 모두 보여 준다
+    const unit = [field, ...Object.keys(S2_UNIT_OF).filter(dep => S2_UNIT_OF[dep] === field && Object.prototype.hasOwnProperty.call(entry.fields, dep))];
+    const side = key => unit.map(name => `${S2_LABEL[name] || name} ${s2Value(name, entry.fields[name][key])}`).join(' · ');
+    const names = unit.map(name => S2_LABEL[name] || name);
+    const note = unit.length > 1 ? `<p class="hint">이 선택은 ${escapeHtml(names.join('·'))}을(를) 함께 바꿉니다(따로 고를 수 없음).</p>` : '';
+    return `<div class="s2-field" data-s2-field="${escapeHtml(field)}"><p><b>${escapeHtml(names.join(' + '))}</b> · 기준(마지막으로 반영한 장바구니 값): ${escapeHtml(side('base'))}</p>${note}
+      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="current"> 현재 목록 값(직접 고친 값): ${escapeHtml(side('current'))}</label>
+      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="incoming"> 장바구니 값: ${escapeHtml(side('incoming'))}</label></div>`;
   }).join('');
   return `<fieldset data-item="${escapeHtml(entry.itemId)}" data-kind="import-update"><legend>${escapeHtml(item?.name || '품목')} — 장바구니 값과 직접 고친 값이 다름</legend>${rows}</fieldset>`;
 }
@@ -328,7 +332,8 @@ function decorateRow(tr, index) {
   if (shippingUnknown) badges.push(`<span class="badge warn">배송비 확인 필요</span><span class="hint">${escapeHtml(groupLabel(item))}</span>`);
   else if (shippingFree) badges.push(`<span class="badge ok">${item.shipping.confirmedByUser ? '무료배송 확인됨' : '무료배송'}</span><span class="hint">${escapeHtml(groupLabel(item))} · Excel 미포함</span>`);
   else if (shipping && item.shipping.confirmedByUser) badges.push('<span class="badge ok">배송비 확인됨</span>');
-  if (item.excluded) badges.push('<span class="badge warn" title="장바구니에서 체크 해제된 상품입니다. 목록에는 남아 있지만 Excel 에는 넣지 않습니다. 필요 없으면 삭제하세요.">Excel 제외(체크 해제)</span>'); // §13-17
+  if (HelperUtils.isExcludedRecord(item.excluded)) badges.push('<span class="badge warn" title="장바구니에서 체크 해제된 상품입니다. 목록에는 남아 있지만 Excel 에는 넣지 않습니다. 필요 없으면 삭제하세요.">Excel 제외(체크 해제)</span>'); // §13-17
+  else if (item.excluded !== undefined) badges.push('<span class="badge error" title="Excel 제외 상태 기록이 손상되어 Excel 을 만들 수 없습니다. 복구가 필요합니다.">제외 상태 손상</span>'); // Codex M-D3P2-1
   if (item.quantityStatus === 'unknown') badges.push('<span class="badge error">수량 확인 필요</span>');
   if (isGmarketRow(item)) badges.push('<span class="badge warn" title="할인 적용 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 대조해 주세요">G마켓 값 재확인</span>');
   const rounding = issues.find(issue => issue.type === 'rounding');
@@ -522,6 +527,9 @@ async function excelSnapshot() {
     const items = DraftStore.cleanDraft(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : undefined).items.map(HelperUtils.normalizeItem);
     const q3 = q3KeyOf(raw);
     if (q3 === undefined) return { blocked: '일부 미확인 승인 상태(incomplete-confirmed)를 정확히 판독하지 못해 Excel 생성을 중단했습니다. 잠시 후 다시 시도해 주세요.' };
+    // Codex M-D3P2-1(§13-17): Excel 제외 상태가 정확 형식이 아닌 품목이 있으면 그 품목을 넣을지 뺄지 알 수 없다 — 같은 snapshot 에서 차단(C1·C2 공통, fail-closed)
+    const corruptExcluded = items.filter(item => item.excluded !== undefined && !HelperUtils.isExcludedRecord(item.excluded)).length;
+    if (corruptExcluded) return { blocked: `Excel 제외 상태 기록이 손상된 품목 ${corruptExcluded}개가 있어 Excel을 만들 수 없습니다(제외 여부를 확인할 수 없음). 기록을 확인·복구한 뒤 다시 시도해 주세요.` };
     return { items, q3: q3.key, q3Malls: q3.malls };
   } catch (error) {
     return { blocked: `저장된 품목 목록을 읽지 못해 Excel 생성을 중단했습니다(${error?.message || '형식 오류'}).` };
