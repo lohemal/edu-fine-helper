@@ -473,6 +473,39 @@
     for (const item of draft.items) if (item.source === mall && kept.has(item.id) && !U().isObservationProvenance(item.provenance)) ids.add(item.id);
     return ids;
   }
+  // M-UPGRADE-1 exclude(사용자 승인 2026-12-04): 출처 혼재 보류 판정에서 뺄 품목 — 이 쇼핑몰의 관측 provenance·식별 근거(origin.product) 없는 이전 품목 중
+  //  사용자가 S1 해결(identity-resolve 짝 지정)에서 '제외'를 고른 증거가 모두 맞는 것만. 출처는 만들지 않는다. 새 저장 필드·키 없음 — 기존 증거만 대조:
+  //  ① 품목 excluded(정상 형식).requestId = identityResolved[reviewId].requestId(그 requestId 를 가진 항목이 정확히 하나, how 'user'), excluded.since = 그 항목 seq
+  //  ② 그 해결의 기존 백업 draftBackup:<reviewId>:<requestId>: requestId·conflict.id 일치, choices.leftovers[itemId] === 'exclude'(짝 대상 아님),
+  //     conflict.items 의 그 품목 행 하나(both-modified, 해결 전 활성·해결 후 제외 기록 = 현재 제외 기록, 해결 전후 id·쇼핑몰 = 이 품목·이 쇼핑몰).
+  //  하나라도 손상·불일치·읽기 실패면 빼지 않는다(기존 보류 유지, fail-closed). 사용자가 제외를 풀면(excluded 없음) 다시 판정 대상이다.
+  async function excludedLegacyIdsOf(draft, mall, get) {
+    const ids = new Set();
+    const container = draft.identityResolved;
+    if (!mall || !U().isPlainObject(container) || !Array.isArray(draft.items)) return ids;
+    const targets = draft.items.filter(item => U().isPlainObject(item) && item.source === mall && !U().isShipping(item) && !hasProduct(item)
+      && !U().isObservationProvenance(item.provenance) && U().isExcludedRecord(item.excluded) && typeof item.excluded.requestId === 'string' && item.excluded.requestId);
+    for (const item of targets) {
+      const bound = Object.entries(container).filter(([, entry]) => U().isPlainObject(entry) && entry.requestId === item.excluded.requestId);
+      if (bound.length !== 1) continue;
+      const [reviewId, entry] = bound[0];
+      if (entry.how !== 'user' || !Number.isInteger(entry.seq) || entry.seq !== item.excluded.since) continue;
+      const key = BACKUP_PREFIX + reviewId + ':' + entry.requestId;
+      let got;
+      try { got = await get(key); } catch (error) { continue; }
+      const backup = U().isPlainObject(got) && U().hasKey(got, key) ? got[key] : undefined;
+      if (!U().isPlainObject(backup) || backup.requestId !== entry.requestId || !U().isPlainObject(backup.conflict) || backup.conflict.id !== reviewId) continue;
+      const choices = backup.choices;
+      if (!U().isPlainObject(choices) || !U().isPlainObject(choices.leftovers) || !U().hasKey(choices.leftovers, item.id) || choices.leftovers[item.id] !== 'exclude') continue;
+      if (U().isPlainObject(choices.pairs) && Object.values(choices.pairs).includes(item.id)) continue;
+      const rows = Array.isArray(backup.conflict.items) ? backup.conflict.items.filter(row => U().isPlainObject(row) && row.itemId === item.id) : [];
+      if (rows.length !== 1 || rows[0].kind !== 'both-modified' || !U().isPlainObject(rows[0].current) || !U().isPlainObject(rows[0].incoming)) continue;
+      const { current: was, incoming: now } = rows[0];
+      if (was.id !== item.id || now.id !== item.id || was.source !== mall || now.source !== mall || was.excluded !== undefined || !U().sameCanonical(now.excluded, item.excluded)) continue;
+      ids.add(item.id);
+    }
+    return ids;
+  }
   // SI2·SI4 대상: 이 쇼핑몰의 열린 대응 S1(정상 상세, 관측 순서 보류 제외 — Q6). groups 가 없으면(이전 단일 형식) 묶음 키는 비교하지 않는다.
   function openReviewsOf(draft, all, mall) {
     const pointers = U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {};
@@ -2466,10 +2499,12 @@
         outcome = { conflicts: [], added: 0, skipped: 0 };
       } else if (op.type === 'import') {
         // B③(§14-7-18): 관측 시각·순서 판정 → 전체 적용 / 변경 없음 / 보류(S1 observation-out-of-order)
-        const receivedMs = Date.now();
         // M-UPGRADE-1: 출처 혼재 판정에서 유지한 이전 품목을 빼는 것은 신규 형식 완전 판독 요청(대응 경로 — 이전 품목을 지우지 않고 다시 판정)에만.
         //  이전 형식 요청(P1 교체 경로)은 출처 없는 행을 지울 수 있어 기존대로 보류한다.
-        const ignoreIds = importForm?.form === 'new' && !importForm.s3 ? keptLegacyIdsOf(draft, op.mall) : new Set();
+        //  M-UPGRADE-1 exclude: 사용자 제외 증거가 모두 맞는 출처 없는 이전 품목도 같은 조건에서만 뺀다(excludedLegacyIdsOf — 기존 백업 대조, 불일치면 보류 유지).
+        const newForm = importForm?.form === 'new' && !importForm.s3;
+        const ignoreIds = newForm ? new Set([...keptLegacyIdsOf(draft, op.mall), ...(await excludedLegacyIdsOf(draft, op.mall, S.get))]) : new Set();
+        const receivedMs = Date.now();
         observation = observationPlan(draft, op, receivedMs, ignoreIds);
         clockMarkNext = nextClockMark(draft.clockMark, receivedMs, seq);
         const provenance = { requestId: id, appliedSeq: seq, extractedAt: typeof op.extractedAt === 'string' ? op.extractedAt : null, clock: observation.clock, receivedAt: new Date(receivedMs).toISOString(), oh: typeof op.oh === 'string' ? op.oh : null, ohv: op.ohv === U().OH_VERSION ? op.ohv : null };
