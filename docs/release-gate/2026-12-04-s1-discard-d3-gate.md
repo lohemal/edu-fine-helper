@@ -63,3 +63,51 @@
 1. G0 결과가 G-R1(행 경계·complete 근거)을 뒷받침해야 한다. 11번가 우선.
 2. 위 2-C 결정.
 3. 1-2 승인. S1 수동 폐기는 d3 와 독립이라 먼저 구현할 수 있다.
+
+---
+
+## 5. 승인 뒤 정밀화 (2026-12-04 사용자 승인 "S1 discard 승인 및 d3 계약 정밀화")
+
+### 5-1. S1 수동 폐기 — 구현 기준
+
+1. **처리 위치.** 일반 요청 처리(`applyOne`) 안이다. A2 해제 B(`request-unverifiable-discard`)처럼 P8 가져오기 gate 앞에서 처리한다.
+   - 이유: 이 요청은 importStatus·품목에 쓰지 않고 S1 표식만 닫는다.
+2. **`identity-discard-reason`(invalid, 효과 0)의 의미는 "폐기 요청의 허용 범위 밖" 하나로 정한다.** 다음 경우가 해당한다.
+   - `resolution !== 'discard-held'`(짝 지정 등 다른 identity-resolve 형식은 이번에 구현하지 않음)
+   - `pairs`·`leftovers` 를 함께 보냄
+   - 대상 S1 의 사유가 `observation-out-of-order` 가 아님
+3. **token 이 맞지 않으면 stale(`stale-review`, 효과 0)이다.** 다음 경우가 해당한다.
+   - `reviewId`·`gen`·`recordDigest` 형식이 틀림
+   - 포인터가 없음, 또는 포인터 `gen` 이 다름
+   - 상세 키가 없거나 정상 상세가 아님
+   - 상세 원값의 SRV1 digest(`rawDigest`)가 `recordDigest` 와 다름
+4. **효과(한 draft set):**
+   - `openIdentityReviews` 에서 그 reviewId 를 제거한다.
+   - `identityResolved[reviewId] = { how:'user', seq: 새 seq, requestId }` 를 기록한다. 컨테이너가 없으면 `{}` 로 시작하고, 평범한 객체가 아니면 손상으로 보아 requestOnly error 다.
+   - `done` 은 hv2 applied 로 기록한다. 품목·revs·born·clockMark·provenance·openConflicts·다른 S1·importStatus 는 그대로다.
+   - `seq` 는 증가시킨다. 다른 해결 요청과 같은 규칙이고, 품목 rev 는 바뀌지 않는다.
+5. **readback 확인 항목:** 포인터 부재, `identityResolved[reviewId]` 일치, done strict applied, 품목 목록(canonical)이 쓰기 전과 같음.
+   - 모두 성립할 때만 pending 을 보호 삭제(`removePendingIfSame`)하고, 상세 키를 지운다(SI8).
+   - 상세 키를 지우지 못해도 다음 회차의 `cleanupOrphanIdentity` 가 생성 요청 완료 증거로 정리한다(SI7 a).
+6. **`identityResolved` 보관 한도(500, SI8)** 는 이번 단계에서 넣지 않는다. 수동 폐기 1건당 1개만 늘고, 자동으로 쌓이는 경로가 없다. d3 에서 SI8 과 함께 넣는다(Low 로 기록).
+7. **편집기 표시.** `listConflicts` 의 정상 S1 항목에 `recordDigest`(같은 정의)를 함께 넣고, 화면 token 으로 쓴다.
+
+### 5-2. `kept` 결속 검토 결과
+
+`oh:v1` 의 정의(`shared/utils.js` `ohInputOf`·`ohRowOf`)는 다음과 같다.
+- 입력: 쇼핑몰 + 그 쇼핑몰 추출 행 전체 + coverage 요약
+  - 행: origin 식별값, 관측 값(이름·수량·금액), optionText, 선택 여부, 배송 그룹
+- 행 순서는 무관하고, 추출 시각은 포함하지 않는다.
+
+그러므로 **같은 `oh` = 같은 장바구니 관측(내용·선택·판독 범위가 모두 같음)** 이다.
+
+| 확인 항목 | 결과 |
+|---|---|
+| 잘못 억제할 위험 | 없다. `oh` 가 같으면 그 품목이 없다는 사실도 같은 관측에서 나온 것이다. |
+| 너무 자주 다시 묻는 위험 | 있다(안전 방향). 같은 쇼핑몰의 다른 품목 가격 하나만 바뀌어도 `oh` 가 달라져 다시 판정한다. |
+| 결속 범위 | `itemId` 와 그 쇼핑몰 관측에만 묶인다. 다른 품목·쇼핑몰에는 영향이 없다. |
+| `oh` 없음 | 이전 형식 요청·계산 실패의 경우다. 억제하지 않고 다시 판정한다(팝업은 `oh` 없이 제출하지 않음). |
+
+**결론:** `{ itemId: oh }` 그대로 안전하므로 필드를 넓히지 않는다.
+
+**구현 시점:** `removal-unconfirmed` S1 을 만드는 쪽이 d3 이므로 d3 와 함께 구현한다. 사용자가 "유지"를 고른 해결 요청에서만 기록한다(자동 유지 없음).
