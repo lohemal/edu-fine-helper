@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  createStorage, openEditor, openPopup, startPipeline, extraction, product, conflictRecords, seedDraft, P1_ITEMS, sleep, waitFor
+  createStorage, openEditor, openPopup, startPipeline, extraction, product, conflictRecords, seedDraft, P1_ITEMS, P1_ITEMS_D3, sleep, waitFor
 } = require('./helpers/editor-page');
 
 const names = storage => (storage.data.draft?.items || []).map(item => item.name);
@@ -16,6 +16,9 @@ const ELEVENST_URL = { url: 'https://cart.11st.co.kr/cart/cart.tmall' };
 //  - 시드(P1_ITEMS)의 G마켓 역할(교체 대상 보드마카·편집 대상 풀은 다른 쇼핑몰)에 기대는 테스트: G마켓 가져오기만 파이프라인 드라이버
 //    (startPipeline: 팝업을 연 뒤 click() 시점에 요청 생성 — 기존 startImport 순서 재현). 단언·시드 그대로.
 //  - 시드 역할과 무관한 팝업 저장 경로(재시도·닫기·여러 창·service worker·일시 오류) 테스트: 11번가 팝업으로 운반(E).
+// P2-2d3 D3-Q1 시드 분리(사용자 승인 2026-12-04 (a)): 이전 버전 품목(origin 없음)에 기대지 않는 동시성·생명주기 시험 12건은 새 형식 시드 P1_ITEMS_D3
+//  (P1_ITEMS 와 같은 품목·값 + 실제 추출기 형식 origin·extracted)를 쓴다 — 새 형식 가져오기에서 이전 버전 품목이 있으면 결정 ① B 로 새 품목이 S1 에 보류되기 때문.
+//  단언·동시성 조작(지연·중단·재시도)은 그대로다. 이전 버전 호환 시험(v1.1.1 저장 데이터 등)·legacy 경로는 P1_ITEMS/자체 시드 그대로.
 const field = (page, id, name) => page.rows()[page.draft().items.findIndex(item => item.id === id)].querySelector(`[data-field="${name}"]`);
 // P2-2d3 d3-0(E3, 사용자 승인 2026-11-20): 같은 쇼핑몰 동시 가져오기 — 품목 대응은 이름이 아니라 origin(식별 근거)으로 한다(N7, §14-7-26).
 //  fixture: 두 팝업의 "같은 상품"은 같은 origin, 각 팝업 전용 상품은 다른 origin, 이름만 같은 다른 origin 1건. 완전 판독 근거(coverage.complete) 포함.
@@ -27,7 +30,7 @@ const s1Groups = review => (Array.isArray(review?.groups) ? review.groups : [rev
 
 // ---- 팝업 간 저장 ------------------------------------------------------------------
 test('팝업 A/B 가 동시에 서로 다른 쇼핑몰 품목을 가져와도 둘 다 남는다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   const a = startPipeline(storage, extraction('G마켓', [G('ga', 'A 팝업 G마켓 상품')]));
   await a.ready;
   const b = await openPopup(storage, extraction('11번가', [E('eb', 'B 팝업 11번가 상품')]), ELEVENST_URL);
@@ -42,7 +45,7 @@ test('팝업 A/B 가 동시에 서로 다른 쇼핑몰 품목을 가져와도 �
 
 for (const [label, delays] of [['A 저장 지연·B 먼저 완료', [150, 0]], ['B 저장 지연·A 먼저 완료', [0, 150]]]) {
   test(`팝업 동시 저장 (${label}): 서로 다른 품목이 조용히 사라지지 않는다`, async () => {
-    const storage = createStorage(seedDraft(P1_ITEMS()));
+    const storage = createStorage(seedDraft(P1_ITEMS_D3()));
     const a = startPipeline(storage, extraction('G마켓', [G('ga', 'A 상품')]));
     await a.ready;
     const b = await openPopup(storage, extraction('11번가', [E('eb', 'B 상품')]), ELEVENST_URL);
@@ -90,7 +93,7 @@ test('같은 requestId 로 두 번 제출해도 한 번만 적용된다', async 
 });
 
 test('요청 기록 저장이 실패하면 성공으로 표시하지 않고, 다시 시도하면 한 번만 저장된다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   const popup = await openPopup(storage, extraction('11번가', [E('ga', '재시도 상품')]), ELEVENST_URL);
   storage.failures = 1;
   const failed = await popup.importCart();
@@ -102,7 +105,7 @@ test('요청 기록 저장이 실패하면 성공으로 표시하지 않고, 다
 });
 
 test('저장 성공 직후 팝업을 닫아도 저장 결과가 유지된다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   const popup = await openPopup(storage, extraction('11번가', [E('ga', '닫기 전 저장 상품')]), ELEVENST_URL);
   assert.match(await popup.importCart(), /저장했습니다/);
   popup.close();
@@ -113,7 +116,7 @@ test('저장 성공 직후 팝업을 닫아도 저장 결과가 유지된다', a
 
 // ---- 팝업·편집기 간 저장 -------------------------------------------------------------
 test('편집기 미저장 상태에서 팝업 가져오기: 편집기 수정과 가져온 품목이 모두 남는다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   const editor = await openEditor(storage);
   editor.type(field(editor, 'p2', 'name'), '풀 대용량');
   const popup = startPipeline(storage, extraction('G마켓', [G('gn', '새로 가져온 상품')]));
@@ -129,7 +132,7 @@ test('편집기 미저장 상태에서 팝업 가져오기: 편집기 수정과 
 });
 
 test('편집기 저장 중(지연) 팝업 저장: 둘 다 남는다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   const editor = await openEditor(storage);
   storage.delays.push(150); // 편집기 요청 기록 쓰기 지연
   const input = field(editor, 'p2', 'name');
@@ -146,7 +149,7 @@ test('편집기 저장 중(지연) 팝업 저장: 둘 다 남는다', async () =
 });
 
 test('팝업 저장 중(지연) 편집기 저장: 둘 다 남는다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   const editor = await openEditor(storage);
   const popup = startPipeline(storage, extraction('G마켓', [G('gn', '새로 가져온 상품')]));
   await popup.ready;
@@ -163,7 +166,7 @@ test('팝업 저장 중(지연) 편집기 저장: 둘 다 남는다', async () =
 });
 
 test('여러 창(편집기 2개 + 팝업)에서 서로 다른 품목을 추가하면 모두 남는다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   const a = await openEditor(storage);
   const b = await openEditor(storage);
   const popup = await openPopup(storage, extraction('11번가', [E('gn', '팝업 추가')]), ELEVENST_URL);
@@ -181,7 +184,7 @@ test('여러 창(편집기 2개 + 팝업)에서 서로 다른 품목을 추가�
 
 // ---- 생명주기·복구 ------------------------------------------------------------------
 test('service worker 가 draft 쓰기 전에 중단돼도 재시작 후 남은 요청을 한 번 적용한다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   const worker = storage.ensureWorker();
   await sleep(20);
   worker.setDelays.push(200); // worker 의 첫 쓰기(draft) 지연 중에 중단
@@ -201,7 +204,7 @@ test('service worker 가 draft 쓰기 전에 중단돼도 재시작 후 남은 �
 });
 
 test('service worker 가 draft 쓰기 직후·요청 정리 전에 중단돼도 재시작 후 중복 적용하지 않는다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   const worker = storage.ensureWorker();
   await sleep(20);
   storage.afterSet = value => { if (value.draft && worker.alive) { storage.afterSet = null; worker.kill(); } };
@@ -256,7 +259,7 @@ test('worker 가 꺼져 있는 동안 쌓인 요청은 재시작 시 생성 순�
 });
 
 test('draft 쓰기의 일시적 저장소 오류는 background 가 재시도해 적용하고, 그 전에는 성공으로 표시하지 않는다', async () => {
-  const storage = createStorage(seedDraft(P1_ITEMS()));
+  const storage = createStorage(seedDraft(P1_ITEMS_D3()));
   let failures = 2;
   storage.failWhen = value => Boolean(value.draft) && failures-- > 0;
   const popup = await openPopup(storage, extraction('11번가', [E('gn', '일시 오류 후 저장')]), ELEVENST_URL);

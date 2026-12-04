@@ -350,7 +350,36 @@ const syntheticCoverage = items => {
   const products = items.filter(item => !item.shipping).length;
   return { links: products, cards: products, roots: products, items: products, excluded: [], unread: [], mergedCards: 0, rowEvidence: 'quantity-controls', rowControls: products, nestedCards: 0, complete: products > 0, products: [] };
 };
-const extraction = (mall, items, { coverage = syntheticCoverage(items) } = {}) => ({ ok: true, mall, detectedLinks: items.length, detectedRoots: items.length, namedItems: items.length, pricedItems: items.length, items, ...(coverage ? { coverage } : {}) });
+// P2-2d3 D3-Q1(사용자 승인 2026-12-04 (a), E10 정정): 새 형식 완전 판독 요청은 상품 품목마다 식별 근거(origin.product)가 있어야 한다 —
+//  실제 추출기가 그렇다(상품 링크가 없으면 confidence low → coverage.complete false). 합성 상품 품목에 origin 이 없으면 실제 추출기 originOf 형식
+//  (elevenst.js: products:<번호>·price_box:<판매자키>, gmarket.js: goodscode:<코드>)의 origin 과 extractedOf 형식의 extracted 를 붙인다.
+//  상품 번호는 품명에서 결정적으로 만든다(같은 품명 = 같은 상품 링크), 줄 번호(line)는 없음, occ 는 같은 묶음 안 순서. 배송비 행·이미 origin 이 있는 품목은 그대로.
+//  { origin: false } 이면 붙이지 않는다(식별 근거 없는 관측 재현용).
+const syntheticNumber = text => { let h = 2166136261; for (const ch of String(text)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; } return String(9000000 + (h % 1000000)); };
+function syntheticOrigin(mall, item) {
+  const number = syntheticNumber(item.name);
+  const variant = String(item.optionText || '').replace(/\s+/g, ' ').trim();
+  if (mall === '11번가') {
+    const seller = item.sellerKey && item.sellerKey !== '11st-unverified' ? { seller: `price_box:${item.sellerKey}`, sellerEvidence: 'price_box' } : { seller: null, sellerEvidence: 'none' };
+    return { v: 1, mall, ...seller, product: `products:${number}`, productEvidence: 'products-path', variant, line: null, lineEvidence: 'none', occ: 0, confidence: 'medium' };
+  }
+  return { v: 1, mall, seller: null, sellerEvidence: 'none', product: `goodscode:${number}`, productEvidence: 'goodscode', variant, line: null, lineEvidence: 'none', occ: 0, confidence: 'high' };
+}
+function withSyntheticOrigin(mall, items) {
+  const counts = new Map();
+  return items.map(item => {
+    if (!item || item.shipping || item.name === '배송비' || item.origin) return item;
+    const origin = syntheticOrigin(mall, item);
+    const key = JSON.stringify([origin.seller, origin.product, origin.variant, origin.line]);
+    counts.set(key, (counts.get(key) || 0) + 1);
+    origin.occ = counts.get(key);
+    return { ...item, origin, extracted: { name: item.name, quantity: item.quantity, quantityStatus: item.quantityStatus || '', totalPrice: item.totalPrice } };
+  });
+}
+const extraction = (mall, items, { coverage = syntheticCoverage(items), origin = true } = {}) => {
+  const list = origin ? withSyntheticOrigin(mall, items) : items;
+  return { ok: true, mall, detectedLinks: list.length, detectedRoots: list.length, namedItems: list.length, pricedItems: list.length, items: list, ...(coverage ? { coverage } : {}) };
+};
 const product = (id, name, source, extra = {}) => ({ id, selected: true, name, option: 'EA', quantity: 1, totalPrice: 1000, source, url: '', ...extra });
 // 장바구니 다시 가져오기 결과 (G마켓 품목을 새 품목으로 교체)
 const GMARKET_IMPORT = () => extraction('G마켓', [
@@ -368,6 +397,17 @@ const P1_ITEMS = () => [
   { id: 'p2', selected: true, name: '풀', option: 'EA', quantity: 2, totalPrice: 6000, source: '11번가', sellerKey: 's77', url: '' },
   { id: 's2', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 0, source: '11번가', sellerKey: 's77', shipping: { status: 'unknown', sellerKey: 's77', evidence: '배송비 영역 없음' }, url: '' }
 ];
+// P2-2d3 D3-Q1 시드 분리(사용자 승인 2026-12-04 (a)): P1_ITEMS 와 같은 품목·값에 실제 추출기 originOf 형식의 origin·extracted 를 붙인 새 형식 시드.
+//  이전 버전 품목(origin 없음)에 기대지 않는 동시성·생명주기 시험용 — 이전 버전 호환·legacy 경로 시험(conflict E1·E2 등)은 P1_ITEMS 그대로.
+//  상품 번호는 extraction() 합성 origin 과 같은 규칙(품명 → 결정적 번호)이라 같은 품명의 가져오기와 같은 상품으로 대응된다. 배송비 행은 그대로.
+const P1_ITEMS_D3 = () => {
+  const items = P1_ITEMS();
+  const byMall = {};
+  for (const item of items) (byMall[item.source] = byMall[item.source] || []).push(item);
+  const withOrigin = new Map();
+  for (const [mall, list] of Object.entries(byMall)) for (const item of withSyntheticOrigin(mall, list)) withOrigin.set(item.id, item);
+  return items.map(item => withOrigin.get(item.id));
+};
 // 조건이 만족될 때까지 기다린다 (최대 timeout)
 async function waitFor(check, timeout = 3000, step = 10) {
   const started = Date.now();
@@ -378,4 +418,4 @@ async function waitFor(check, timeout = 3000, step = 10) {
   return false;
 }
 
-module.exports = { createStorage, startWorker, openEditor, openPopup, importViaPipeline, startPipeline, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, sleep, clone, waitFor };
+module.exports = { createStorage, startWorker, openEditor, openPopup, importViaPipeline, startPipeline, extraction, product, GMARKET_IMPORT, conflictRecords, seedDraft, P1_ITEMS, P1_ITEMS_D3, sleep, clone, waitFor };
