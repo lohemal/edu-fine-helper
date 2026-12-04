@@ -377,7 +377,9 @@ test('D3P2-EXCLUDED-CORRUPT-IMPORT (M-D3P2-1): 손상 excluded 품목은 가져�
   draft.items.find(item => item.id === 'b').excluded = { reason: 'unchecked', since: 'x', requestId: 'r' };
   await storage.set({ draft });
   const before = itemOf(storage, 'b');
-  await importAt(storage, DS, AB(true, '2,200'), ['m1', 'm2'], 1, 'corrupt');
+  // M-81-1(Codex 81e2fbb) 반영: 손상 excluded 가 있는 쇼핑몰의 가져오기는 보존(requestOnly)되므로 apply 경로 전제(importAt)를 쓰지 않고 제출만 한다 — 단언(b 불변)은 그대로
+  const op = importOp(cart(AB(true, '2,200'), ['m1', 'm2']), { at: at(1), tag: 'corrupt', baseSeq: storage.data.draft.seq });
+  await Promise.race([DS.submit(op).catch(() => null), sleep(800)]);
   assert.deepEqual(itemOf(storage, 'b'), before, '손상 excluded 품목이 복원·변경됨');
 });
 
@@ -462,4 +464,28 @@ test('D3P2-S2-EDITOR-UNIT (M-D3P2-3): 배송비 금액과 상태가 함께 다�
   assert.match(text, /유료/, '장바구니 상태 값 없음');
   assert.match(text, /함께/, '한 선택이 둘을 함께 바꾼다는 안내 없음');
   editor.close();
+});
+
+// Codex 81e2fbb M-81-1: 손상 excluded 품목이 있는 쇼핑몰의 새 형식 가져오기는 대응·추가 없이 요청 보존(같은 상품이 새 품목으로 중복 추가되지 않음)
+test('D3P2-EXCLUDED-CORRUPT-HOLD (M-81-1): 가져오는 쇼핑몰에 손상 excluded 품목이 있으면 같은 상품을 새 품목으로 추가하지 않고 요청을 보존한다(draft·done 무변경)', async () => {
+  const { storage, DS } = await firstImport(AB(true), ['a', 'b']);
+  const draft = clone(storage.data.draft);
+  draft.items.find(item => item.id === 'b').excluded = { reason: 'unchecked', since: 'x', requestId: 'r' };
+  await storage.set({ draft });
+  const before = clone(storage.data.draft);
+  const op = importOp(cart(AB(true, '2,200'), ['m1', 'm2']), { at: at(1), tag: 'corrupt-hold', baseSeq: storage.data.draft.seq });
+  const result = await Promise.race([DS.submit(op).then(clone, () => null), sleep(800).then(() => 'pending')]);
+  assert.notEqual(result?.status, 'applied', `손상 excluded 가 있는데 적용됨 ${JSON.stringify(result)}`);
+  assert.ok(!products(storage).some(item => item.id === 'm2' || (item.id !== 'b' && item.name === '[테스트] 상품B')), '같은 상품이 새 품목으로 중복 추가됨');
+  assert.deepEqual(clone(storage.data.draft.items), before.items, '품목이 바뀜');
+  assert.equal(storage.data.draft.seq, before.seq, 'seq 가 바뀜(효과)');
+  assert.equal(storage.data.draft.done?.[op.requestId], undefined, '완료 기록이 생김');
+  assert.ok(storage.data[`draftOp:${op.requestId}`], '대기 요청이 지워짐');
+});
+test('D3P2-EXCLUDED-CORRUPT-HOLD 대조 (M-81-1): 다른 쇼핑몰의 손상 excluded 품목은 이 쇼핑몰 가져오기를 막지 않는다', async () => {
+  const storage = createStorage(seedDraft([{ id: 'g', selected: true, name: '[테스트] G 품목', option: 'EA', quantity: 1, totalPrice: 1000, source: 'G마켓', url: '', excluded: true }]));
+  const { DS } = await firstImport(AB(true), ['a', 'b'], storage);
+  await importAt(storage, DS, AB(true, '2,200'), ['m1', 'm2'], 1, 'other-mall');
+  assert.equal(itemOf(storage, 'b').totalPrice, 2200);
+  assert.equal(itemOf(storage, 'g').excluded, true, '다른 쇼핑몰 손상 값이 바뀜');
 });
