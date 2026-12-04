@@ -122,7 +122,58 @@ function renderIdentityPanel(record) {
     + `<div class="dialog-actions" id="identityActions" data-review="${escapeHtml(record.reviewId)}">${record.reason === 'observation-out-of-order' && record.recordDigest
       ? `<button type="button" class="secondary" data-action="s1-discard" data-review="${escapeHtml(record.reviewId)}" data-gen="${escapeHtml(record.gen)}" data-digest="${escapeHtml(record.recordDigest)}">보류된 장바구니 폐기</button>`
       : ''}</div>`
-    + (record.reason === 'observation-out-of-order' ? '<p class="note">현재 목록이 맞다면 [보류된 장바구니 폐기]를 누르세요. 보류된 오래된 장바구니 값은 적용되지 않고 버려지며 현재 목록은 바뀌지 않습니다. 보류된 값이 맞다면 폐기한 뒤 장바구니를 다시 가져오세요.</p>' : '');
+    + (record.reason === 'observation-out-of-order' ? '<p class="note">현재 목록이 맞다면 [보류된 장바구니 폐기]를 누르세요. 보류된 오래된 장바구니 값은 적용되지 않고 버려지며 현재 목록은 바뀌지 않습니다. 보류된 값이 맞다면 폐기한 뒤 장바구니를 다시 가져오세요.</p>' : '')
+    + (record.reason !== 'observation-out-of-order' && record.recordDigest ? s1PairForm(record) : '');
+}
+// P2-2d3 3차(§13-3 S1 해결, §13-8 identity-resolve): 새 품목마다 "같은 상품(기존 품목)" 또는 "새 품목으로 추가", 짝 없는 기존 후보마다 유지·Excel 제외·삭제(백업).
+function s1PairForm(record) {
+  const isShip = item => Boolean(item && item.shipping);
+  const pairRows = record.incoming.map((item, index) => `<p><label>보류된 ${index + 1}: ${escapeHtml(describeItem(item))} → <select data-pair="${index}"><option value="">선택</option>${record.candidates.filter(c => isShip(c.current) === isShip(item)).map(c => `<option value="${escapeHtml(c.itemId)}">같은 상품: ${escapeHtml(describeItem(c.current))}</option>`).join('')}<option value="new">새 품목으로 추가</option></select></label></p>`).join('');
+  const leftRows = record.candidates.map(c => `<p><label>목록 품목 ${escapeHtml(describeItem(c.current))} — 짝이 없으면: <select data-leftover="${escapeHtml(c.itemId)}"><option value="">선택</option><option value="keep">그대로 유지</option>${isShip(c.current) ? '' : '<option value="exclude">Excel 에서 제외</option>'}<option value="delete">삭제(백업 보관)</option></select></label></p>`).join('');
+  return `<section data-section="s1-pairs"><h3>같은 상품 지정</h3>${pairRows}${leftRows}<div class="dialog-actions"><button type="button" class="primary" data-action="s1-resolve" data-review="${escapeHtml(record.reviewId)}" data-gen="${escapeHtml(record.gen)}" data-digest="${escapeHtml(record.recordDigest)}">선택한 대로 적용</button></div></section>`;
+}
+async function resolveS1(button) {
+  const { review, gen, digest } = button.dataset;
+  const shown = conflictList.find(entry => entry.identityReview && entry.reviewId === review);
+  if (!shown) return;
+  const body = $('conflictBody');
+  const pairs = {};
+  for (const select of body.querySelectorAll('select[data-pair]')) pairs[select.dataset.pair] = select.value;
+  if (Object.values(pairs).some(value => !value)) { conflictMessage = '보류된 품목마다 같은 상품 또는 새 품목을 골라 주세요.'; return renderConflictDialog(); }
+  const paired = new Set(Object.values(pairs).filter(value => value !== 'new'));
+  if (paired.size !== Object.values(pairs).filter(value => value !== 'new').length) { conflictMessage = '같은 목록 품목을 두 번 고를 수 없습니다.'; return renderConflictDialog(); }
+  const leftovers = {};
+  for (const select of body.querySelectorAll('select[data-leftover]')) {
+    if (paired.has(select.dataset.leftover)) continue;
+    if (!select.value) { conflictMessage = '짝이 없는 목록 품목마다 유지·제외·삭제를 골라 주세요.'; return renderConflictDialog(); }
+    leftovers[select.dataset.leftover] = select.value;
+  }
+  const deletes = Object.values(leftovers).filter(value => value === 'delete').length;
+  if (!confirm(`같은 상품 확인을 이렇게 적용할까요?\n\n같은 상품 ${paired.size}개 · 새 품목 ${Object.values(pairs).filter(v => v === 'new').length}개 · 삭제 ${deletes}개(백업 보관)`)) return;
+  if (!confirm('다시 확인합니다: 선택한 대로 목록이 바뀝니다. 사용자가 고친 값은 덮어쓰지 않고, 다르면 별도 확인 항목으로 남습니다. 적용할까요?')) return;
+  let fresh;
+  try { fresh = await DraftStore.listConflicts(); } catch (error) { conflictMessage = `저장 상태를 다시 확인하지 못해 요청을 보내지 않았습니다(${error?.message || '저장소 조회 실패'}).`; return renderConflictDialog(); }
+  const current = fresh.find(entry => entry.identityReview && entry.reviewId === review);
+  if (!current || current.gen !== gen || current.recordDigest !== digest) {
+    conflictMessage = '그사이 이 기록이 바뀌었거나 이미 처리되어 요청을 보내지 않았습니다. 목록을 다시 불러왔습니다.';
+    try { await sync.refreshConflicts(); } catch (error) { /* 표시 갱신 실패 */ }
+    return renderConflictDialog();
+  }
+  let result;
+  try { result = await DraftStore.submit({ type: 'identity-resolve', source: 'editor', reviewId: review, gen, recordDigest: digest, pairs, leftovers }); } catch (error) { result = { status: 'error', error: error?.message }; }
+  let closed = false;
+  try {
+    const draftNow = (await chrome.storage.local.get('draft')).draft;
+    closed = ['applied', 'duplicate'].includes(result?.status) && draftNow && !(draftNow.openIdentityReviews && Object.prototype.hasOwnProperty.call(draftNow.openIdentityReviews, review))
+      && draftNow.identityResolved?.[review]?.how === 'user';
+  } catch (error) { closed = false; }
+  conflictMessage = closed ? ''
+    : result?.status === 'stale' ? '그사이 이 기록이나 관련 품목이 바뀌어 적용하지 않았습니다. 최신 내용으로 다시 표시했으니 다시 골라 주세요.'
+    : result?.status === 'invalid' ? (result.error || '선택이 기록과 맞지 않아 적용하지 않았습니다.')
+    : `처리 결과를 확인하지 못했습니다(${result?.error || result?.status || '응답 없음'}). 기록은 그대로 보존됩니다. 잠시 후 다시 확인해 주세요.`;
+  try { await sync.refreshConflicts(); } catch (error) { /* 표시 갱신 실패 */ }
+  if (closed) showSyncNotice('같은 상품 확인을 적용했습니다.');
+  renderConflictDialog();
 }
 // S1 수동 폐기(2026-12-04 승인): 2단계 확인 → 저장소 새 판독으로 token(gen·recordDigest) 재검증 → 제출 → 응답 applied + 새 판독에서 표식 부재·해결 증거 확인 시에만 성공.
 async function discardHeldS1(button) {
@@ -289,6 +340,8 @@ $('conflictOpen').addEventListener('click', openConflictDialog);
 $('conflictBody').addEventListener('click', event => {
   const button = event.target.closest('button[data-action="s1-discard"]');
   if (button) discardHeldS1(button);
+  const resolveButton = event.target.closest('button[data-action="s1-resolve"]');
+  if (resolveButton) resolveS1(resolveButton);
 });
 function escapeHtml(value) { const d = document.createElement('div'); d.textContent = value; return d.innerHTML; }
 function list(className, lines) { return `<ul class="${className}">${lines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`; }

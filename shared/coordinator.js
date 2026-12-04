@@ -233,7 +233,7 @@
   }
   // 반환 { conflicts(S2·import-replace), added, skipped, groups(S1 묶음 — 비어 있으면 S1 없음), held, updated }. draft(메모리)를 고친다 — 저장은 호출자.
   //  held = S1 기록에만 두고 목록에 적용하지 않은 새 관측 품목 수(배송비 행 포함), updated = 이번 회차에 목록에서 바뀐 기존 품목 수(유일 대응·승격·제외 복원·배송비 승계·체크 해제 제외 전환).
-  function reconcileImport(draft, op, seq, provenance, openIds) {
+  function reconcileImport(draft, op, seq, provenance, openIds, keptIds = new Set()) {
     const baseSeq = Number(op.baseSeq) || 0;
     const mall = op.mall;
     const incomingAll = (op.items || []).map((raw, index) => U().normalizeItem({ ...raw, id: raw?.id || `item-${seq}-${index}` }));
@@ -307,6 +307,8 @@
       if (bornOf(draft, id) > baseSeq) continue;
       const rev = revOf(draft, id);
       if (rev > baseSeq) { conflicts.push({ itemId: id, kind: 'import-replace', incoming: null, current: clone(item), currentRev: rev }); continue; }
+      // 3차 kept(release-gate §5-2): 사용자가 같은 관측(oh)에서 부재를 확인하고 유지한 품목은 같은 oh 의 가져오기에서 다시 묻지 않는다(다른 oh 면 재판정)
+      if (keptIds.has(id)) continue;
       if (seenUnchecked(item)) {
         const index = draft.items.findIndex(entry => entry.id === id);
         draft.items[index] = { ...draft.items[index], excluded: { reason: 'unchecked', since: seq, requestId: op.requestId } };
@@ -346,7 +348,8 @@
       added++;
     }
     const held = groups.reduce((sum, group) => sum + group.incoming.length, 0);
-    return { conflicts, added, skipped, groups, held, updated: plan.pairs.length + restorations.length + promotions.length + shipping.updated + excludedCount }; // Codex M-D3P2-2: 같은 회차 제외 전환 포함
+    const matched = [...plan.pairs.map(pair => pair.id), ...restorations.map(([item]) => item.id), ...promotions.map(([item]) => item.id), ...shipping.inherited];
+    return { conflicts, added, skipped, groups, held, matched, updated: plan.pairs.length + restorations.length + promotions.length + shipping.updated + excludedCount }; // Codex M-D3P2-2: 같은 회차 제외 전환 포함
   }
   // seen 원소(§14-7-26 2절)와 품목 origin 의 식별 필드 일치(값 없음은 null 로 정규화)
   const seenField = value => (value === undefined || value === '' ? null : value);
@@ -378,25 +381,17 @@
     const confirmed = existing.filter(item => item.shipping.confirmedByUser === true);
     const relatedCount = q => confirmed.filter(p => related(p, q)).length;
     const held = new Set();
+    const inherited = [];
     for (const p of confirmed) {
       const rel = incomingShipping.filter(q => related(p, q));
       const ex = rel.filter(q => exact(p, q));
       if (rel.length === 1 && ex.length === 1 && relatedCount(ex[0]) === 1) {
         const q = ex[0];
         consumed.add(q);
-        const raw = { ...clone(p), sellerKey: q.sellerKey, selected: q.selected, url: q.url, shipping: { ...clone(q.shipping), status: p.shipping.status, confirmedByUser: true } };
-        const next = U().normalizeItem(raw);
-        next.provenance = { ...(provenance ? clone(provenance) : {}), ...lifecycleOf(p.provenance) };
-        const fields = {};
-        if (q.shipping.status !== 'unknown') { // 장바구니가 확정 금액·무료를 표시할 때만 비교(미확인이면 사용자 값 유지)
-          if (q.totalPrice !== p.totalPrice) fields.totalPrice = { base: null, current: p.totalPrice, incoming: q.totalPrice };
-          if (q.shipping.status !== p.shipping.status) fields.shipping = { base: null, current: p.shipping.status, incoming: q.shipping.status };
-        }
-        const index = draft.items.findIndex(item => item.id === p.id);
-        draft.items[index] = next;
-        touch(draft, p.id, seq);
+        const entry = inheritShipping(draft, p, q, seq, provenance);
+        inherited.push(p.id);
         updated++;
-        if (Object.keys(fields).length) conflicts.push({ itemId: p.id, kind: 'import-update', fields, observed: { name: '배송비', quantity: 1, quantityStatus: '', totalPrice: q.totalPrice }, currentRev: seq });
+        if (entry) conflicts.push(entry);
         continue;
       }
       if (!rel.length) { groups.push({ groupKey: `shipping:${p.id}`, reason: 'removal-unconfirmed', incoming: [], candidates: [s1Candidate(draft, p)] }); continue; }
@@ -415,7 +410,52 @@
       if (bornOf(draft, item.id) <= baseSeq) conflicts.push({ itemId: item.id, kind: 'import-replace', incoming: null, current: clone(item), currentRev: rev });
     }
     draft.items = kept;
-    return { conflicts, groups, updated, fresh: incomingShipping.filter(q => !consumed.has(q) && !held.has(q)) };
+    return { conflicts, groups, updated, inherited, fresh: incomingShipping.filter(q => !consumed.has(q) && !held.has(q)) };
+  }
+  // 사용자 확정 배송비 행 p 에 새 배송비 행 q 를 승계(같은 그룹 확정 대응·S1 해결 짝 지정 공용): p 의 id·사용자 금액·상태·확정 유지, 그룹 메타·판매자 키는 q.
+  //  q 가 확정 금액·무료로 사용자 값과 다르면 S2 항목(totalPrice·shipping, base:null)을 돌려준다(덮어쓰기 없음). 미확인이면 사용자 값 유지.
+  function inheritShipping(draft, p, q, seq, provenance) {
+    const raw = { ...clone(p), sellerKey: q.sellerKey, selected: q.selected, url: q.url, shipping: { ...clone(q.shipping), status: p.shipping.status, confirmedByUser: true } };
+    const next = U().normalizeItem(raw);
+    next.provenance = { ...(provenance ? clone(provenance) : {}), ...lifecycleOf(p.provenance) };
+    const fields = {};
+    if (q.shipping.status !== 'unknown') { // 장바구니가 확정 금액·무료를 표시할 때만 비교(미확인이면 사용자 값 유지)
+      if (q.totalPrice !== p.totalPrice) fields.totalPrice = { base: null, current: p.totalPrice, incoming: q.totalPrice };
+      if (q.shipping.status !== p.shipping.status) fields.shipping = { base: null, current: p.shipping.status, incoming: q.shipping.status };
+    }
+    const index = draft.items.findIndex(item => item.id === p.id);
+    draft.items[index] = next;
+    touch(draft, p.id, seq);
+    return Object.keys(fields).length ? { itemId: p.id, kind: 'import-update', fields, observed: { name: '배송비', quantity: 1, quantityStatus: '', totalPrice: q.totalPrice }, currentRev: seq } : null;
+  }
+  // 3차(§13-3 S1 해결 짝 지정·SI4): 관측 provenance 만 꺼냄(없으면 null) — S1 해결은 새 관측이 아니므로 대응 품목의 기존 관측 provenance 를 유지한다
+  const observationOnly = prov => (U().isObservationProvenance(prov) ? U().observationOf(prov) : null);
+  // 3차 kept(release-gate §5-2): identityResolved[*].kept[itemId] 가 이번 요청의 관측 요약 oh 와 같은 품목 id. oh 가 없거나 컨테이너가 손상이면 억제하지 않는다(다시 묻는다).
+  function keptIdsOf(draft, op) {
+    const ids = new Set();
+    const container = draft.identityResolved;
+    if (typeof op.oh !== 'string' || !op.oh || !U().isPlainObject(container)) return ids;
+    for (const entry of Object.values(container)) {
+      if (!U().isPlainObject(entry) || !U().isPlainObject(entry.kept)) continue;
+      for (const [itemId, oh] of Object.entries(entry.kept)) if (oh === op.oh) ids.add(itemId);
+    }
+    return ids;
+  }
+  // SI2·SI4 대상: 이 쇼핑몰의 열린 대응 S1(정상 상세, 관측 순서 보류 제외 — Q6). groups 가 없으면(이전 단일 형식) 묶음 키는 비교하지 않는다.
+  function openReviewsOf(draft, all, mall) {
+    const pointers = U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {};
+    const out = [];
+    for (const [reviewId, pointer] of Object.entries(pointers)) {
+      const key = U().isPlainObject(pointer) && typeof pointer.gen === 'string' ? U().IDENTITY_PREFIX + reviewId + ':' + pointer.gen : null;
+      const detail = key ? all[key] : undefined;
+      if (!key || !U().isRegularIdentityDetail(detail, key) || detail.mall !== mall || detail.reason === 'observation-out-of-order') continue;
+      const hasGroups = U().hasKey(detail, 'groups');
+      if (hasGroups && !U().isIdentityGroups(detail.groups)) continue;
+      const groups = hasGroups ? detail.groups : [{ candidates: Array.isArray(detail.candidates) ? detail.candidates : [] }];
+      out.push({ reviewId, candidateIds: groups.flatMap(group => group.candidates.map(c => c?.itemId)).filter(itemId => typeof itemId === 'string'),
+        groupKeys: hasGroups ? JSON.stringify([...new Set(detail.groups.map(group => group.groupKey))].sort()) : null });
+    }
+    return out;
   }
   // §14-7-26 6절 S1 상세 본문(묶음 목록). 묶음이 하나면 최상위 reason·incoming·candidates 도 같은 값, 둘 이상이면 최상위 reason 'multi'.
   function identityBodyOf(op, groups) {
@@ -1453,6 +1493,167 @@
       await safeRemove(key); // SI8 — 실패해도 cleanupOrphanIdentity 가 생성 요청 완료 증거로 다음 회차에 정리(SI7 a)
       return { ...result, draft };
     }
+    // ---- P2-2d3 3차 S1 짝 지정 해결(§13-3·§13-8 identity-resolve {reviewId, pairs, leftovers}, §13-16 SI3·SI7·SI8, 사용자 승인 2026-12-04) ----
+    //  pairs = { <S1 기록 incoming 순번(묶음 순서로 이어 붙인 전역 순번)>: <후보 itemId> | 'new' } — 모든 순번을 정해야 한다.
+    //  leftovers = { <짝 짓지 않은 후보 itemId>: 'keep'|'exclude'|'delete' } — 짝 짓지 않은 후보 전부, 짝 지은 후보는 넣지 않는다. 배송비 행은 exclude 불가.
+    //  token(gen·recordDigest)은 있으면 최신 snapshot 과 같아야 한다(다르면 stale-review). 후보 currentRev 가 하나라도 다르면 적용하지 않고 기록을 최신 후보로
+    //  새 세대(같은 reviewId·creator)로 바꾼 뒤 stale-review(효과 0, 포인터·상세 같은 set). 관측 순서 보류 S1 은 discard-held 전용(짝 지정 invalid).
+    //  적용: 짝 = 2차 대응 품목 갱신(updateMatched — id·규격 유지, 3자 비교, S2) / 배송비 행은 승계(inheritShipping), 'new' = 새 품목 추가,
+    //  keep = 무변경(부재 S1 이면 kept{itemId: 생성 관측 oh}), exclude = Excel 제외, delete = 삭제 기록 + 백업. 바뀌는 품목은 백업(draftBackup:<reviewId>:<requestId>)
+    //  을 먼저 쓰고(I5·phase1) draft set 에서 포인터 제거·identityResolved{how:'user'}·done·S2 표식을 함께 쓴다. readback 뒤에만 pending·상세 정리(SI8).
+    const IDENTITY_RESOLVE_FAIL = '같은 상품 확인 기록을 적용하지 못했습니다. 기록과 대기 중인 요청은 그대로 보존됩니다. 잠시 후 다시 시도해 주세요.';
+    const IDENTITY_PAIRS_INVALID = '같은 상품 확인 선택이 기록과 맞지 않습니다(새 품목마다 하나씩, 남은 후보마다 유지·제외·삭제 중 하나). 적용하지 않았습니다.';
+    async function applyIdentityPairs(draft, op, h, context, terminal) {
+      const id = op.requestId;
+      const fail = () => ({ status: 'error', requestOnly: true, error: IDENTITY_RESOLVE_FAIL, requestId: id });
+      const invalid = () => terminal({ status: 'invalid', code: 'identity-pairs-invalid', error: IDENTITY_PAIRS_INVALID, requestId: id });
+      const stale = (extra = {}) => terminal({ status: 'stale', code: 'stale-review', requestId: id }, undefined, extra);
+      if (typeof op.reviewId !== 'string' || !op.reviewId) return stale();
+      const pointers = draft.openIdentityReviews;
+      if (pointers !== undefined && pointers !== null && !U().isPlainObject(pointers)) return fail();
+      const pointer = U().isPlainObject(pointers) && U().hasKey(pointers, op.reviewId) ? pointers[op.reviewId] : null;
+      if (!U().isPlainObject(pointer) || typeof pointer.gen !== 'string' || (op.gen !== undefined && op.gen !== pointer.gen)) return stale();
+      const key = U().IDENTITY_PREFIX + op.reviewId + ':' + pointer.gen;
+      let all;
+      try { all = (await S.get(null)) || {}; } catch (error) { return fail(); }
+      const detail = U().hasKey(all, key) ? all[key] : undefined;
+      if (detail === undefined || !U().isRegularIdentityDetail(detail, key)) return stale();
+      const digest = rawDigest(detail);
+      if (!digest) return fail();
+      if (op.recordDigest !== undefined && op.recordDigest !== digest) return stale();
+      if (detail.reason === 'observation-out-of-order') return invalid();
+      const hasGroups = U().hasKey(detail, 'groups');
+      if (hasGroups && !U().isIdentityGroups(detail.groups)) return fail();
+      const groups = hasGroups ? detail.groups : [{ groupKey: '', reason: detail.reason, incoming: Array.isArray(detail.incoming) ? detail.incoming : [], candidates: Array.isArray(detail.candidates) ? detail.candidates : [] }];
+      const incoming = groups.flatMap(group => group.incoming);
+      const candidates = groups.flatMap(group => group.candidates.map(c => ({ ...c, reason: group.reason })));
+      const candidateIds = candidates.map(c => c.itemId);
+      // 선택 검증(형식·완전성·중복·종류)
+      const pairs = op.pairs === undefined ? {} : op.pairs;
+      const leftovers = op.leftovers === undefined ? {} : op.leftovers;
+      if (!U().isPlainObject(pairs) || !U().isPlainObject(leftovers)) return invalid();
+      const indexes = Object.keys(pairs);
+      if (indexes.length !== incoming.length || !incoming.every((item, index) => U().hasKey(pairs, String(index)))) return invalid();
+      const paired = new Set();
+      for (const index of indexes) {
+        const target = pairs[index];
+        if (!/^(0|[1-9][0-9]*)$/.test(index) || Number(index) >= incoming.length) return invalid();
+        if (target === 'new') continue;
+        if (typeof target !== 'string' || !candidateIds.includes(target) || paired.has(target)) return invalid();
+        const current = draft.items.find(item => item.id === target);
+        if (current && U().isShipping(current) !== U().isShipping(incoming[Number(index)])) return invalid();
+        paired.add(target);
+      }
+      const rest = candidateIds.filter(itemId => !paired.has(itemId));
+      if (Object.keys(leftovers).length !== rest.length || !rest.every(itemId => ['keep', 'exclude', 'delete'].includes(leftovers[itemId]))) return invalid();
+      for (const itemId of rest) {
+        const current = draft.items.find(item => item.id === itemId);
+        if (leftovers[itemId] === 'exclude' && current && U().isShipping(current)) return invalid();
+      }
+      // stale: 후보 품목의 현재 rev(없으면 null)가 기록과 다르면 기록을 최신 후보로 새 세대 → stale-review(효과 0)
+      const revNow = itemId => { const current = draft.items.find(item => item.id === itemId); return current ? revOf(draft, itemId) : null; };
+      if (candidates.some(c => revNow(c.itemId) !== (c.currentRev ?? null))) {
+        const refresh = list => list.map(c => { const current = draft.items.find(item => item.id === c.itemId) || null; return { itemId: c.itemId, current: clone(current), currentRev: current ? revOf(draft, c.itemId) : null }; });
+        const body = clone(detail);
+        delete body.gen;
+        if (hasGroups) body.groups = body.groups.map(group => ({ ...group, candidates: refresh(group.candidates) }));
+        if (Array.isArray(body.candidates)) body.candidates = refresh(body.candidates);
+        let gen;
+        try { gen = U().canonDigestSync('s1:v1', body); } catch (error) { return fail(); }
+        const nextKey = U().IDENTITY_PREFIX + op.reviewId + ':' + gen;
+        if (U().hasKey(all, nextKey) && !U().sameCanonical(all[nextKey], { ...body, gen })) return fail();
+        draft.openIdentityReviews = { ...pointers, [op.reviewId]: { ...pointer, gen } };
+        return stale({ [nextKey]: { ...body, gen } });
+      }
+      const resolvedContainer = draft.identityResolved;
+      if (resolvedContainer !== undefined && resolvedContainer !== null && !U().isPlainObject(resolvedContainer)) return fail();
+      // 적용
+      const seq = draft.seq + 1;
+      const before = new Map(candidateIds.map(itemId => [itemId, clone(draft.items.find(item => item.id === itemId) || null)]));
+      const conflicts = [];
+      let added = 0;
+      // 새 품목: 그 S1 을 만든 가져오기의 관측 provenance(같은 요청으로 반영된 품목에서) + 그 가져오기의 생성 기록 — 추정이 아니라 원래 관측의 반영
+      const creatorProv = draft.items.map(item => item.provenance).find(prov => U().isObservationProvenance(prov) && prov.requestId === detail.creator);
+      for (const index of indexes.sort((a, b) => Number(a) - Number(b))) {
+        const x = clone(incoming[Number(index)]);
+        const target = pairs[index];
+        if (target === 'new') {
+          x.id = uniqueId(draft, x.id, seq);
+          x.provenance = { ...(creatorProv ? U().observationOf(creatorProv) : {}), creation: creationOf({ requestId: detail.creator, type: 'import' }, seq, 'popup-import') };
+          draft.items.push(x);
+          touch(draft, x.id, seq, true);
+          added++;
+          continue;
+        }
+        const current = draft.items.find(item => item.id === target);
+        if (!current) return fail();
+        const entry = U().isShipping(current) ? inheritShipping(draft, current, x, seq, observationOnly(current.provenance))
+          : updateMatched(draft, current, x, seq, observationOnly(current.provenance), { restore: U().isExcludedRecord(current.excluded) });
+        if (entry) conflicts.push(entry);
+      }
+      const kept = {};
+      for (const itemId of rest) {
+        const index = draft.items.findIndex(item => item.id === itemId);
+        const choice = leftovers[itemId];
+        if (choice === 'keep') {
+          const reason = candidates.find(c => c.itemId === itemId).reason;
+          if (reason === 'removal-unconfirmed' && creatorProv && typeof creatorProv.oh === 'string' && creatorProv.oh) kept[itemId] = creatorProv.oh;
+          continue;
+        }
+        if (index < 0) continue; // 이미 없는 후보(삭제됨) — 바꿀 것이 없다
+        if (choice === 'exclude') { draft.items[index] = { ...draft.items[index], excluded: { reason: 'unchecked', since: seq, requestId: id } }; touch(draft, itemId, seq); continue; }
+        appendTombstone(draft, draft.items[index], seq, id, 'resolve-delete');
+        draft.items.splice(index, 1);
+        forget(draft, itemId);
+      }
+      // 백업(I5): 바뀌거나 지워진 후보의 해결 전 값 — 기존 정상 백업 형식(both-modified: current=해결 전·incoming=해결 후, deleted-here: 삭제)
+      const backupItems = [];
+      for (const itemId of candidateIds) {
+        const was = before.get(itemId);
+        if (!was) continue;
+        const now = draft.items.find(item => item.id === itemId) || null;
+        if (now && U().sameCanonical(now, was)) continue;
+        backupItems.push(now ? { itemId, kind: 'both-modified', current: was, incoming: clone(now), currentRev: null } : { itemId, kind: 'deleted-here', current: was, incoming: null });
+      }
+      backupItems.forEach(entry => { if (entry.kind === 'both-modified') entry.currentRev = candidates.find(c => c.itemId === entry.itemId).currentRev ?? null; });
+      const extra = {};
+      const opKey = OP_PREFIX + id;
+      const backupKey = backupItems.length ? BACKUP_PREFIX + op.reviewId + ':' + id : null;
+      const backup = backupKey ? { conflict: { id: op.reviewId, items: backupItems }, choices: { pairs: clone(pairs), leftovers: clone(leftovers) }, resolvedAt: op.createdAt ?? null, requestId: id } : null;
+      if (backupKey) {
+        if (U().hasKey(all, backupKey)) { if (!U().sameCanonical(all[backupKey], backup) || !(await pendingPhase1Ok(op, h))) return fail(); }
+        else { extra[backupKey] = backup; extra[opKey] = { ...op, phase1: { hv: HV, h } }; }
+      }
+      const conflictKey = conflicts.length ? CONFLICT_PREFIX + id : null;
+      if (conflictKey) {
+        const created = { id, createdAt: op.createdAt || now(), source: op.source || '', requestId: id, opType: 'import', items: conflicts, v: 2, createdSeq: seq, metaSchema: 1 };
+        try { created.gen = await genOf(created); created.gen0 = created.gen; } catch (error) { if (!error?.canonCode) throw error; delete created.v; }
+        if (U().hasKey(all, conflictKey)) { if (!(await phase1Matches(op, h, all[conflictKey], created))) return fail(); }
+        else { extra[conflictKey] = created; extra[opKey] = { ...op, phase1: { hv: HV, h } }; }
+        context.conflictIds.add(id);
+      }
+      if (Object.keys(extra).length) await S.set(extra);
+      const restPointers = {};
+      for (const reviewId of Object.keys(pointers)) if (reviewId !== op.reviewId) restPointers[reviewId] = pointers[reviewId];
+      const evidence = { how: 'user', seq, requestId: id, ...(Object.keys(kept).length ? { kept } : {}) };
+      draft.openIdentityReviews = restPointers;
+      draft.identityResolved = { ...(U().isPlainObject(resolvedContainer) ? resolvedContainer : {}), [op.reviewId]: evidence };
+      draft.seq = seq;
+      draft.updatedAt = now();
+      ensureOpen(draft, context);
+      if (conflictKey) draft.openConflicts[id] = { t: requestTime(op) };
+      const result = { status: 'applied', requestId: id, conflictKey, conflicts: conflicts.map(entry => entry.itemId), added, skipped: 0 };
+      recordDone(draft, op, result, backupKey ? { b: backupKey } : {}, h);
+      prune(draft, protectedOpsOf(context), context.conflictIds);
+      await S.set({ [KEY]: draft });
+      const back = await a2Readback();
+      const done = U().isPlainObject(back) && U().isPlainObject(back.done) ? U().strictDoneStatus(back.done[id], h) : null;
+      if (!U().isPlainObject(back) || (U().isPlainObject(back.openIdentityReviews) && U().hasKey(back.openIdentityReviews, op.reviewId))
+        || !a2Same(back.identityResolved?.[op.reviewId], evidence) || !done || done.status !== 'applied') return fail();
+      await removeProcessedPending(op, pendingDigest(op), undefined); // 백업·S2 선기록의 phase1 표지는 비교에서 뺀다
+      await safeRemove(key); // SI8 — 실패해도 cleanupOrphanIdentity 가 생성 요청 완료 증거로 다음 회차에 정리(SI7 a)
+      return { ...result, draft };
+    }
     // ---- P-8 조건 ② import rejection writer(cond3:54·56, m4 §6-1·6-2, 사용자 승인 2026-12-03) ----
     //  importStatus[mall] 7필드 + done[rejectionId]{t,s,q,f,rv,rd} + E3 audit 를 최신 원본 draft 에 한 W2, readback exact 확인 뒤에만 7필드 rejected 응답·pending 정리.
     //  저장 key(draftOp:<id>)가 이 원문을 담고 있음을 확인할 수 없거나 digest·ID 를 계산할 수 없으면 null(호출자 기존 경로 — ID 창작 없음).
@@ -2030,7 +2231,11 @@
         await removeProcessedPending(op, processedDigest, processedCopy);
         return { ...result, draft };
       };
-      if (op.type === 'identity-resolve') return applyIdentityDiscard(draft, op, h, context, terminal);
+      if (op.type === 'identity-resolve') {
+        // 3차: 짝 지정(pairs·leftovers, resolution 없음) / 관측 보류 폐기(resolution:'discard-held') — resolution 과 pairs·leftovers 를 함께 쓰면 기존대로 폐기 경로의 허용 범위 밖
+        const pairsForm = (U().hasKey(op, 'pairs') || U().hasKey(op, 'leftovers')) && !U().hasKey(op, 'resolution');
+        return pairsForm ? applyIdentityPairs(draft, op, h, context, terminal) : applyIdentityDiscard(draft, op, h, context, terminal);
+      }
       if (op.type === 'request-unverifiable-discard') {
         // 해제 B(cond3:48 (b)·:50): {type,requestId,blockerId,recordDigest} 가 유효 blocker 와 정확히 맞을 때만 그 blocker 제거 + E2 audit +
         //  done[requestId] applied 를 한 W2 로 쓰고 readback 확인 뒤 pending 삭제. 원 done[sourceRequestId] 는 수정하지 않는다.
@@ -2066,6 +2271,8 @@
       let observation = null;
       let clockMarkNext = null;
       let identityPlan = null;
+      let closings = [];
+      let reviewIdUsed = null;
       let importForm = null;
       if (op.type === 'import') {
         // P2-2d3 d3-1(§14-7-26 2절): 요청 형식 6분류. 신규 필드 일부 누락·형식 오류는 효과·importStatus 없는 invalid(S3 와 섞지 않음).
@@ -2107,9 +2314,15 @@
           // Codex 81e2fbb M-81-1: 이 쇼핑몰에 Excel 제외 상태가 손상된 품목이 있으면 그 품목의 대응·제외 여부를 판단할 수 없어 같은 상품이 중복 추가될 수 있다 —
           //  groups 손상과 같이 효과·완료 기록 없이 요청 보존(requestOnly, 기존 결과 형식). 다른 쇼핑몰의 손상 값은 막지 않는다.
           if (draft.items.some(item => item.source === op.mall && item.excluded !== undefined && !U().isExcludedRecord(item.excluded))) return { status: 'error', requestOnly: true, error: EXCLUDED_DAMAGED, requestId: id };
-          outcome = reconcileImport(draft, op, seq, provenance, openIds);
+          outcome = reconcileImport(draft, op, seq, provenance, openIds, keptIdsOf(draft, op));
+          // SI4(§13-16): 같은 쇼핑몰 완전 판독 apply 에서 열린 대응 S1(관측 순서 보류 제외 — Q6)의 후보 품목이 모두 모호하지 않게 대응되면 같은 draft set 에서 닫는다
+          // SI2(같은 묶음 review 하나 — 기존 reviewId 새 세대)는 보류: 기존 통과 시험 P2DE-R2H1-FAILURE(쓰기 실패 뒤 재시도 의미)와 충돌 — 보고 참조
+          const reviews = openReviewsOf(draft, all, op.mall);
+          const matchedIds = new Set(outcome.matched || []);
+          closings = reviews.filter(review => review.candidateIds.length && review.candidateIds.every(itemId => matchedIds.has(itemId))).map(review => review.reviewId);
           if (outcome.groups.length) {
-            identityPlan = planIdentityGeneration({ all, draft, op, h, reviewId: id, body: identityBodyOf(op, outcome.groups) });
+            reviewIdUsed = id;
+            identityPlan = planIdentityGeneration({ all, draft, op, h, reviewId: reviewIdUsed, body: identityBodyOf(op, outcome.groups) });
             if (!identityPlan.ok) return identityRejected();
           }
         } else if (observation.mode === 'apply') outcome = applyImport(draft, op, seq, provenance); // 이전 형식(①) — 기존 계약 경로 그대로
@@ -2294,10 +2507,24 @@
           draft.openIdentityReviews = { ...(U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {}), [id]: identityPlan.pointer };
           result.observation = 'out-of-order';
           result.reviewId = id;
-        } else if (identityPlan?.ok) {
-          // P2-2d3 1차: 품목 대응 S1 포인터(B② 형식)는 효과·완료 기록과 같은 draft set(SI1).
-          //  Codex M-D3P1-2: 결과 표지 reviewId·held(S1 에만 둔 새 품목 수)·updated(대응 갱신 수) — 팝업이 저장 성공만으로 표시하지 않게(utils.resultDetails 가 같은 규칙으로 투영)
-          draft.openIdentityReviews = { ...(U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {}), [id]: identityPlan.pointer };
+        } else if (closings.length || identityPlan?.ok) {
+          const pointers = { ...(U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {}) };
+          if (closings.length) {
+            // SI4: 닫는 review 증거 identityResolved{how:'obsolete'} — 컨테이너가 손상이면 닫지 않는다(증거 없이 닫지 않음)
+            const resolvedContainer = draft.identityResolved;
+            if (resolvedContainer === undefined || resolvedContainer === null || U().isPlainObject(resolvedContainer)) {
+              const evidence = { ...(U().isPlainObject(resolvedContainer) ? resolvedContainer : {}) };
+              for (const reviewId of closings) { delete pointers[reviewId]; evidence[reviewId] = { how: 'obsolete', seq, requestId: id }; }
+              draft.identityResolved = evidence;
+            }
+          }
+          draft.openIdentityReviews = pointers;
+        }
+        if (identityPlan?.ok && observation.mode !== 'hold') {
+          // P2-2d3 1차: 품목 대응 S1 포인터(B② 형식)는 효과·완료 기록과 같은 draft set(SI1). SI2 면 기존 reviewId 의 포인터를 새 세대로 바꾼다.
+          //  Codex M-D3P1-2: 결과 표지 reviewId·held(S1 에만 둔 새 품목 수)·updated(대응 갱신 수) — 팝업이 저장 성공만으로 표시하지 않게(utils.resultDetails 가 같은 규칙으로 투영).
+          //  reviewId 표지는 "이 요청이 대응 S1 을 만들거나 갱신함"(결과 상세 규칙상 요청 id) — 실제 review 는 SI2 면 기존 reviewId.
+          draft.openIdentityReviews = { ...(U().isPlainObject(draft.openIdentityReviews) ? draft.openIdentityReviews : {}), [reviewIdUsed || id]: identityPlan.pointer };
           result.reviewId = id;
           result.held = outcome.held ?? 0;
           result.updated = outcome.updated ?? 0;

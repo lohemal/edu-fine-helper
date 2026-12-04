@@ -318,7 +318,9 @@
         let recordDigest = null;
         try { const copy = U.a2.realmCopy(detail); const r = copy.ok ? U.srv1.digest(copy.value) : { ok: false }; recordDigest = r.ok ? r.digest : null; } catch (error) { recordDigest = null; }
         list.push({ key, id: `identity:${reviewId}`, identityReview: true, reviewId, gen: pointer.gen, recordDigest, mall: typeof detail.mall === 'string' ? detail.mall : '', reason: typeof detail.reason === 'string' ? detail.reason : '',
-          incoming: Array.isArray(detail.incoming) ? detail.incoming : [], candidates: Array.isArray(detail.candidates) ? detail.candidates : [], createdAt: typeof detail.createdAt === 'string' ? detail.createdAt : '' });
+          // P2-2d3 3차: 묶음 목록(groups) 상세는 묶음 순서로 이어 붙인 incoming·candidates(조정자 identity-resolve 순번과 같은 규칙)
+          incoming: Array.isArray(detail.groups) ? detail.groups.flatMap(group => (Array.isArray(group?.incoming) ? group.incoming : [])) : Array.isArray(detail.incoming) ? detail.incoming : [],
+          candidates: Array.isArray(detail.groups) ? detail.groups.flatMap(group => (Array.isArray(group?.candidates) ? group.candidates : [])) : Array.isArray(detail.candidates) ? detail.candidates : [], createdAt: typeof detail.createdAt === 'string' ? detail.createdAt : '' });
         continue;
       }
       list.push({ key: key || KEY, id: `identity:${reviewId}`, identityReview: true, recoveryNeeded: true, missing: true, items: [], createdAt: '' });
