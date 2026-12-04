@@ -106,8 +106,10 @@ test('S1-DISCARD 허용 범위 밖: 다른 사유 S1·pairs 동시 사용·resol
 test('S1-DISCARD 저장 실패: draft 쓰기 실패 → 표식·pending 보존, done 없음 → 다음 회차 1회 적용', async () => {
   const { storage, reviewId } = await heldStorage();
   const op = discardOp(reviewId, tokenOf(storage, reviewId));
+  // 시험 정정(구현 전 전제 오류): 일반 요청 경로는 저장소 오류를 같은 처리 안에서 재시도(applyWithRetry)하므로 1회 실패로는 끝나지 않는다 —
+  //  재시도가 모두 끝날 때까지 이 효과 쓰기를 계속 실패시킨다(의도 유지: 저장 실패 시 효과 0·보존, 다음 회차 1회 적용).
   let failed = false;
-  storage.failWhen = value => { if (!failed && Object.prototype.hasOwnProperty.call(value, 'draft') && !value.draft.openIdentityReviews?.[reviewId]) { failed = true; return true; } return false; };
+  storage.failWhen = value => { if (Object.prototype.hasOwnProperty.call(value, 'draft') && !value.draft.openIdentityReviews?.[reviewId]) { failed = true; return true; } return false; };
   const first = await submit(storage, op);
   storage.failWhen = null;
   assert.ok(failed, '전제: 실패 주입');
