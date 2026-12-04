@@ -1550,6 +1550,7 @@
     const P8_BACKUP_CAP = 5;
     const P8_UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/; // 보완 A canonical lowercase UUID v4
     const P8_FAIL_ERROR = '가져오기 상태 복구 기록을 저장·확인하지 못했습니다. 기존 기록과 대기 중인 요청은 그대로 보존됩니다(복구 필요).';
+    const EXCLUDED_DAMAGED = 'Excel 제외 상태 기록이 손상된 품목이 있어 이 쇼핑몰 가져오기를 적용하지 않고 보관했습니다. 기록을 복구한 뒤 다시 처리합니다(목록은 바뀌지 않았습니다).';
     const IDENTITY_GROUPS_DAMAGED = '같은 상품 확인 기록(묶음 목록)이 손상되어 이 쇼핑몰 가져오기를 적용하지 않고 보관했습니다. 기록을 복구한 뒤 다시 처리합니다(목록은 바뀌지 않았습니다).';
     const IMPORT_GATE_ERROR = '격리하지 못한 가져오기 상태 기록(또는 손상된 격리 저장소)이 있어 새 가져오기를 적용하지 않고 보관했습니다. 복구를 마친 뒤 자동으로 다시 처리합니다.';
     const P8_TEXT = {
@@ -2102,6 +2103,9 @@
           const openIds = openItemIdsOf(draft, all, op.mall);
           // Codex M-D3P1-5: 같은 쇼핑몰의 열린 S1 상세 groups 가 손상이면 대응 관련 품목을 판독할 수 없다 — 효과·완료 기록 없이 요청 보존(requestOnly, 기존 결과 형식)
           if (openIds.damaged) return { status: 'error', requestOnly: true, error: IDENTITY_GROUPS_DAMAGED, requestId: id };
+          // Codex 81e2fbb M-81-1: 이 쇼핑몰에 Excel 제외 상태가 손상된 품목이 있으면 그 품목의 대응·제외 여부를 판단할 수 없어 같은 상품이 중복 추가될 수 있다 —
+          //  groups 손상과 같이 효과·완료 기록 없이 요청 보존(requestOnly, 기존 결과 형식). 다른 쇼핑몰의 손상 값은 막지 않는다.
+          if (draft.items.some(item => item.source === op.mall && item.excluded !== undefined && !U().isExcludedRecord(item.excluded))) return { status: 'error', requestOnly: true, error: EXCLUDED_DAMAGED, requestId: id };
           outcome = reconcileImport(draft, op, seq, provenance, openIds);
           if (outcome.groups.length) {
             identityPlan = planIdentityGeneration({ all, draft, op, h, reviewId: id, body: identityBodyOf(op, outcome.groups) });
