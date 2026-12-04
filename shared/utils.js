@@ -68,6 +68,8 @@
     const extracted = metaCopy(item.extracted);
     if (origin) normalized.origin = origin;
     if (extracted) normalized.extracted = extracted;
+    // P2-2d3 2차(결정 ③ B·§13-17): Excel 제외 상태 { reason:'unchecked', since, requestId } — 조정자만 쓰고 정규화(편집기 저장 포함)에서 그대로 보존
+    if (item.excluded && typeof item.excluded === 'object' && !Array.isArray(item.excluded)) normalized.excluded = metaCopy(item.excluded);
     return normalized;
   };
 
@@ -80,8 +82,9 @@
     const errors = [];
     const warnings = [];
     const issues = [];
-    if (!items.length) errors.push('품목이 없습니다.');
+    if (!items.filter(item => !item.excluded).length) errors.push('품목이 없습니다.');
     items.forEach((item, index) => {
+      if (item.excluded) return; // §13-17: Excel 제외 품목은 출력하지 않으므로 출력 검사 대상 아님
       const row = `${index + 1}행`;
       if (!item.name) errors.push(`${row}: 품명을 입력하세요.`);
       if (isShipping(item)) {
@@ -115,7 +118,7 @@
   // 에듀파인 업로드 행 (열 순서·형식은 v1.1.1 그대로: 내용 / 규격 / 단위 / 수량 / 예상단가)
   //  - 미확인(unknown)·무료(free) 배송비는 금액이 없으므로 행을 만들지 않는다 (0원으로 확정하지 않음).
   const exportRows = rawItems => {
-    const items = (rawItems || []).map(normalizeItem).filter(item => !isShipping(item) || item.shipping.status === 'paid');
+    const items = (rawItems || []).map(normalizeItem).filter(item => !item.excluded && (!isShipping(item) || item.shipping.status === 'paid')); // §13-17: 제외 품목은 Excel 행에서 뺀다(5열 불변)
     return [
       ['내용', '규격', '단위', '수량', '예상단가'],
       ...items.map(item => [cleanName(item.name), item.option, '', item.quantity, item.unitPrice])
@@ -1040,7 +1043,8 @@
     name: v => typeof v === 'string',
     quantity: v => Number.isInteger(v) && v >= 0,
     quantityStatus: v => v === '' || v === 'unknown',
-    totalPrice: v => Number.isInteger(v) && v >= 0
+    totalPrice: v => Number.isInteger(v) && v >= 0,
+    shipping: v => SHIPPING_STATUSES.includes(v) // 배송비 행 상태(결정 ④ B·§14-7-26 7절 S2 필드 shipping)
   };
   const IMPORT_UPDATE_KEYS = ['itemId', 'kind', 'fields', 'observed', 'currentRev'];
   function isImportUpdateEntry(entry) {
@@ -1071,7 +1075,7 @@
     // B②-R(B2-N1): 같은 itemId 가 두 번 이상이면 값이 같아도 손상(첫/마지막 항목 임의 선택 금지)
     const itemIds = value.conflict.items.map(entry => entry?.itemId);
     if (new Set(itemIds).size !== itemIds.length) return false;
-    return value.conflict.items.every(entry => isPlainObject(entry) && typeof entry.itemId === 'string' && Boolean(entry.itemId) && CONFLICT_ENTRY_KINDS.includes(entry.kind)
+    return value.conflict.items.every(entry => (isPlainObject(entry) && entry.kind === 'import-update') ? isImportUpdateEntry(entry) : isPlainObject(entry) && typeof entry.itemId === 'string' && Boolean(entry.itemId) && CONFLICT_ENTRY_KINDS.includes(entry.kind)
       && optionalObject(entry.current) && optionalObject(entry.incoming)
       && (entry.current === undefined || entry.current === null || isRestorableItem(entry.current, entry.itemId)));
   }

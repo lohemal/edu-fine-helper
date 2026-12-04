@@ -176,7 +176,7 @@ function renderConflictDialog() {
     return;
   }
   $('conflictSummary').innerHTML = `<p>${escapeHtml(sourceLabel(record))}에서 저장하려던 값이 그사이 다른 창에서 바뀐 품목과 겹쳤습니다(${record.items.length}개 품목). 품목마다 남길 값을 고르세요. 고르지 않은 값은 백업에 남습니다.</p>${conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : ''}`;
-  $('conflictBody').innerHTML = record.items.map((entry, index) => `<fieldset data-item="${escapeHtml(entry.itemId)}">
+  $('conflictBody').innerHTML = record.items.map((entry, index) => entry.kind === 'import-update' ? s2Fieldset(entry, index) : `<fieldset data-item="${escapeHtml(entry.itemId)}">
       <legend>${escapeHtml((entry.incoming || entry.current || {}).name || '품목')}${entry.kind === 'import-replace' ? ' — 다시 가져오기에서 교체 대상' : ''}</legend>
       <label><input type="radio" name="conflict-${index}" value="incoming"> ${escapeHtml(sourceLabel(record))}에서 저장하려던 값: ${escapeHtml(describeItem(entry.incoming))}</label>
       <label><input type="radio" name="conflict-${index}" value="current"> 현재 목록 값: ${escapeHtml(describeItem(entry.current))}</label>
@@ -208,21 +208,52 @@ async function resolveCurrent(choices) {
   if (!conflictMessage && conflictList.length) showSyncNotice(`충돌 1건을 해결했습니다. 남은 충돌 ${conflictList.length}건을 계속 확인해 주세요.`);
   else if (!conflictMessage) showSyncNotice('모든 저장 충돌을 해결했습니다. 해결 전 값은 충돌별 백업(draftBackup:*)에 보관됩니다.');
 }
+// P2-2d3 2차(§13-8 S2, 결정 ② A): 장바구니 값과 직접 고친 값이 다른 필드마다 기준·현재·장바구니 값과 라디오(필드별 선택).
+//  quantityStatus 는 quantity 와, shipping(배송비 상태)은 totalPrice 와 한 묶음(조정자 s2ChoiceKeys 와 같은 규칙).
+const S2_UNIT_OF = { quantityStatus: 'quantity', shipping: 'totalPrice' };
+const S2_LABEL = { name: '품명', quantity: '수량', quantityStatus: '수량 상태', totalPrice: '총금액', shipping: '배송비 상태' };
+const s2ChoiceKeys = fields => Object.keys(fields || {}).filter(field => !(S2_UNIT_OF[field] && Object.prototype.hasOwnProperty.call(fields, S2_UNIT_OF[field])));
+const s2Value = (field, value) => {
+  if (value === null || value === undefined) return '없음(이전 버전 품목 — 기준값 없음)';
+  if (field === 'totalPrice') return HelperUtils.won(value);
+  if (field === 'quantityStatus') return value === 'unknown' ? '확인 필요' : '확인됨';
+  if (field === 'shipping') return ({ paid: '유료', free: '무료배송', unknown: '미확인' })[value] || String(value);
+  return String(value);
+};
+function s2Fieldset(entry, index) {
+  const item = (draft?.items || []).find(candidate => candidate.id === entry.itemId);
+  const rows = s2ChoiceKeys(entry.fields).map(field => {
+    const value = entry.fields[field];
+    return `<div class="s2-field" data-s2-field="${escapeHtml(field)}"><p><b>${escapeHtml(S2_LABEL[field] || field)}</b> · 기준(마지막으로 반영한 장바구니 값): ${escapeHtml(s2Value(field, value.base))}</p>
+      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="current"> 현재 목록 값(직접 고친 값): ${escapeHtml(s2Value(field, value.current))}</label>
+      <label><input type="radio" name="conflict-${index}-${escapeHtml(field)}" data-field="${escapeHtml(field)}" value="incoming"> 장바구니 값: ${escapeHtml(s2Value(field, value.incoming))}</label></div>`;
+  }).join('');
+  return `<fieldset data-item="${escapeHtml(entry.itemId)}" data-kind="import-update"><legend>${escapeHtml(item?.name || '품목')} — 장바구니 값과 직접 고친 값이 다름</legend>${rows}</fieldset>`;
+}
 function choicesFor(value) {
   const record = conflictList[0];
   if (!Array.isArray(record?.items)) return { all: value };
-  return Object.fromEntries(record.items.map(entry => [entry.itemId, value]));
+  return Object.fromEntries(record.items.map(entry => [entry.itemId, entry.kind === 'import-update' ? Object.fromEntries(s2ChoiceKeys(entry.fields).map(field => [field, value])) : value]));
 }
 $('conflictApply').addEventListener('click', () => {
   const record = conflictList[0];
   if (!record) return;
   if (!Array.isArray(record.items)) { conflictMessage = '이전 형식 기록은 아래 두 버튼 중 하나를 선택해 주세요.'; return renderConflictDialog(); }
   const choices = {};
+  let incomplete = false;
   for (const fieldset of $('conflictBody').querySelectorAll('fieldset')) {
+    if (fieldset.dataset.kind === 'import-update') {
+      const entry = record.items.find(candidate => candidate.itemId === fieldset.dataset.item);
+      const picked = {};
+      for (const input of fieldset.querySelectorAll('input[type=radio][data-field]:checked')) picked[input.dataset.field] = input.value;
+      if (!entry || s2ChoiceKeys(entry.fields).some(field => !picked[field])) { incomplete = true; continue; }
+      choices[fieldset.dataset.item] = picked;
+      continue;
+    }
     const checked = fieldset.querySelector('input[type=radio]:checked');
     if (checked) choices[fieldset.dataset.item] = checked.value;
   }
-  if (Object.keys(choices).length < record.items.length) {
+  if (incomplete || Object.keys(choices).length < record.items.length) {
     conflictMessage = '모든 품목마다 남길 값을 선택해 주세요. 선택하기 전에는 어느 쪽도 버리지 않습니다.';
     return renderConflictDialog();
   }
@@ -297,6 +328,7 @@ function decorateRow(tr, index) {
   if (shippingUnknown) badges.push(`<span class="badge warn">배송비 확인 필요</span><span class="hint">${escapeHtml(groupLabel(item))}</span>`);
   else if (shippingFree) badges.push(`<span class="badge ok">${item.shipping.confirmedByUser ? '무료배송 확인됨' : '무료배송'}</span><span class="hint">${escapeHtml(groupLabel(item))} · Excel 미포함</span>`);
   else if (shipping && item.shipping.confirmedByUser) badges.push('<span class="badge ok">배송비 확인됨</span>');
+  if (item.excluded) badges.push('<span class="badge warn" title="장바구니에서 체크 해제된 상품입니다. 목록에는 남아 있지만 Excel 에는 넣지 않습니다. 필요 없으면 삭제하세요.">Excel 제외(체크 해제)</span>'); // §13-17
   if (item.quantityStatus === 'unknown') badges.push('<span class="badge error">수량 확인 필요</span>');
   if (isGmarketRow(item)) badges.push('<span class="badge warn" title="할인 적용 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 대조해 주세요">G마켓 값 재확인</span>');
   const rounding = issues.find(issue => issue.type === 'rounding');
