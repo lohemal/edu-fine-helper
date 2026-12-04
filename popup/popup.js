@@ -98,7 +98,11 @@ function terminalMessage(result, delayed = false) {
     const updated = Number.isInteger(result.updated) ? result.updated : 0;
     if (added + updated === 0 && result.held > 0) return { done: true, error: true, text: `저장하지 않음(같은 상품 확인 필요): 가져온 품목 ${result.held}개가 목록의 품목과 같은 상품인지 확인이 필요해 목록에 넣지 않았습니다. 편집기에서 확인해 주세요.` };
     const conflicts = (result.conflicts || []).length;
-    return { done: true, error: false, text: `가져온 품목 중 ${added}개를 추가하고 ${updated}개를 갱신했습니다.`
+    // 추가한 품목이 있으면 기존 성공 문구("N개 품목을 저장했습니다")를 유지하고 갱신 수·확인 안내를 덧붙인다(추가 0 이면 갱신 문구만)
+    const head = added > 0
+      ? `${added}개 품목을 저장했습니다${result.skipped ? ` (중복 ${result.skipped}개 제외)` : ''}.${updated ? ` 기존 품목 ${updated}개를 갱신했습니다.` : ''}`
+      : `기존 품목 ${updated}개를 갱신했습니다.`;
+    return { done: true, error: false, text: head
       + (result.held ? ` 같은 상품인지 확인이 필요한 ${result.held}개는 목록에 넣지 않았습니다.` : '')
       + ' 장바구니와의 대응 확인이 필요한 품목이 있어 지우거나 바꾸지 않고 보관했습니다. 편집기에서 확인해 주세요.'
       + (conflicts ? ` 값 확인이 필요한 품목 ${conflicts}개도 편집기에서 확인해 주세요.` : '') };
