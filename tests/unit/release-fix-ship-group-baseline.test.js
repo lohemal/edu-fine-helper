@@ -159,7 +159,7 @@ test('SHIPGRP-REIMPORT-UNRESOLVED: S2 를 풀기 전에 같은 그룹 B 장바�
   assert.equal((await resolve(storage, DS, s1.id, pairs, leftovers)).status, 'applied');
   await importCart(storage, DS, groupB(), 'groupB-again');
   const records = s2Of(storage, id);
-  assert.ok(records.length >= 1, 'S2 가 없어짐');
+  assert.equal(records.length, 1, `열린 S2 ${records.length}건(S2-SI2: 품목당 하나)`);
   for (const record of records) for (const entry of record.items.filter(e => e.itemId === id)) {
     assert.equal(entry.fields.totalPrice.base, null, `잘못된 기준 ${JSON.stringify(entry.fields.totalPrice)}`);
     if (entry.fields.shipping) assert.equal(entry.fields.shipping.base, null);
