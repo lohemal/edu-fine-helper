@@ -461,3 +461,52 @@ test('REAL11-9 v1.1.2 → v1.2.0 업데이트(실제 구조): 상품 legacy S1, 
   assert.ok(!s1Groups(storage).some(g => g.reason === 'shipping-group'), '배송비 S1 재발');
   assert.equal(shipsOf(storage).length, 5);
 });
+
+// ---------------------------------------------------------------- 10. 결정 3(사용자 승인 2026-12-05) — 유료 배송비 사용자 수정 뒤 재가져오기
+//  첫 재가져오기에서 기준 없는(base:null) S2 정확히 1건 → [현재 목록 값] 선택 → 같은 장바구니 2회 이상 재가져오기에서 S1·S2 없음, 사용자 값 유지,
+//  Excel: 유료 영역 배송비는 사용자 값 반영, 무료 후보 unknown 행은 제외.
+test('REAL11-10 결정 3: 유료 배송비 사용자 수정 → 첫 재가져오기 S2 1회(base null) → [현재 목록 값] → 같은 장바구니 3회 S1·S2 없음·값 유지·Excel 금액 정확', async () => {
+  const { storage, DS } = await fresh();
+  const [shipA] = shipOfSeller(storage, paidSeller(FEES.A));
+  const [shipF] = shipOfSeller(storage, freeSeller([R.p7]));
+  assert.equal(shipF.shipping.status, 'unknown', '전제: 무료 후보 unknown');
+  await edit(storage, DS, shipA.id, { totalPrice: 3300, shipping: { ...shipA.shipping, status: 'paid', confirmedByUser: true } });
+  assert.deepEqual(openConflictIds(storage), [], '전제: 편집 직후 S2 없음');
+  await importCart(storage, DS, standardCart(), 'first-again');
+  const records = conflictRecords(storage);
+  assert.equal(records.length, 1, '첫 재가져오기 S2 기록 수');
+  assert.equal(openConflictIds(storage).length, 1, '열린 S2 수');
+  assert.equal(records[0].items.length, 1, 'S2 항목 수');
+  assert.equal(records[0].items[0].itemId, shipA.id, 'S2 대상');
+  assert.deepEqual(records[0].items[0].fields.totalPrice, { base: null, current: 3300, incoming: 3000 }, 'base:null S2');
+  assert.deepEqual(s1Groups(storage), [], '첫 재가져오기 S1');
+  assert.equal(itemOf(storage, shipA.id).totalPrice, 3300, '고르기 전에 덮어씀');
+  assert.equal((await excelRows(storage)).length, 0, 'S2 미해결인데 Excel');
+  assert.equal((await resolveS2(storage, DS, records[0], { [shipA.id]: { totalPrice: 'current' } })).status, 'applied');
+  assert.deepEqual(openConflictIds(storage), [], '해결 뒤 S2 남음');
+  for (const tag of ['repeat1', 'repeat2', 'repeat3']) {
+    await importCart(storage, DS, standardCart(), tag);
+    assert.deepEqual(openConflictIds(storage), [], `${tag}: S2 재발`);
+    assert.deepEqual(s1Groups(storage), [], `${tag}: S1`);
+    const after = itemOf(storage, shipA.id);
+    assert.deepEqual([after.totalPrice, after.shipping.status, after.shipping.confirmedByUser], [3300, 'paid', true], `${tag}: 사용자 값`);
+    assert.equal(after.extracted?.totalPrice, 3000, `${tag}: 관측 기준선`);
+  }
+  assert.equal(shipsOf(storage).length, 5, '배송비 행 중복');
+  // 무료 후보 unknown 행이 있으므로 편집기는 미확인 배송비 확인 창을 띄운다 — 경고(1건) 확인 뒤 [그대로 내보내기]
+  const { openEditor } = require('./helpers/editor-page');
+  const editor = await openEditor(storage);
+  editor.click(editor.$('exportBtn'));
+  await waitFor(() => editor.$('exportDialog').open, 3000);
+  assert.equal(editor.$('exportDialog').open, true, '미확인 배송비 확인 창 없음');
+  assert.match(editor.$('exportBody').textContent, /미확인 배송비 1건/, '미확인 배송비 경고 건수');
+  editor.click(editor.$('exportAnyway'));
+  await waitFor(() => editor.calls.files.length > 0, 3000);
+  const files = editor.calls.files.slice();
+  editor.close();
+  assert.equal(files.length, 1, 'Excel 생성 안 됨');
+  const shipRows = files[0].rows.filter(row => row[0] === '배송비').map(row => row[4]).sort((a, b) => a - b);
+  assert.deepEqual(shipRows, [2500, 3300, 3500, 4000], 'Excel 배송비: 유료 영역 4(사용자 값 3,300 반영), 무료 후보 unknown 제외');
+  const productRows = files[0].rows.filter(row => row[0] !== '배송비' && row[0] !== '내용');
+  assert.equal(productRows.length, 6, 'Excel 상품 행(체크 해제 1 제외)');
+});
