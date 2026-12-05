@@ -1862,6 +1862,22 @@
         const current = draft.items.find(item => item.id === itemId);
         if (leftovers[itemId] === 'exclude' && current && U().isShippingLike(current)) return invalid();
       }
+      // M-SHIP-AMBIG(사용자 승인 2026-12-05): v1.1.2 배송비 행에는 판매자 근거가 없다. 그 행이 후보인 묶음마다 —
+      //  ① 이전 배송비 행과의 명시 짝은 그 묶음의 이전 배송비 행이 정확히 1개이고 새 배송비 행도 정확히 1개일 때만(개수 일치는 같은 판매자 증거가 아니므로 자동 짝 없음).
+      //  ② 새 배송비 행이 있는 묶음에서 이전 배송비 행 유지(keep)는 새 행 추가와 함께 이중 청구가 되므로 거부 — 허용 해결은 1:1 짝 또는 새 배송비 추가 + 이전 행 삭제(백업).
+      //  어긋나면 identity-pairs-invalid(효과 없음). 새 배송비가 없는 묶음(removal-unconfirmed)의 유지·삭제는 기존 규칙.
+      const legacyShip = itemId => {
+        const now = draft.items.find(item => item.id === itemId);
+        return U().isLegacyShippingRow(now ?? candidates.find(c => c.itemId === itemId)?.current);
+      };
+      for (const [groupIndex, group] of groups.entries()) {
+        const legacyIds = group.candidates.map(c => c.itemId).filter(legacyShip);
+        if (!legacyIds.length) continue;
+        const shipIndexes = incoming.map((item, index) => index).filter(index => incomingGroup[index] === groupIndex && U().isShipping(incoming[index]));
+        const oneToOne = legacyIds.length === 1 && shipIndexes.length === 1;
+        if (indexes.some(index => legacyIds.includes(pairs[index])) && !oneToOne) return invalid();
+        if (shipIndexes.length && legacyIds.some(itemId => leftovers[itemId] === 'keep')) return invalid();
+      }
       // stale: 후보 품목의 현재 rev(없으면 null)가 기록과 다르면 기록을 최신 후보로 새 세대 → stale-review(효과 0)
       const revNow = itemId => { const current = draft.items.find(item => item.id === itemId); return current ? revOf(draft, itemId) : null; };
       if (candidates.some(c => revNow(c.itemId) !== (c.currentRev ?? null))) {

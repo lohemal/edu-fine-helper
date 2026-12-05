@@ -162,6 +162,11 @@ function renderIdentityPanel(record) {
     + legacyHoldGuidanceFor(record)
     + (record.reason !== 'observation-out-of-order' && record.recordDigest ? s1PairForm(record) : '');
 }
+// M-SHIP-AMBIG(사용자 승인 2026-12-05): 이전 버전 배송비 행 안내 문구·새 배송비 행의 판매자·금액 근거(추출기 sellerKey·shipping.evidence — 판매자 이름은 추출하지 않음)
+const LEGACY_SHIP_NOTICE = '이전 버전의 배송비에는 판매자 정보가 없어 새 배송비와 정확하게 연결할 수 없습니다.';
+const LEGACY_SHIP_AMBIG = '이 묶음은 배송비가 여러 개라 짝을 지정할 수 없습니다. 새 배송비를 추가하고 이전 배송비 행을 삭제해 주세요(필요하면 추가된 행의 금액을 직접 고치세요).';
+const LEGACY_SHIP_DELETE = '이전 배송비 행을 삭제하면 그 행(직접 고친 금액 포함)은 백업에 남지만 새 배송비 행에 자동으로 적용하지 않습니다.';
+const shippingBasis = item => ` · 판매자 ${item.shipping?.sellerKey || item.sellerKey || '확인 불가'} · 금액 근거 ${item.shipping?.evidence || '없음'}`;
 // M-SI2-2(사용자 승인 2026-12-04): 묶음 목록 S1 — 묶음마다 구역(사유·보류 값·현재 값·짝 선택). 짝 선택지는 그 묶음의 같은 종류 후보만, 순번은 기록의 전역 순번.
 function renderIdentityGroups(record) {
   $('conflictSummary').innerHTML = `<p><b>같은 상품 확인 필요</b> · ${escapeHtml(record.mall)} · ${escapeHtml(s1ReasonText(record))}.</p>`
@@ -172,12 +177,19 @@ function renderIdentityGroups(record) {
   const canPair = Boolean(record.recordDigest);
   const seen = new Set();
   const sections = record.groups.map((group, groupIndex) => {
-    const incoming = group.incoming.map(({ index, item }) => `<li data-incoming="${index}">${escapeHtml(describeItem(item))}</li>`).join('');
+    // M-SHIP-AMBIG(사용자 승인 2026-12-05): 이전 버전 배송비 행(판매자 근거 없음)은 이전 1개·새 배송비 1개 묶음에서만 짝 선택지, 새 배송비가 있으면 유지 선택지 없음(이중 청구)
+    const legacyShipIds = new Set(group.candidates.filter(c => HelperUtils.isLegacyShippingRow(c.current)).map(c => c.itemId));
+    const incomingShips = group.incoming.filter(({ item }) => HelperUtils.isShipping(item)).length;
+    const oneToOne = legacyShipIds.size === 1 && incomingShips === 1;
+    const pairable = c => !legacyShipIds.has(c.itemId) || oneToOne;
+    const describeIncoming = item => describeItem(item) + (HelperUtils.isShipping(item) && legacyShipIds.size ? shippingBasis(item) : '');
+    const incoming = group.incoming.map(({ index, item }) => `<li data-incoming="${index}">${escapeHtml(describeIncoming(item))}</li>`).join('');
     const current = group.candidates.map(entry => `<li data-candidate="${escapeHtml(entry.itemId)}">${escapeHtml(describeItem(entry.current))}</li>`).join('');
-    const pairRows = canPair ? group.incoming.map(({ index, item }) => `<p><label>보류된 ${index + 1}: ${escapeHtml(describeItem(item))} → <select data-pair="${index}"><option value="">선택</option>${group.candidates.filter(c => isShip(c.current) === isShip(item)).map(c => `<option value="${escapeHtml(c.itemId)}">같은 상품: ${escapeHtml(describeItem(c.current))}</option>`).join('')}<option value="new">새 품목으로 추가</option></select></label></p>`).join('') : '';
-    const leftRows = canPair ? group.candidates.filter(c => !seen.has(c.itemId) && seen.add(c.itemId)).map(c => `<p><label>목록 품목 ${escapeHtml(describeItem(c.current))} — 짝이 없으면: <select data-leftover="${escapeHtml(c.itemId)}"><option value="">선택</option><option value="keep">그대로 유지</option>${isShip(c.current) ? '' : '<option value="exclude">Excel 에서 제외</option>'}<option value="delete">삭제(백업 보관)</option></select></label></p>`).join('') : '';
+    const pairRows = canPair ? group.incoming.map(({ index, item }) => `<p><label>보류된 ${index + 1}: ${escapeHtml(describeIncoming(item))} → <select data-pair="${index}"><option value="">선택</option>${group.candidates.filter(c => isShip(c.current) === isShip(item) && pairable(c)).map(c => `<option value="${escapeHtml(c.itemId)}">같은 상품: ${escapeHtml(describeItem(c.current))}</option>`).join('')}<option value="new">새 품목으로 추가</option></select></label></p>`).join('') : '';
+    const leftRows = canPair ? group.candidates.filter(c => !seen.has(c.itemId) && seen.add(c.itemId)).map(c => `<p><label>목록 품목 ${escapeHtml(describeItem(c.current))} — 짝이 없으면: <select data-leftover="${escapeHtml(c.itemId)}"><option value="">선택</option>${legacyShipIds.has(c.itemId) && incomingShips ? '' : '<option value="keep">그대로 유지</option>'}${isShip(c.current) ? '' : '<option value="exclude">Excel 에서 제외</option>'}<option value="delete">삭제(백업 보관)</option></select></label></p>`).join('') : '';
+    const shipNote = legacyShipIds.size ? `<p class="note" data-notice="legacy-shipping">${escapeHtml(LEGACY_SHIP_NOTICE)}${incomingShips && !oneToOne ? ` ${escapeHtml(LEGACY_SHIP_AMBIG)}` : ''} ${escapeHtml(LEGACY_SHIP_DELETE)}</p>` : '';
     return `<section data-section="s1-group" data-group="${groupIndex}"><h3>묶음 ${groupIndex + 1}: ${escapeHtml(S1_REASON_TEXT[group.reason] || S1_REASON_FALLBACK)}</h3>`
-      + `<p>보류된 장바구니 값(${group.incoming.length}개)</p><ul>${incoming || '<li>없음</li>'}</ul><p>현재 목록 값(${group.candidates.length}개)</p><ul>${current || '<li>없음</li>'}</ul>${pairRows}${leftRows}</section>`;
+      + `${shipNote}<p>보류된 장바구니 값(${group.incoming.length}개)</p><ul>${incoming || '<li>없음</li>'}</ul><p>현재 목록 값(${group.candidates.length}개)</p><ul>${current || '<li>없음</li>'}</ul>${pairRows}${leftRows}</section>`;
   });
   $('conflictBody').innerHTML = sections.join('')
     + (canPair ? `<div class="dialog-actions" id="identityActions" data-review="${escapeHtml(record.reviewId)}"><button type="button" class="primary" data-action="s1-resolve" data-review="${escapeHtml(record.reviewId)}" data-gen="${escapeHtml(record.gen)}" data-digest="${escapeHtml(record.recordDigest)}">선택한 대로 적용</button></div>` : '');
@@ -206,6 +218,9 @@ async function resolveS1(button) {
     leftovers[select.dataset.leftover] = select.value;
   }
   const deletes = Object.values(leftovers).filter(value => value === 'delete').length;
+  // M-SHIP-AMBIG: 이전 버전 배송비 행 삭제는 따로 명시 확인(백업 보존·새 행에 자동 적용하지 않음 안내)
+  const legacyShipDeletes = Object.entries(leftovers).filter(([itemId, value]) => value === 'delete' && (shown.candidates || []).some(c => c.itemId === itemId && HelperUtils.isLegacyShippingRow(c.current))).length;
+  if (legacyShipDeletes && !confirm(`이전 버전 배송비 행 ${legacyShipDeletes}개를 삭제하고 새 배송비 행을 추가합니다. 삭제한 행(직접 고친 금액 포함)은 백업에 남지만 새 배송비 행에 자동으로 적용하지 않습니다. 계속할까요?`)) return;
   if (!confirm(`같은 상품 확인을 이렇게 적용할까요?\n\n같은 상품 ${paired.size}개 · 새 품목 ${Object.values(pairs).filter(v => v === 'new').length}개 · 삭제 ${deletes}개(백업 보관)`)) return;
   if (!confirm('다시 확인합니다: 선택한 대로 목록이 바뀝니다. 사용자가 고친 값은 덮어쓰지 않고, 다르면 별도 확인 항목으로 남습니다. 적용할까요?')) return;
   let fresh;
