@@ -7,7 +7,7 @@
 
 | 항목 | 값 |
 |---|---|
-| 출시 후보 | **`integ/p0-final-candidate` = `d8774be`** (d8774be4763cb84e2fedd16d3b37e2620123a1f7, `integ/v120-merge` 의 d8774be 로 fast-forward). 합성 범위 Codex PASS·Chrome R6 PASS(2절). **실제 11번가 G0(R1)·업데이트 경로 사용자 확인(R8)·사용자 출시 승인 대기** |
+| 출시 후보 | **`integ/p0-final-candidate` = `d8774be`** (d8774be4763cb84e2fedd16d3b37e2620123a1f7, `integ/v120-merge` 의 d8774be 로 fast-forward). 합성 범위 Codex PASS·Chrome R6 PASS(2절). **실제 11번가 G0-A 새 설치(R1-A)·G0-B 실제 업데이트(R1-B)·합성 업데이트 경로 사용자 확인(R8)·사용자 출시 승인 대기** |
 | 보존 백업 브랜치 | `integ/p0-final-candidate-5d9b2df`(= 이전 후보 5d9b2df), `integ/p0-final-candidate-483341b`, `integ/p0-final-candidate-cac3b96` — 움직이지 않는다 |
 | 이전 후보 | `5d9b2df` (5d9b2dfe663a335c463bc7089124eee121bea0d0) — 백업 브랜치 `integ/p0-final-candidate-5d9b2df` 에 남아 있다 |
 | 병합한 줄기 | 배포 v1.1.2(태그 `v1.1.2` = `b51263b`), 핫픽스 C안(`monmi0817-tech/hotfix-v112-gmarket-block` = `07859fb`). 둘 다 이력 보존 병합(--no-ff)으로 조상이 되었다 |
@@ -32,7 +32,7 @@
 | **Codex — S2-SI2(d8774be)** | **PASS(요청된 합성·정적·커밋 시험 범위), 출시 차단 High 0·Medium 0** | S2-OPEN-DUP-1 해소, 문서·구현 일치, R6 증거 판독(빌드 해시 독립 재생성 일치). Low 4건(4절). 실제 11번가는 판단 범위 밖 |
 | Codex — 공정 Medium(시험한 빌드 증명) | **충족(d8774be)** | Codex 가 `git archive d8774be` 로 tar 를 다시 만들어 R6 tar SHA-256 과 같음을 확인했다 |
 
-**미검증:** 실제 11번가 사이트에서 추출기 전체를 돌린 검증은 아직 없다(G0 최종 점검 대기, 5절 R1). 사람이 일반 Chrome 에서 v1.1.2 설치본을 1.2.0 으로 교체하고 다시 로드(↻)하는 업데이트도 아직 확인하지 않았다(합성 시험·CDP 제어 격리 Chrome 만 있음, 5절 R8·6절).
+**미검증:** 실제 11번가 사이트에서 추출기 전체를 돌린 검증은 아직 없다(G0-A, 5절 R1-A). 실제 장바구니 데이터로 v1.1.2 → 1.2.0 업데이트와 이전 버전 배송비 승계를 확인한 적도 없다(G0-B, R1-B). 사람이 일반 Chrome 에서 합성 데이터로 교체·다시 로드(↻)하는 업데이트도 아직 확인하지 않았다(R8). 지금까지는 합성 시험·CDP 제어 격리 Chrome 결과만 있다(6절).
 
 ## 3. 이번 출시에서 제외하는 기능
 
@@ -173,11 +173,12 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 
 | # | 조건 | 상태 |
 |---|---|---|
-| R1 | **실제 11번가 G0 최종 점검.** 사용자가 직접 한다. 절차: `docs/release-gate/2026-12-05-g0-11st-final-checklist.md` (대상 빌드: `integ/p0-final-candidate` = d8774be) | **미검증** |
+| R1-A | **G0-A 새 설치 — 실제 11번가.** 점검 전용 프로필에 d8774be 를 새로 설치해 실제 장바구니의 행·판매자·배송 그룹·수량·금액, 팝업 → 저장 → 편집 → Excel, G마켓 차단을 사용자가 직접 확인한다. 절차: `docs/release-gate/2026-12-05-g0-11st-final-checklist.md` "G0-A" | **미검증** |
+| R1-B | **G0-B 실제 업데이트 — 실제 11번가.** 별도 전용 프로필에서 v1.1.2(배포 ZIP 또는 태그 `v1.1.2`)로 실제 장바구니를 가져와 편집한 뒤, 같은 폴더를 d8774be 로 교체·↻ 하고 ID·데이터·사용자 수정 보존, 이전 버전 배송비 승계(1:1 명시 짝·모호하면 결정 A·이중 청구/오결속 없음), S1/S2, 해결 뒤 Excel 을 사용자가 직접 확인한다. 절차: 같은 문서 "G0-B" | **미검증** |
 | R2 | **Codex 검증 — 병합 결과·시험 조정·Fix 1·2·배송비 수정(L-SHIP-NAME·M-SHIP-REPEAT·M-SHIP-AMBIG·GROUP-1)·S2-SI2** | **완료(d8774be)** — Codex PASS(합성·정적·커밋 시험 범위), 출시 차단 High 0·Medium 0. 남은 Low 는 4-1절. 실제 11번가는 판단 범위 밖 |
 | R3 | **격리 합성 Chrome 실행을 후보 빌드로 다시 수행** | **완료(d8774be)** — Chrome R6 PASS(`ok:false` 0, 2절). 합성 장바구니·CDP 제어 Chrome 범위 |
 | R7 | **배송비 수정 결과 확인**(M-SHIP-REPEAT·M-SHIP-AMBIG·GROUP-1·S2-OPEN-DUP-1 해소, AMBIG 선택지 B 결정) | **완료(d8774be)** — Codex 판정으로 해소 확인. 선택지 B 는 이번 출시에서 제공하지 않음(사용자 조건부 승인, 4절) |
-| R8 | **v1.1.2 → v1.2.0 업데이트 경로 사용자 확인**(점검 전용 Chrome 프로필·합성 데이터, 실제 UI 설치와 일반 Chrome 의 ↻). 절차: `docs/release-gate/2026-12-05-update-path-plan.md` | **미실행** |
+| R8 | **v1.1.2 → v1.2.0 업데이트 경로 사용자 확인 — 합성 데이터**(점검 전용 Chrome 프로필, 직접 추가 4행, 실제 UI 설치와 일반 Chrome 의 ↻). **일반 사용자 데이터 보존**을 본다. 실제 배송비 승계는 R1-B 가 맡으며 서로 갈음하지 않는다. 절차: `docs/release-gate/2026-12-05-update-path-plan.md` | **미실행** |
 | R4 | push·병합·출시는 각각 **별도 사용자 승인** | 미승인 |
 | R5 | **G마켓 가져오기 비활성 유지.** `popup/popup.js:8-15` `MALL_IMPORT_POLICY` 'G마켓' = `blocked`. 해제는 별도 승인 사항이다. | 유지 중(시험 `v120-integration` D·`p2-safety-gmarket-block`, Chrome R6 팝업) |
 | R6 | **대응표 3절의 시험 9건 제외에 대한 사용자 확인** | 사용자 조건부 승인(2026-12-05) — 대응표 5절 감사. Codex(9bb1b08 판정) CONDITIONAL PASS: 신규 High/Medium 공백 없음, D2 검출력 Low(4-1 #3) |
@@ -197,7 +198,7 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
   - 다시 로드 뒤 `onInstalled`(reason `update`)가 오는지는 실제 Chrome 에서 확인하지 않았다. 오지 않아도 service worker 시작 시 `processPending` 이 같은 일을 한다(`background.js:41`).
   - 이전 버전 파일로 되돌리기는 시험하지 않았다. 1.2.0 이 더한 필드(Excel 제외 표시 등)는 v1.1.2 에서 반영되지 않을 수 있다.
   - **이미 확인한 것(합성·CDP 제어 격리 Chrome R3~R6):** 같은 고정 폴더를 새 빌드로 교체한 뒤 ID 동일, 저장소 구조 동일, 사용자 편집·직접 추가 품목·배송비 사용자 금액 유지, ↻ 클릭 뒤 대기 요청 1회 처리. ↻ 없이 파일 교체·재실행하면 옛 worker 가 남는 현상(Fix-2 안내 대상)도 재현했다.
-  - **확인하지 않은 것:** 사람이 "압축해제된 확장 프로그램을 로드합니다" 로 설치한 일반 Chrome 에서의 교체·↻. 사용자 확인 절차는 `2026-12-05-update-path-plan.md`(R8, 미실행). 그 절차는 쇼핑몰 없이 편집기 직접 추가로만 데이터를 만들므로, **v1.1.2 가 실제 장바구니에서 가져온 품목의 업데이트(이전 버전 품목 S1·v1.1.2 배송비 행)는 사용자 실행 절차로 확인되지 않고 합성 결과로만 뒷받침된다.**
+  - **확인하지 않은 것:** 사람이 "압축해제된 확장 프로그램을 로드합니다" 로 설치한 일반 Chrome 에서의 교체·↻. 사용자 확인 절차는 `2026-12-05-update-path-plan.md`(R8, 미실행). 그 절차는 쇼핑몰 없이 편집기 직접 추가로만 데이터를 만든다. **v1.1.2 가 실제 장바구니에서 가져온 품목의 업데이트(이전 버전 품목 S1·v1.1.2 배송비 행 승계)는 G0-B(R1-B, 사용자 승인 2026-12-05, 미검증)가 맡는다.** G0-B 전까지는 합성 결과로만 뒷받침된다.
 
 ## 7. 커밋(integ/v120-merge → integ/p0-final-candidate, 5d9b2df 이후)
 
@@ -222,12 +223,13 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 | `5a87784`·`35c6d69`·`2cda050` | M-SHIP-BASELINE-GROUP-1 시험 선행(6건 중 4 실패)·구현·문서 |
 | `c4a4db0`·`35fc1d2`·`d8774be` | S2-SI2 시험 선행(14건 중 12 실패)·구현·계약 문서. **d8774be = 출시 후보 `integ/p0-final-candidate`** |
 | (이 문서 커밋) | 후보 d8774be 기준 갱신: G0 점검표, 업데이트 경로 계획(R8), 출시 범위 R 표·남은 Low, 출시 노트 알려진 한계 |
+| (이 문서 커밋) | G0 점검표를 G0-A 새 설치·G0-B 실제 업데이트(사용자 승인 2026-12-05)로 분리, R1 → R1-A·R1-B, 안전 조건·PASS/FAIL/NOT TESTED 판정·시나리오별 중단 규칙·결과 양식, R8 과 상호 참조 |
 
 ## 8. 관련 문서
 
 - `docs/release-gate/2026-12-05-v112-integration-map.md` — v1.1.2·C안 18 커밋 대응표
 - `docs/release-gate/2026-12-04-g0-checklist.md`, `2026-12-04-g0-11st-result.md` — 이전 G0(행 경계 G-R1 PASS)
 - `docs/release-gate/2026-12-04-s1-discard-d3-gate.md` — S1 폐기·d3 결정, 출시 제외 기록(140행)
-- `docs/release-gate/2026-12-05-g0-11st-final-checklist.md` — 이번 최종 실사이트 점검표
+- `docs/release-gate/2026-12-05-g0-11st-final-checklist.md` — 이번 최종 실사이트 점검표(G0-A 새 설치 R1-A, G0-B 실제 업데이트 R1-B)
 - `docs/release-gate/2026-12-05-update-path-plan.md` — v1.1.2 → v1.2.0 업데이트 경로 사용자 확인 계획(합성 데이터, R8)
 - `docs/release-notes/v1.2.0-draft.md` — 사용자용 출시 노트 초안
