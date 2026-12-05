@@ -23,6 +23,8 @@ function row({ seq, product, name, price, seller, extraAnchor = false, qty = 1, 
     </div></div></li>`;
 }
 const seller = (key, rows, fee = '2,500원') => `<div class="s_cart_seller"><ul>${rows.join('')}</ul><div class="delivery"><span>배송비</span> <span id="delivery_fee_sum_${key}">${fee}</span></div></div>`;
+// 시험 전제 보정(2026-12-05 사용자 승인 A군): 실제 11번가처럼 판매자 영역마다 행 밖 판매자 합계(.total_price) 1개 — 기대값·안전 단언 무변경 — cart() 전용(seller() 를 직접 쓰는 다른 시험은 무변경)
+const sellerT = (key, rows, fee = '2,500원') => `<div class="s_cart_seller"><ul>${rows.join('')}</ul><div class="delivery"><span>배송비</span> <span id="delivery_fee_sum_${key}">${fee}</span></div><div class="seller_sum"><span class="total_price"><i class="number">99,999</i>원</span></div></div>`;
 // 판매자 5 · 상품 7 · 줄 번호 링크 10(상품 링크 7 + 비상품 3)
 const ROWS = [
   { seq: 11, product: 9101, name: '[합성] 연필', price: '1,100', seller: 'sa', extraAnchor: true },
@@ -34,7 +36,7 @@ const ROWS = [
   { seq: 51, product: 9501, name: '[합성] 색종이', price: '5,100', seller: 'se' }
 ];
 const cart = (rows = ROWS, wrap = list => list) => page(wrap(['sa', 'sb', 'sc', 'sd', 'se']
-  .map(key => seller(key, rows.filter(r => r.seller === key).map(row)))).join(''));
+  .map(key => sellerT(key, rows.filter(r => r.seller === key).map(row)))).join(''));
 
 test('ROW-11ST 정상: li.s_cart_prd 7행 — 7품목 독립 판독, 행 근거 quantity-controls, complete:true', () => {
   const result = e(cart());

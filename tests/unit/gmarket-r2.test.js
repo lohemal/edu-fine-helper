@@ -1,7 +1,8 @@
 // P1-R2 경계 테스트 — R08 배송 정책/청구액 분리, R09 묶음·개별 혼합, R11 일부 선택과 합계 배송비
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { extract, extractFixture, ELEVENST, shippingOf, productsOf } = require('./helpers/dom');
+const { extract, extractFixture, readFixture, ELEVENST, shippingOf, productsOf } = require('./helpers/dom');
+const { SELLER_TOTAL_HTML, withSellerTotals } = require('./helpers/elevenst-real-cart');
 const { cart } = require('./helpers/gmarket-builder');
 
 const selectedShipping = result => shippingOf(result).filter(item => item.selected);
@@ -66,11 +67,12 @@ test('R08: 11번가 판매자 배송비 요소에 조건 문구가 함께 있으
     <div class="prd_name"><a href="https://www.11st.co.kr/products/1" name="풀" data-log-body='{"basket_sequence":"1"}'>풀</a></div>
     <input class="input_count_modify" name="qty_1" value="1" data-log-body='{"basket_sequence":"1","order_quantity":"1"}'>
     <div id="price_box_s1_sale_price"><i class="number">9,000</i>원</div></li></ul>
-    <div class="delivery"><span id="delivery_fee_sum_s1">3,000원 (5만원 이상 무료)</span></div></div></body></html>`;
+    <div class="delivery"><span id="delivery_fee_sum_s1">3,000원 (5만원 이상 무료)</span></div>${SELLER_TOTAL_HTML}</div></body></html>`;
   const result = extract(html, ELEVENST);
   assert.deepEqual(selectedShipping(result).map(statusAmount), [['unknown', 0]]);
   // 일반 금액만 있는 기존 사례는 그대로 paid
-  assert.deepEqual(selectedShipping(extractFixture('elevenst-E01-underscore-key.html', ELEVENST)).map(statusAmount), [['paid', 2500]]);
+  // 시험 전제 보정(2026-12-05 사용자 승인 A군): 판매자 영역마다 행 밖 판매자 합계(.total_price) 1개 — fixture 는 메모리에서만 보정, 기대값 무변경
+  assert.deepEqual(selectedShipping(extract(withSellerTotals(readFixture('elevenst-E01-underscore-key.html')), ELEVENST)).map(statusAmount), [['paid', 2500]]);
 });
 
 // ---- R09: 묶음배송·개별배송 혼합 ---------------------------------------------------

@@ -81,3 +81,11 @@ function standardSections(over = {}) {
 const standardCart = (over = {}) => cartHtml(standardSections(over));
 
 module.exports = { row, paid, free, cartHtml, standardSections, standardCart, R, FEES, page, sellerTotal };
+
+// 실제 사이트 판매자 주문 합계 구조(G0-A: 판매자 영역마다 행 밖·영역 안 .total_price 1개)를 옛 합성 판매자 영역에 더하는 시험 전제 보정용(2026-12-05 사용자 승인 A군).
+//  금액은 합성 값이며 추출기는 판매자 합계를 금액으로 쓰지 않는다(영역 판정 근거로만 개수를 센다).
+const SELLER_TOTAL_HTML = '<div class="seller_sum"><span class="total_price"><i class="number">99,999</i>원</span></div>';
+// 읽기 전용 fixture(tests/fixtures/elevenst-*.html) 원문을 바꾸지 않고, 메모리에서 각 판매자 배송비 영역(div.delivery) 바로 뒤에 판매자 합계를 넣는다.
+const withSellerTotals = html => html.replace(/(<div class="delivery">[\s\S]*?<\/div>)/g, `$1${SELLER_TOTAL_HTML}`);
+module.exports.SELLER_TOTAL_HTML = SELLER_TOTAL_HTML;
+module.exports.withSellerTotals = withSellerTotals;

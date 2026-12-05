@@ -43,8 +43,9 @@ function eItem({ seq, product, name, price = '3,000', seller = 's1', inner = '',
     <input class="input_count_modify" name="qty_${qtyName ?? seq ?? product}" value="1" data-log-body='${qtyLog}'>
     <div id="price_box_${seller}_sale_price"><i class="number">${price}</i>원</div></li>`;
 }
+// 시험 전제 보정(2026-12-05 사용자 승인 A군): 실제 11번가처럼 판매자 영역마다 행 밖 판매자 합계(.total_price) 1개 — 기대값·안전 단언 무변경
 function eSeller(items, seller = 's1') {
-  return `<div class="seller_box"><ul>${items.join('')}</ul><div class="delivery"><span>배송비</span> <span id="delivery_fee_sum_${seller}">2,500원</span></div></div>`;
+  return `<div class="seller_box"><ul>${items.join('')}</ul><div class="delivery"><span>배송비</span> <span id="delivery_fee_sum_${seller}">2,500원</span></div><div class="seller_sum"><span class="total_price"><i class="number">99,999</i>원</span></div></div>`;
 }
 const eCart = sellers => page(sellers.join(''));
 const eOpt = text => `<div class="prd_option"><span class="option_txt">${text}</span></div>`;
