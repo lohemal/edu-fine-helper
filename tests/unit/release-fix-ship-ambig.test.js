@@ -240,7 +240,8 @@ test('AMBIG-EDITOR: 편집기 — 판매자 정보 없음 안내, 새 배송비�
   assert.match(text, /판매자 s1/, '새 배송비 판매자 근거(s1) 표시 없음');
   assert.match(text, /판매자 s2/);
   assert.match(text, /백업/, '삭제 백업 안내 없음');
-  assert.match(text, /자동으로 (옮기|적용하)지 않/, '삭제 시 새 행에 자동 적용하지 않는다는 안내 없음');
+  // 사용자 승인 문구(2026-12-05)로 기대값 변경: "새 배송비로 교체하면 … 새 행에 자동 반영되지 않습니다 …" (의미 동일 — 새 행에 자동 적용하지 않음)
+  assert.match(text, /새 행에 자동 반영되지 않습니다/, '삭제 시 새 행에 자동 적용하지 않는다는 안내 없음');
   for (const select of editor.$('conflictBody').querySelectorAll('select[data-pair]')) {
     assert.ok(![...select.options].some(o => ctx.legacy.some(l => l.id === o.value)), '모호한데 이전 배송비 짝 선택지');
   }
