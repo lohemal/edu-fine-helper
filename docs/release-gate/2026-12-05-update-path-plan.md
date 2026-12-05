@@ -1,7 +1,7 @@
 # v1.1.2 → v1.2.0 업데이트 경로 사용자 확인 계획 (합성 데이터 전용, 2026-12-05)
 
 > **상태: 미실행.** 아직 아무도 이 절차를 하지 않았다. 출시 게이트 R8(`2026-12-05-release-scope.md` 5절)의 절차다.
-> 대상: 배포 v1.1.2(태그 `v1.1.2` = `b51263b`) → 후보 `integ/p0-final-candidate` = `d8774be`(manifest `1.2.0`).
+> 대상: 배포 v1.1.2(태그 `v1.1.2` = `b51263b`) → 후보 `integ/p0-final-candidate` = `aacb45c`(직전 후보 d8774be 에서 11번가 실제 구조 호환 수정)(manifest `1.2.0`).
 > 이 계획은 **점검 전용 Chrome 프로필**과 **합성 데이터**만 쓴다. 실제 11번가·G마켓 등 쇼핑몰에 접속하지 않는다. 실제 장바구니 점검은 G0(`2026-12-05-g0-11st-final-checklist.md`)가 따로 맡는다.
 
 ## 0. 범위 구분 — R8 과 G0-B 는 다른 시나리오다
@@ -125,7 +125,7 @@
 
 ```text
 git archive --format=zip -o C:\eduf-update-test\v1.1.2.zip v1.1.2
-git archive --format=zip -o C:\eduf-update-test\v1.2.0-d8774be.zip d8774be
+git archive --format=zip -o C:\eduf-update-test\v1.2.0-aacb45c.zip aacb45c
 ```
 
 - 배포 때 받은 v1.1.2 ZIP 이 있으면 그것을 써도 된다. 그때는 압축을 푼 뒤 `manifest.json` 이 바로 보이는 폴더 내용을 X 에 넣는다.
@@ -173,12 +173,12 @@ git archive --format=zip -o C:\eduf-update-test\v1.2.0-d8774be.zip d8774be
 3. **Excel 파일 만들기**를 눌러 파일을 받는다. 파일 이름 끝에 `-before` 를 붙여 작업 폴더에 둔다.
    - 예상: 시트 `품목내역`, 데이터 4행, 행 4 규격 빈칸, 예상단가 = 총금액 ÷ 수량.
 
-### 6단계. Chrome 종료 → 같은 폴더 X 의 내용을 d8774be 로 교체
+### 6단계. Chrome 종료 → 같은 폴더 X 의 내용을 aacb45c 로 교체
 
 1. Chrome 을 **완전히 종료**한다(모든 프로필 창을 닫고, 작업 표시줄 알림 영역에 Chrome 이 남아 있으면 종료).
 2. (선택) 폴더 X 의 v1.1.2 파일을 다른 곳(예: `C:\eduf-update-test\x-v112-copy`)에 복사해 둔다. 되돌리기는 이 계획 범위가 아니다.
 3. 폴더 X **안의 파일·하위 폴더만** 모두 지운다. **폴더 X 자체는 지우거나 이름을 바꾸지 않는다.**
-4. `v1.2.0-d8774be.zip` 을 폴더 X 에 푼다. X 안에 `manifest.json` 이 바로 보여야 한다.
+4. `v1.2.0-aacb45c.zip` 을 폴더 X 에 푼다. X 안에 `manifest.json` 이 바로 보여야 한다.
 5. 경로가 3단계 때와 글자 하나까지 같은지 본다.
 
 ### 7단계. Chrome 다시 열기 → ↻(방법 a)
@@ -207,7 +207,7 @@ git archive --format=zip -o C:\eduf-update-test\v1.2.0-d8774be.zip d8774be
 7·8단계 결과를 건드리지 않도록 **다른 프로필·다른 폴더**에서 한다.
 
 1. 두 번째 점검 프로필을 만들고, 두 번째 고정 폴더 Y(예: `C:\eduf-update-test\ext-b`)로 2~5단계를 반복한다(데이터는 4단계와 같게, 기록도 따로).
-2. 6단계처럼 Chrome 종료 → Y 내용을 d8774be 로 교체.
+2. 6단계처럼 Chrome 종료 → Y 내용을 aacb45c 로 교체.
 3. Chrome 을 열고 두 번째 프로필로 들어간다. **↻ 를 누르지 않는다.**
 4. 확장 카드의 버전 표시를 적는다.
 5. 팝업 → 편집기를 열고 행 1 규격을 `점검` 으로 바꾼다. 30초 기다리며 머리글과 상단 안내를 본다.
@@ -260,7 +260,7 @@ git archive --format=zip -o C:\eduf-update-test\v1.2.0-d8774be.zip d8774be
 개수·예/아니오·같음/다름만 적는다.
 
 ```text
-업데이트 경로 확인 — v1.1.2 → d8774be (1.2.0), 합성 데이터
+업데이트 경로 확인 — v1.1.2 → aacb45c (1.2.0), 합성 데이터
 점검일:            점검자: (사용자)
 Chrome 버전(숫자만):        v1.1.2 출처: git archive / 배포 ZIP
 
