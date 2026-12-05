@@ -132,7 +132,7 @@
   };
   const unitOf = (obs, unit) => (unit === 'quantity' ? { quantity: obs.quantity, quantityStatus: obs.quantityStatus } : obs[unit]);
   const sameUnit = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const hasProduct = item => U().isPlainObject(item?.origin) && typeof item.origin.product === 'string' && Boolean(item.origin.product);
+  const hasProduct = item => U().hasProductOrigin(item); // L-SHIP-NAME: normalizeItem 의 상품/배송비 구분과 같은 기준(utils)
   const planOrigin = origin => ({ product: origin.product, variant: origin.variant ?? '', seller: origin.seller ?? null, line: origin.line ?? null, occ: origin.occ ?? null });
   // §13-15 사용자 입력 서명: 규격이 EA 가 아니거나 공용 필드가 기준선(extracted)과 다르면 그 값들. 기준선이 없으면 판단할 수 없어 값 전체를 서명에 넣는다.
   function userSignature(item) {

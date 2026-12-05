@@ -22,6 +22,9 @@
     return item.name === SHIPPING_NAME && item.option === '' && typeof item.selected === 'boolean'
       && Number.isInteger(item.quantity) && item.quantity >= 1 && Number.isFinite(item.totalPrice) && item.totalPrice >= 0 && Number.isFinite(item.unitPrice) && item.unitPrice >= 0;
   };
+  // L-SHIP-NAME(사용자 승인 2026-12-05): 정상 상품 식별 — origin 이 객체이고 origin.product 가 비어 있지 않은 문자열(조정자 대응의 상품 식별 기준 hasProduct 와 같음).
+  const hasProductOrigin = item => Boolean(item && item.origin && typeof item.origin === 'object' && !Array.isArray(item.origin)
+    && typeof item.origin.product === 'string' && item.origin.product !== '');
   // 배송비 행 종류 판별(신규 형식 shipping 객체 또는 v1.1.2 배송비 행) — 조정자 짝 종류 검사·편집기 짝 후보 공용
   const isShippingLike = item => isShipping(item) || isLegacyShippingRow(item);
   // P2-2c: 추출기가 만든 식별 메타데이터(origin·extracted·shipping.group, 설계 §13-4·§13-18)는 사용자가 편집하지 않으며
@@ -64,7 +67,9 @@
 
   const normalizeItem = (item = {}) => {
     const name = cleanName(item.name);
-    const shippingRow = name === SHIPPING_NAME;
+    // L-SHIP-NAME: 이름만으로 배송비를 정하지 않는다 — 이름이 '배송비'여도 정상 상품 식별(origin.product)이 있으면 일반 상품.
+    //  origin 이 없거나 손상·불완전하면 기존대로 배송비 행(직접 추가·이전 형식·v1.1.2 배송비 행 호환, 손상 관측은 판독 모순으로 fail-closed)
+    const shippingRow = name === SHIPPING_NAME && !hasProductOrigin(item);
     const totalPrice = Math.max(0, Math.round(Number(item.totalPrice) || 0));
     const rawQuantity = Math.floor(Number(item.quantity) || 0);
     // 추출기가 수량을 확인하지 못한 품목은 1로 대체하지 않고 unknown 으로 유지한다.
@@ -1776,5 +1781,5 @@
   });
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, isLegacyShippingRow, isShippingLike, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, reconcilePlan, reconcileGroupKey, legacyProductOf, isImportUpdateEntry, isIdentityGroups, isExcludedRecord, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, isLegacyShippingRow, isShippingLike, hasProductOrigin, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, reconcilePlan, reconcileGroupKey, legacyProductOf, isImportUpdateEntry, isIdentityGroups, isExcludedRecord, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
 })();
