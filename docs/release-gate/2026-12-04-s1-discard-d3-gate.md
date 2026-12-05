@@ -156,3 +156,11 @@
 | release-fix-stale-realign SRA-REPRO·CURRENT·NO-AUTO·STORAGE-FAIL·DUPLICATE·REFRESH-FAIL (staleSetup 공용 + REFRESH-FAIL) | 기준선 재정렬은 품목 단위 충돌 대상 — 장바구니 상대 증명 근거(baseItem.extracted)를 빼서 both-modified 전제를 유지(S2 stale 은 PS2-STALE). 단언 그대로 |
 | d3-phase1 D3P1-S2-RECORD-STRICT | opType 'patch' 기록의 import-update 를 정상으로(계획 B), 그 밖 opType 은 여전히 거부함을 추가 단언 |
 | srv1-internal-error EXPECTED_UTILS_SHA256 | utils.js isRegularConflictRecord 한 줄 변경 반영(srv1 코드 무변경) |
+
+### 6-5. S2-SI2 — 가져오기 S2 품목 단위 하나(사용자 승인 2026-12-05, S2-OPEN-DUP-1 수정)
+
+- **결정:** 가져오기 S2 는 품목 단위로 관리한다(품목마다 열린 가져오기 S2 항목 하나). 같은 품목을 다시 관측한 가져오기·짝 지정은 기존 열린 기록의 그 품목 항목을 최신 관측으로 제자리 갱신한다(I2 제한 예외, **이전 incoming 관측은 대체됨**). 열린 S2 필드는 잠긴다(자동 적용·기준선 전진 없음). 최신이 아닌 해결 요청은 stale.
+- **D1** 장바구니가 사용자 값으로 돌아와도 S2 자동 종료 없음. **D2** 배송비 미확인 관측은 열린 S2·기준선·관측 무변경. **D3** 새 팝업 결과 필드 없음(갱신만 한 가져오기는 별도 안내가 없을 수 있음), 편집기 S2 표시·Excel 차단 유지.
+- **세대:** `genOf` 가 S2 항목의 `fields`·`observed` 를 포함한다(옛 seenGen stale). 편집기 저장 S2(opType 'patch')는 갱신 대상 아님.
+- **수정 전 중복:** 더 늦은 관측(`currentRev`)을 가진 기록만 해결 가능, 다시 가져오면 그 품목 항목을 가진 기록 모두를 최신 관측으로 갱신, 다른 기록 해결로 기준선이 바뀐 기록은 옛 관측을 적용하지 않고 기준선 관측으로 다시 씀(stale). 불확실한 기록은 합치거나 지우지 않음.
+- 시험 `tests/unit/release-fix-s2-dup.test.js`(14건).
