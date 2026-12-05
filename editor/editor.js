@@ -168,7 +168,7 @@ function renderIdentityGroups(record) {
     + '<p>현재 목록은 바뀌지 않았습니다. 확인을 마치기 전에는 Excel을 만들 수 없습니다(자동으로 닫히지 않음).</p>'
     + legacyHoldGuidanceFor(record)
     + (conflictMessage ? `<p class="conflict-message">${escapeHtml(conflictMessage)}</p>` : '');
-  const isShip = item => Boolean(item && item.shipping);
+  const isShip = item => HelperUtils.isShippingLike(item); // v1.2.0 Fix 1: v1.1.2 배송비 행 포함(조정자와 같은 판별)
   const canPair = Boolean(record.recordDigest);
   const seen = new Set();
   const sections = record.groups.map((group, groupIndex) => {
@@ -184,7 +184,7 @@ function renderIdentityGroups(record) {
 }
 // P2-2d3 3차(§13-3 S1 해결, §13-8 identity-resolve): 새 품목마다 "같은 상품(기존 품목)" 또는 "새 품목으로 추가", 짝 없는 기존 후보마다 유지·Excel 제외·삭제(백업).
 function s1PairForm(record) {
-  const isShip = item => Boolean(item && item.shipping);
+  const isShip = item => HelperUtils.isShippingLike(item); // v1.2.0 Fix 1: v1.1.2 배송비 행 포함(조정자와 같은 판별)
   const pairRows = record.incoming.map((item, index) => `<p><label>보류된 ${index + 1}: ${escapeHtml(describeItem(item))} → <select data-pair="${index}"><option value="">선택</option>${record.candidates.filter(c => isShip(c.current) === isShip(item)).map(c => `<option value="${escapeHtml(c.itemId)}">같은 상품: ${escapeHtml(describeItem(c.current))}</option>`).join('')}<option value="new">새 품목으로 추가</option></select></label></p>`).join('');
   const leftRows = record.candidates.map(c => `<p><label>목록 품목 ${escapeHtml(describeItem(c.current))} — 짝이 없으면: <select data-leftover="${escapeHtml(c.itemId)}"><option value="">선택</option><option value="keep">그대로 유지</option>${isShip(c.current) ? '' : '<option value="exclude">Excel 에서 제외</option>'}<option value="delete">삭제(백업 보관)</option></select></label></p>`).join('');
   return `<section data-section="s1-pairs"><h3>같은 상품 지정</h3>${pairRows}${leftRows}<div class="dialog-actions"><button type="button" class="primary" data-action="s1-resolve" data-review="${escapeHtml(record.reviewId)}" data-gen="${escapeHtml(record.gen)}" data-digest="${escapeHtml(record.recordDigest)}">선택한 대로 적용</button></div></section>`;
@@ -450,7 +450,8 @@ function showQueueStatus(status) {
   const el = $('queueNotice');
   const parts = [];
   if (status.state === 'blocked') parts.push(`백그라운드 저장이 멈춰 있습니다 — 대기 중인 저장 요청 ${status.pending}건. ${status.reason}`);
-  else if (status.pending > 0 && sync.state() === 'waiting') parts.push(`반영을 기다리는 저장 요청 ${status.pending}건이 있습니다.`);
+  // v1.2.0 Fix 2(사용자 승인 2026-12-05): 파일 교체 뒤 다시 로드(↻)하지 않아 이전 worker 가 남은 경우 안내(자동 감지 없음, 문구만)
+  else if (status.pending > 0 && sync.state() === 'waiting') parts.push(`반영을 기다리는 저장 요청 ${status.pending}건이 있습니다. 이 상태가 계속되면 chrome://extensions에서 해당 확장 프로그램의 다시 로드(↻)를 눌러 주세요. 요청은 보관되어 다시 로드 뒤 자동 처리됩니다.`);
   if (status.review > 0) parts.push(`해결 여부를 확인할 수 없는 과거 충돌 기록 ${status.review}건을 목록 변경 없이 검토 대상으로 보관했습니다(Excel 은 막지 않음).`);
   if (status.legacyReviewOpen > 0) parts.push(`이전 버전 충돌 기록 ${status.legacyReviewOpen}건이 검토 대기 중입니다(검토를 마칠 때까지 Excel 생성이 막힙니다).`);
   if (status.quarantined > 0) parts.push(`적용하지 않고 보관한 저장 요청 ${status.quarantined}건이 있습니다(${status.quarantinedReasons.join(' / ')}).${status.quarantinedErrors ? ' 오류로 보관된 요청은 다시 시도할 수 있습니다.' : ' 필요한 변경은 편집기에서 다시 입력해 주세요.'}`);

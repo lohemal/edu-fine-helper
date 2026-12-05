@@ -328,7 +328,7 @@ async function importViaPipeline(storage, extraction, { url, onOpen } = {}) {
     const settled = w.terminalMessage(applied);
     text = settled ? settled.text : applied.status === 'error'
       ? `저장 실패: 백그라운드에서 적용하지 못했습니다(${applied.error || '저장소 오류'}). 요청은 보관되어 자동으로 다시 시도합니다. 다시 시도 버튼을 눌러도 중복 저장되지 않습니다.`
-      : '아직 처리되지 않았습니다 — 요청은 보관되었고 백그라운드 처리를 기다리는 중입니다. 다시 시도해도 중복 저장되지 않습니다.';
+      : '아직 처리되지 않았습니다 — 요청은 보관되었고 백그라운드 처리를 기다리는 중입니다. 다시 시도해도 중복 저장되지 않습니다. 이 상태가 계속되면 chrome://extensions에서 해당 확장 프로그램의 다시 로드(↻)를 눌러 주세요. 요청은 보관되어 다시 로드 뒤 자동 처리됩니다.';
   } catch (error) {
     text = error.message;
   }
