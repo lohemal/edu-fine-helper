@@ -35,7 +35,12 @@ const sellerTotal = amount => `<div class="c_order_sum"><span class="txt">판매
 // 유료 판매자 영역. s = { key, fee, rows, extraFee, extraUl(두 번째 ul 행 목록), totals(판매자 합계 수, 기본 1), feeInsideUl, hiddenFee }
 function paid(s) {
   const totals = s.totals ?? 1;
-  const fee = `<div class="c_order_delivery"><span>배송비</span> <span id="delivery_fee_sum_${s.key}"${s.hiddenFee ? ' style="display:none"' : ''}>${s.fee}</span></div>`;
+  const hide = s.hiddenFee ? ' style="display:none"' : '';
+  // 새 변형(G0-A 진단 6, 2026-12-05): 실제 배송비 요소 = dd 안의 i.number(숫자만) + 바로 뒤 텍스트 '원'. s.separated 면 이 형태, s.feeDd(key) 면 dd 안쪽을 직접 지정.
+  //  기존 변형('<span id=delivery_fee_sum_K>3,000원</span>')은 그대로 둔다(기존 시험 의미 유지).
+  const fee = s.feeDd ? `<dl class="c_order_delivery"><dt>배송비</dt><dd>${s.feeDd(s.key)}</dd></dl>`
+    : s.separated ? `<dl class="c_order_delivery"><dt>배송비</dt><dd><i class="number" id="delivery_fee_sum_${s.key}"${hide}>${String(s.fee).replace(/원$/, '')}</i>원</dd></dl>`
+    : `<div class="c_order_delivery"><span>배송비</span> <span id="delivery_fee_sum_${s.key}"${hide}>${s.fee}</span></div>`;
   return `<div class="c_order_cart_list"><div class="c_order_seller"><strong>판매자</strong></div>
     <ul>${s.rows.map(row).join('')}${s.feeInsideUl ? `<li class="fee_row">${fee}</li>` : ''}</ul>
     ${s.extraUl ? `<ul>${s.extraUl.map(row).join('')}</ul>` : ''}
@@ -79,8 +84,11 @@ function standardSections(over = {}) {
   ];
 }
 const standardCart = (over = {}) => cartHtml(standardSections(over));
+// 실제 배송비 표시 변형: 유료 4 영역 모두 dd > i.number(숫자) + '원'. over 는 standardSections 와 같다(영역별 over 가 separated 보다 우선).
+const separatedSections = (over = {}) => standardSections(over).map(s => (s.kind === 'paid' ? { separated: true, ...s, ...(over[Object.keys(FEES).find(k => FEES[k] === s.key)] || {}) } : s));
+const separatedCart = (over = {}) => cartHtml(separatedSections(over));
 
-module.exports = { row, paid, free, cartHtml, standardSections, standardCart, R, FEES, page, sellerTotal };
+module.exports = { row, paid, free, cartHtml, standardSections, standardCart, separatedSections, separatedCart, R, FEES, page, sellerTotal };
 
 // 실제 사이트 판매자 주문 합계 구조(G0-A: 판매자 영역마다 행 밖·영역 안 .total_price 1개)를 옛 합성 판매자 영역에 더하는 시험 전제 보정용(2026-12-05 사용자 승인 A군).
 //  금액은 합성 값이며 추출기는 판매자 합계를 금액으로 쓰지 않는다(영역 판정 근거로만 개수를 센다).
