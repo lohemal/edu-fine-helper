@@ -2029,6 +2029,28 @@
           if (from.length && !(qs.length === 1 && relP(qs[0]).length === 1 && from.length === 1 && Number(from[0]) === qs[0])) return invalid();
         }
       }
+      // H-SHIP-REKEY-DUP-1 잔여 경로(Medium, 사용자 조건부 승인 (가) 2026-12-05): 배송비 요소 키와 줄 번호가 함께 바뀌면 members(product|variant|line)가 겹치지 않아
+      //  위 보류에 걸리지 않고 확정 p 는 removal-unconfirmed, 새 유료 q 는 바로 활성 추가된다. 이때 p '유지'는 Excel 이중 청구가 될 수 있으므로 거부한다(무변경·S1 유지).
+      //  조건(모두): ① 이 S1 의 removal-unconfirmed 묶음 후보 p 가 사용자 확정 유료 신형 배송비 행이고 '유지'를 고름
+      //   ② 같은 쇼핑몰의 활성(제외 아님) 유료 신형 배송비 행 r(이 S1 후보 아님)이 이 S1 을 만든 가져오기 이후 생김 — 기존 증거 born[r] ≥ 상세 createdSeq
+      //      (S1 을 만든 가져오기의 seq = createdSeq. 그 뒤 가져오기가 미확정 배송비 행을 바꿔 넣어도 born 이 더 크므로 포함)
+      //   ③ p·r 의 members 가 상품(product|variant, 줄 번호만 뺌)으로 겹침 — 상품이 다른 새 판매자 추가·새 유료 행 없는 제거는 막지 않는다(Excel 가드는 넓히지 않음).
+      //  무료·미확인 행은 Excel 행이 아니라 이중 청구가 될 수 없어 대상 아님. 허용 해결 = p 삭제(백업). removal-unconfirmed 는 incoming 이 없어 1:1 짝은 표현할 수 없다.
+      const productKeysOf = item => new Set(shipMembersOf(item).map(member => member.slice(0, member.lastIndexOf('|'))).filter(Boolean));
+      const paidNewShip = item => U().isShipping(item) && !U().isLegacyShippingRow(item) && item.shipping.status === 'paid';
+      for (const group of groups) {
+        if (group.reason !== 'removal-unconfirmed') continue;
+        for (const c of group.candidates) {
+          if (leftovers[c.itemId] !== 'keep') continue;
+          const p = draft.items.find(item => item.id === c.itemId);
+          if (!p || !paidNewShip(p) || p.shipping.confirmedByUser !== true || U().isExcludedRecord(p.excluded)) continue;
+          const keys = productKeysOf(p);
+          if (!keys.size) continue;
+          const doubled = draft.items.some(r => r.id !== p.id && r.source === p.source && paidNewShip(r) && r.excluded === undefined && !candidateIds.includes(r.id)
+            && bornOf(draft, r.id) >= detail.createdSeq && [...productKeysOf(r)].some(key => keys.has(key)));
+          if (doubled) return invalid();
+        }
+      }
       // stale: 후보 품목의 현재 rev(없으면 null)가 기록과 다르면 기록을 최신 후보로 새 세대 → stale-review(효과 0)
       const revNow = itemId => { const current = draft.items.find(item => item.id === itemId); return current ? revOf(draft, itemId) : null; };
       if (candidates.some(c => revNow(c.itemId) !== (c.currentRev ?? null))) {
