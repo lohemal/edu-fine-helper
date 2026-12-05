@@ -1,18 +1,19 @@
-# 출시 범위 결정 — v1.2.0 후보 integ/v120-merge (2026-12-05)
+# 출시 범위 결정 — v1.2.0 후보 integ/p0-final-candidate = d8774be (2026-12-05)
 
 이 문서는 출시 게이트 문서다. 범위·검증 결과·출시 제외 기능·남은 Low·남은 출시 조건을 한곳에 모은다.
-처음 판(`integ/p0-release-fix` 4bd6959)은 후보 5d9b2df 기준이었다. 이 판은 배포 v1.1.2 와 핫픽스 C안을 병합하고 버전을 1.2.0 으로 올린 `integ/v120-merge` 기준으로 고쳤다.
+처음 판(`integ/p0-release-fix` 4bd6959)은 후보 5d9b2df 기준이었다. 그 뒤 배포 v1.1.2 와 핫픽스 C안을 병합하고 버전을 1.2.0 으로 올린 `integ/v120-merge` 기준으로 고쳤고, 이 판은 `integ/p0-final-candidate` 를 그 끝(d8774be)으로 옮긴 뒤의 기준이다.
 
 ## 1. 후보
 
 | 항목 | 값 |
 |---|---|
-| 출시 후보 | `integ/v120-merge` (커밋은 7절). **Chrome 실행 검증·Codex 검증·사용자 승인 대기** |
-| 기반 | `integ/p0-final-candidate` = `5d9b2df` (5d9b2dfe663a335c463bc7089124eee121bea0d0) — ref 는 움직이지 않았다 |
+| 출시 후보 | **`integ/p0-final-candidate` = `d8774be`** (d8774be4763cb84e2fedd16d3b37e2620123a1f7, `integ/v120-merge` 의 d8774be 로 fast-forward). 합성 범위 Codex PASS·Chrome R6 PASS(2절). **실제 11번가 G0(R1)·업데이트 경로 사용자 확인(R8)·사용자 출시 승인 대기** |
+| 보존 백업 브랜치 | `integ/p0-final-candidate-5d9b2df`(= 이전 후보 5d9b2df), `integ/p0-final-candidate-483341b`, `integ/p0-final-candidate-cac3b96` — 움직이지 않는다 |
+| 이전 후보 | `5d9b2df` (5d9b2dfe663a335c463bc7089124eee121bea0d0) — 백업 브랜치 `integ/p0-final-candidate-5d9b2df` 에 남아 있다 |
 | 병합한 줄기 | 배포 v1.1.2(태그 `v1.1.2` = `b51263b`), 핫픽스 C안(`monmi0817-tech/hotfix-v112-gmarket-block` = `07859fb`). 둘 다 이력 보존 병합(--no-ff)으로 조상이 되었다 |
 | 커밋별 대응 | `docs/release-gate/2026-12-05-v112-integration-map.md` |
 | manifest 버전 | `1.2.0` (배포 1.1.2 보다 큼. Chrome 자리별 정수 비교, 시험 `v120-integration.test.js`) |
-| 제품 코드 차이(5d9b2df 대비) | 병합 시점에는 `manifest.json` 버전 한 줄(뒤에 description, Low-3). 그 뒤 Fix-1(`shared/utils.js`·`shared/coordinator.js`·`editor/editor.js`)·Fix-2(`popup/popup.js`·`editor/editor.js` 문구)로 바뀌었다(4절) |
+| 제품 코드 차이(5d9b2df 대비) | 병합 시점에는 `manifest.json` 버전 한 줄(뒤에 description, Low-3). 그 뒤 Fix-1(`shared/utils.js`·`shared/coordinator.js`·`editor/editor.js`)·Fix-2(`popup/popup.js`·`editor/editor.js` 문구)·배송비 수정(L-SHIP-NAME·M-SHIP-REPEAT·M-SHIP-AMBIG·M-SHIP-BASELINE-GROUP-1)·S2-SI2(`shared/coordinator.js`)로 바뀌었다(4절). `git diff --stat 5d9b2df..d8774be -- shared popup editor manifest.json`: 5 파일 |
 
 ## 2. 검증 요약
 
@@ -23,12 +24,15 @@
 | 전체 회귀(배송비 3건 뒤, 1b0e92d) | 2223건 중 통과 2221, 실패 2 — 실패 key 는 출시 제외 2건 그대로(새 실패 없음). 늘어난 20건 = L 4 + REPEAT 8 + AMBIG 8 | `node --test "tests/unit/**/*.test.js"` + failkeys |
 | 병합으로 들어온 시험 | 57/57 통과 | C안 `gmarket-block` 26·`cross-mall-import` 4, v1.1.2 `hotfix-v112` 27. 후보의 승인된 새 동작과 모순되는 시험의 조정·제외 내역은 대응표 3절(제외 9건은 원문을 `v1.1.2` 태그에 보존) |
 | 새 시험 `v120-integration.test.js` | 8/8 통과(버전 올리기 전 6/8) | 버전·정체성, 11번가 주입 재시도 저장, 빈 저장소 가져오기, 합성 v1.1.2 저장 데이터의 업데이트·편집기 호환, G마켓 차단 유지. 결함 주입 3종 모두 검출 |
-| 격리 합성 Chrome 실행 | **이 후보에서는 미실행** | 이전 375/375 는 5d9b2df 빌드(tar SHA-256 `94bd7991…cd6`) 결과다. integ/v120-merge 는 manifest 버전이 달라 빌드 해시가 다르므로 그대로 옮겨 쓸 수 없다 |
-| Codex — Medium 5건 | PASS(5d9b2df 기준) | 업그레이드 혼재·SI2 2건·rebase·SI4. 제품 코드가 버전 한 줄 외에 같으므로 결론은 유지될 것으로 보이나, **이 후보에 대한 Codex 재검증은 아직 없다** |
-| Codex — 합성 범위 | CONDITIONAL PASS(5d9b2df 기준) | 합성 DOM·격리 Chrome 범위. 실제 11번가는 판단 범위 밖 |
-| Codex — 공정 Medium(시험한 빌드 증명) | **미충족** | 5d9b2df 빌드에 대해 재확인 진행 중이었고, 이 후보는 빌드가 바뀌었으므로 새 빌드로 다시 증명해야 한다 |
+| 전체 회귀(GROUP-1 뒤, 2cda050) | 2237건 중 통과 2235, 실패 2 — 출시 제외 2건 그대로 | 늘어난 14건 = AMBIG A 확인 8 + GROUP-1 6 |
+| **전체 회귀(후보 d8774be)** | **2251건 중 통과 2249, 실패 2** — 실패 key 는 출시 제외 2건(r2 "D5…", de "P2DE-Q3-EXCEL")뿐 | `node --test "tests/unit/**/*.test.js"`. 늘어난 14건 = S2-SI2 14. Codex 가 같은 수치를 독립 재실행으로 확인 |
+| 격리 합성 Chrome — 이전 빌드 | 9bb1b08(R3)·22d7b53(R4)·2cda050(R5) | R3 은 M-SHIP-REPEAT 를, R5 는 열린 S2 중복(S2-OPEN-DUP-1)을 재현했고 이후 수정됐다(4절) |
+| **격리 합성 Chrome R6 — 후보 d8774be** | **PASS** — 기존 119/119, 새 묶음 256/256, 팝업 13/13, 새 설치 13/13, 배송 그룹 G 16/16, S2-SI2 16/16, 업데이트 U 20/20·21/21·31/31, `ok:false` 0 | `%TEMP%\p2-2d3\next\round15-n1\integ\chrome-v120-r6\`. tar SHA-256 `4e66f43c…b262`(`git archive d8774be` 독립 재생성과 일치, 확장 파일 189/189 SAME). 합성 장바구니·격리 프로필·CDP 제어 Chrome 범위 |
+| Codex — 배송비 2차(22d7b53) | FAIL → GROUP-1 Medium 지적 | 이후 수정(2cda050), 재검증 PASS(GROUP-1)·열린 S2 중복 Medium 새로 지적 |
+| **Codex — S2-SI2(d8774be)** | **PASS(요청된 합성·정적·커밋 시험 범위), 출시 차단 High 0·Medium 0** | S2-OPEN-DUP-1 해소, 문서·구현 일치, R6 증거 판독(빌드 해시 독립 재생성 일치). Low 4건(4절). 실제 11번가는 판단 범위 밖 |
+| Codex — 공정 Medium(시험한 빌드 증명) | **충족(d8774be)** | Codex 가 `git archive d8774be` 로 tar 를 다시 만들어 R6 tar SHA-256 과 같음을 확인했다 |
 
-**미검증:** 실제 11번가 사이트에서 추출기 전체를 돌린 검증은 아직 없다(G0 최종 점검 대기, 5절). 실제 Chrome 에서 v1.1.2 설치본을 1.2.0 으로 덮어쓰는 업데이트도 아직 확인하지 않았다(합성 시험만 있음, 6절).
+**미검증:** 실제 11번가 사이트에서 추출기 전체를 돌린 검증은 아직 없다(G0 최종 점검 대기, 5절 R1). 사람이 일반 Chrome 에서 v1.1.2 설치본을 1.2.0 으로 교체하고 다시 로드(↻)하는 업데이트도 아직 확인하지 않았다(합성 시험·CDP 제어 격리 Chrome 만 있음, 5절 R8·6절).
 
 ## 3. 이번 출시에서 제외하는 기능
 
@@ -131,7 +135,7 @@
 - **수정:** 팝업 대기 안내·편집기 대기열 안내에 "이 상태가 계속되면 chrome://extensions에서 해당 확장 프로그램의 다시 로드(↻)를 눌러 주세요. 요청은 보관되어 다시 로드 뒤 자동 처리됩니다." 추가. 뒤 문장은 시험 `tests/unit/v120-pending-reload.test.js` PEND-RELOAD(처리하지 않는 worker 아래 draftOp 보존 + 새 worker 기동·onInstalled 가 1회 처리)와 기존 `concurrency.test.js` worker 중단·재시작 시험에 근거한다. 자동 감지·저장 형식·background 로직 변경 없음.
 - **판정:** Low. 격리 Chrome R3(9bb1b08, `chrome-v120-r3`)에서 파일 교체 뒤 옛 worker 상태(6/6 재현)·팝업 새 안내 표시를 확인했고, `chrome://extensions` 개발자 모드의 실제 새로고침(↻) 클릭 뒤 같은 requestId 가 다시 누르지 않아도 1회 처리(완료 기록 1건, 중복 없음, readback 일치)됐다. 편집기 대기 안내는 편집기 자신의 요청에만 표시된다(팝업 요청에는 표시 안 됨). 실제 UI 설치본의 Chrome 재시작만으로 업데이트하는 경로는 미검증.
 
-### 배송비 3건 — 수정함(사용자 승인 2026-12-05, Codex v1.2.0 FAIL 대응). **재검증 필요**
+### 배송비 3건 — 수정함(사용자 승인 2026-12-05, Codex v1.2.0 FAIL 대응). 재검증 완료(합성 범위 — Codex PASS·Chrome R6 PASS, d8774be)
 
 Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Medium, `L-SHIP-NAME` 을 Low 로 판정했다. 승인된 순서(L → REPEAT → AMBIG)로 각각 시험 선행·구현했다(7절 커밋). 새 저장 필드·키 없음.
 
@@ -140,27 +144,50 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
   - **계약 문구 변경:** `docs/storage-design.md` §14-7-26 7절(기준선 규칙 — "기준선과 같으면 S2 없음"), §13-7 4(배송비 행 기준선도 patch·resolve 로 되돌리지 않음·재정렬 조건), §13-3 S2 해결·§13-0-1 NEW-M2(배송비 행 포함), `shared/coordinator.js` S2 해결 주석.
 - **M-SHIP-AMBIG(Medium) — 수정함(선택지 B 는 미구현, 결정 필요).** v1.1.2 배송비 행(판매자 근거 없음)이 후보인 묶음에서 이전 배송비 행과의 명시 짝은 이전 1개·새 배송비 1개일 때만(자동 짝 없음). 2개 이상이면 짝 거부(identity-pairs-invalid, 효과 없음). 새 배송비가 있는 묶음에서 이전 행 유지는 새 행 추가와 함께 이중 청구라 거부. 허용 해결 = 1:1 짝 또는 **A(새 배송비 추가 + 이전 행 삭제 — 기존 백업에 해결 전 값 보존, 새 행에 자동 적용 없음, 편집기 별도 명시 확인)**. 편집기는 "이전 버전의 배송비에는 판매자 정보가 없어 새 배송비와 정확하게 연결할 수 없습니다." 와 새 배송비의 판매자 키·금액 근거를 보여 준다. **B(이전 행 유지, 이중 청구 없이)는 기존 요청 형식으로 "이번 관측의 새 배송비 행을 추가하지 않음"을 표현할 수 없어 구현하지 않았다** — Excel 허용 여부 이전에 해결 경로 자체가 없다(결정 제안은 보고서). 시험 `release-fix-ship-ambig.test.js` 8건(구현 전 5 실패) + 기존 `V112SHIP-SELLERS`·`AMBIGUOUS`·`KEEP` 기대값 변경 3건(이유는 시험 주석·커밋).
 - **동작 변경(사용자 영향):** 업데이트 뒤 v1.1.2 배송비 행이 여러 개거나 새 배송비가 여러 개면 짝 지정 대신 "새 배송비 추가 + 이전 행 삭제"만 고를 수 있다(직접 고친 이전 금액은 백업에만 남고, 필요하면 새 행 금액을 직접 고친다).
-- **M-SHIP-BASELINE-GROUP-1(Medium, Codex 발견 — 수정함, 사용자 승인 2026-12-05):** M-SHIP-REPEAT 의 `inheritShipping` 이 다른 배송 그룹과 명시 짝을 지을 때 이전 그룹 기준선(extracted)을 새 그룹 행에 남겨, S2 미해결 중 같은 그룹을 다시 가져오면 그 값을 새 그룹 기준(base)으로 쓰던 문제. 그룹(판매자·정렬 members)이 다르면 기준선을 지우고(미확인 관측이어도), 새 그룹 기준선은 실제 관측(관측 = 사용자 값, 또는 S2 해결)으로만 기록한다. 시험 `release-fix-ship-group-baseline.test.js` 6건(구현 전 4 실패). 회귀 2237/2235/2(C 2건만). **재검증 필요**(R2·R3).
-- **S2-OPEN-DUP-1(Medium, Codex 발견·출시 차단) — S2-SI2 로 수정함(사용자 승인 2026-12-05).** S2 가 열린 채 같은 장바구니를 다시 가져올 때마다 같은 품목·필드의 열린 S2 가 늘고(상품·배송비), 옛 기록도 적용될 수 있던 문제. 가져오기 S2 를 품목 단위 하나로 관리(기존 열린 기록을 그 자리에서 갱신 — 이전 관측은 최신 관측으로 대체), 열린 S2 필드 잠금, 최신이 아닌 해결은 stale, gen 에 S2 필드·관측 포함. 결정 D1(사용자 값으로 돌아와도 자동 종료 없음)·D2(배송비 미확인 관측은 무변경)·D3(새 결과 필드 없음). 계약 문구: storage-design §13-3·§13-8·§13-16 S2-SI2·§13-20·§14-3-3·I2 표·§14-7-26 7절, d3-gate §6-5. 시험 `release-fix-s2-dup.test.js` 14건(구현 전 12 실패) + 기존 1건 강화. 회귀 2251/2249/2(C 2건만). **재검증 필요**(R2·R3).
+- **M-SHIP-BASELINE-GROUP-1(Medium, Codex 발견 — 수정함, 사용자 승인 2026-12-05):** M-SHIP-REPEAT 의 `inheritShipping` 이 다른 배송 그룹과 명시 짝을 지을 때 이전 그룹 기준선(extracted)을 새 그룹 행에 남겨, S2 미해결 중 같은 그룹을 다시 가져오면 그 값을 새 그룹 기준(base)으로 쓰던 문제. 그룹(판매자·정렬 members)이 다르면 기준선을 지우고(미확인 관측이어도), 새 그룹 기준선은 실제 관측(관측 = 사용자 값, 또는 S2 해결)으로만 기록한다. 시험 `release-fix-ship-group-baseline.test.js` 6건(구현 전 4 실패). 회귀 2237/2235/2(C 2건만). Codex 재검증 PASS(GROUP-1 해소), 격리 Chrome R5·R6 G 시나리오 PASS.
+- **S2-OPEN-DUP-1(Medium, Codex 발견·출시 차단) — S2-SI2 로 수정함(사용자 승인 2026-12-05).** S2 가 열린 채 같은 장바구니를 다시 가져올 때마다 같은 품목·필드의 열린 S2 가 늘고(상품·배송비), 옛 기록도 적용될 수 있던 문제. 가져오기 S2 를 품목 단위 하나로 관리(기존 열린 기록을 그 자리에서 갱신 — 이전 관측은 최신 관측으로 대체), 열린 S2 필드 잠금, 최신이 아닌 해결은 stale, gen 에 S2 필드·관측 포함. 결정 D1(사용자 값으로 돌아와도 자동 종료 없음)·D2(배송비 미확인 관측은 무변경)·D3(새 결과 필드 없음). 계약 문구: storage-design §13-3·§13-8·§13-16 S2-SI2·§13-20·§14-3-3·I2 표·§14-7-26 7절, d3-gate §6-5. 시험 `release-fix-s2-dup.test.js` 14건(구현 전 12 실패) + 기존 1건 강화. 회귀 2251/2249/2(C 2건만). Codex PASS(High·Medium 0, Low 4건 — 4-1절), 격리 Chrome R6 S2-SI2 16/16.
 - **알려진 한계(출시 노트와 같은 문구):** 이전 버전에서 판매자 정보 없이 저장된 배송비 행이 여러 개라면, 업데이트 후 첫 가져오기에서 새 배송비 행으로 교체해야 할 수 있습니다. 이전에 직접 수정한 배송비는 새 행에 자동 반영되지 않으므로 다시 확인하고 입력해야 합니다.
 - **선택지 A 확인(사용자 조건부 승인 2026-12-05):** 모호한 경우 A 만 제공한다. **선택지 B(이전 배송비 행 유지)는 이번 출시에서 제공하지 않는다** — identity-resolve 요청 계약(pairs = 'new' | 후보 id)을 확장하지 않았다. A 조건(다른 조합 거부·이중 청구/판매자 혼재 없음·새 배송비 누락 없음·취소 무효과·백업과 draft 저장 원자성·stale/중복 무효과·관측 판매자/그룹)은 시험 `release-fix-ship-ambig-a.test.js` 로 확인. A 로 추가한 새 배송비 행은 관측 금액을 기준선(기존 extracted)으로 가진다(M-SHIP-REPEAT 호환). 편집기 문구는 승인 문구 두 개를 그대로 쓰고, 백업에서 사용자가 직접 되돌릴 수 있다고 암시하지 않는다.
+
+### 4-1. 남은 Low 전체 목록(후보 d8774be 기준, 모두 출시 비차단)
+
+출시 노트 "알려진 한계"에 사용자가 겪을 수 있는 것만 쉬운 말로 옮겼다(사용자 영향 열 "있음"). 나머지는 내부 품질 항목이다.
+
+| # | Low | 출처 | 사용자 영향 |
+|---|---|---|---|
+| 1 | **Low-1 보류 폐기(discard-held) 뒤에도** 출처 없는 이전 버전 품목의 S1 을 따로 해결해야 다음 가져오기가 반영된다 | 위 Low-1 | 있음 |
+| 2 | **Low-2 백업 복구(restore-backup) 진단 문구**가 실제와 맞지 않고, 일부 안내가 일반 화면에 없는 "백업 되돌리기"를 언급한다. 고른 값을 화면에서 되돌릴 수 없다 | 위 Low-2 | 있음 |
+| 3 | **D2 시험 검출력 공백** — `v120-diff-replacements` D2 의 "같은 키 두 번째 행 없음" 단언이 문서에 적힌 최소 결함 주입을 잡지 못한다 | Codex(9bb1b08 판정, 22d7b53 판정에서 유지) | 없음(시험 강도) |
+| 4 | **선택지 A 재입력 부담** — 이전 버전 배송비 행을 A(새 배송비 추가 + 이전 행 삭제)로 교체하면 이전에 직접 고친 배송비를 다시 입력해야 하고, 직접 복원 화면이 없다 | Codex(22d7b53 판정) | 있음 |
+| 5 | **충돌 해결 알림에 내부 키 `draftBackup:*` 가 그대로 보인다**(기존 동작) | 격리 Chrome R4 관찰, Codex(22d7b53 판정) | 있음(문구) |
+| 6 | **판매자·배송 그룹 근거가 없는 배송비 행**은 짝 지정마다 기준선을 지우므로, 관측과 사용자 금액이 다르면 기준값 없는(base 없음) S2 확인이 다시 생길 수 있다. 그룹 이동 직후 첫 S2 의 기준값 없음은 승인된 결정 A | Codex(2cda050 판정) | 있음(확인 반복) |
+| 7 | **S2-SI2 — 수정 전 개발 중복의 추가 확인 1회:** 수정 전에 이미 생긴 중복 S2 는 자동 삭제하지 않아, 첫 해결 뒤 나머지를 한 번 더 확인해야 한다(v1.1.2 데이터에는 S2 가 없다) | Codex(d8774be 판정) | 거의 없음(개발 중 데이터) |
+| 8 | **S2-SI2 — 해결 때 저장소 전체 읽기 1회 추가**(`shared/coordinator.js:2890`). 정확성 문제 아님 | Codex(d8774be 판정) | 없음 |
+| 9 | **S2-SI2 — 같은 의미의 관측도 새 요청이면 gen 이 바뀌어**, 열어 둔 편집기의 충돌 확인이 한 번 "다시 확인" 될 수 있다 | Codex(d8774be 판정) | 있음(재확인 1회) |
+| 10 | **S2-SI2 — 성공 확인(readback)이 갱신된 충돌 상세 바이트를 다시 대조하지 않는다.** 단일 처리자·원자 저장 전제에서 안전하고, 잘못돼도 열린 표식 때문에 Excel 은 막힌다 | Codex(d8774be 판정) | 없음 |
+| 11 | **Fix-2 대기 안내는 자동 감지가 아니다.** ↻ 없이 파일만 바꾸면 "아직 처리되지 않았습니다"가 계속될 수 있고, 사용자가 ↻ 를 눌러야 한다 | 위 Fix-2 | 있음 |
+
+수정되어 목록에서 뺀 것: Low-3(description), L-SHIP-NAME.
 
 ## 5. 남은 출시 조건(모두 충족 전 출시 금지)
 
 | # | 조건 | 상태 |
 |---|---|---|
-| R1 | **실제 11번가 G0 최종 점검.** 사용자가 직접 한다. 절차: `docs/release-gate/2026-12-05-g0-11st-final-checklist.md` (대상 빌드: integ/v120-merge) | **미검증** |
-| R2 | **Codex 검증 — integ/v120-merge 병합 결과·시험 조정·Fix 1·2·배송비 3건(L-SHIP-NAME·M-SHIP-REPEAT·M-SHIP-AMBIG) 수정** | **재검증 필요**(9bb1b08 판정 FAIL 이후 제품 변경) |
-| R3 | **격리 합성 Chrome 실행을 이 후보 빌드로 다시 수행** | **재검증 필요**(9bb1b08 실행 `chrome-v120-r3` 이후 배송비 3건 제품 변경 — 특히 U 경로 "짝 지정·금액 다름·현재 값 선택"·다중 배송비) |
-| R7 | **배송비 3건 수정 결과 확인**(M-SHIP-REPEAT·M-SHIP-AMBIG 출시 차단 해소 여부, AMBIG 선택지 B 결정) | **재검증 필요** |
+| R1 | **실제 11번가 G0 최종 점검.** 사용자가 직접 한다. 절차: `docs/release-gate/2026-12-05-g0-11st-final-checklist.md` (대상 빌드: `integ/p0-final-candidate` = d8774be) | **미검증** |
+| R2 | **Codex 검증 — 병합 결과·시험 조정·Fix 1·2·배송비 수정(L-SHIP-NAME·M-SHIP-REPEAT·M-SHIP-AMBIG·GROUP-1)·S2-SI2** | **완료(d8774be)** — Codex PASS(합성·정적·커밋 시험 범위), 출시 차단 High 0·Medium 0. 남은 Low 는 4-1절. 실제 11번가는 판단 범위 밖 |
+| R3 | **격리 합성 Chrome 실행을 후보 빌드로 다시 수행** | **완료(d8774be)** — Chrome R6 PASS(`ok:false` 0, 2절). 합성 장바구니·CDP 제어 Chrome 범위 |
+| R7 | **배송비 수정 결과 확인**(M-SHIP-REPEAT·M-SHIP-AMBIG·GROUP-1·S2-OPEN-DUP-1 해소, AMBIG 선택지 B 결정) | **완료(d8774be)** — Codex 판정으로 해소 확인. 선택지 B 는 이번 출시에서 제공하지 않음(사용자 조건부 승인, 4절) |
+| R8 | **v1.1.2 → v1.2.0 업데이트 경로 사용자 확인**(점검 전용 Chrome 프로필·합성 데이터, 실제 UI 설치와 일반 Chrome 의 ↻). 절차: `docs/release-gate/2026-12-05-update-path-plan.md` | **미실행** |
 | R4 | push·병합·출시는 각각 **별도 사용자 승인** | 미승인 |
-| R5 | **G마켓 가져오기 비활성 유지.** `popup/popup.js:8-15` `MALL_IMPORT_POLICY` 'G마켓' = `blocked`. 해제는 별도 승인 사항이다. | 유지 중(시험 `v120-integration` D·`p2-safety-gmarket-block`) |
-| R6 | **대응표 3절의 시험 9건 제외에 대한 사용자 확인** | 사용자 조건부 승인(2026-12-05) — 대응표 5절 감사, Codex 판정 대기 |
+| R5 | **G마켓 가져오기 비활성 유지.** `popup/popup.js:8-15` `MALL_IMPORT_POLICY` 'G마켓' = `blocked`. 해제는 별도 승인 사항이다. | 유지 중(시험 `v120-integration` D·`p2-safety-gmarket-block`, Chrome R6 팝업) |
+| R6 | **대응표 3절의 시험 9건 제외에 대한 사용자 확인** | 사용자 조건부 승인(2026-12-05) — 대응표 5절 감사. Codex(9bb1b08 판정) CONDITIONAL PASS: 신규 High/Medium 공백 없음, D2 검출력 Low(4-1 #3) |
+
+**계속 제외:** D5(일부만 읽힌 장바구니 제한 적용)와 Q3 1차 승인은 이번 출시에 넣지 않는다(3절). 해당 시험 2건은 실패로 남긴다.
 
 ## 6. 버전·확장 정체성·저장 데이터·업데이트 경로
 
 - **버전:** `manifest.json` 1.1.2(병합으로 받음) → `1.2.0`. README 제목 `v1.2.0`, `package.json`·`package-lock.json` 루트 버전 `1.2.0`. 1.2.0 > 1.1.2(Chrome 자리별 정수 비교).
-- **확장 정체성:** 버전 외 manifest 필드(`manifest_version`·`name`·`description`·`permissions`·`host_permissions`·`action`·`background`·`content_scripts`·`icons`·`web_accessible_resources`)는 v1.1.2 와 같다. v1.1.2 와 1.2.0 모두 `key`·`update_url` 이 없다. 권한이 늘지 않아 업데이트 때 권한 재승인 창이 생길 이유가 없다(실제 Chrome 에서는 미확인).
+- **확장 정체성:** 버전·description(Low-3) 외 manifest 필드(`manifest_version`·`name`·`permissions`·`host_permissions`·`action`·`background`·`content_scripts`·`icons`·`web_accessible_resources`)는 v1.1.2 와 같다. v1.1.2 와 1.2.0 모두 `key`·`update_url` 이 없다. 권한이 늘지 않아 업데이트 때 권한 재승인 창이 생길 이유가 없다(실제 Chrome 에서는 미확인).
 - **저장 키·형식:** v1.1.2 는 `chrome.storage.local` 의 `draft`({ items, updatedAt }) 하나만 쓴다. 1.2.0 도 같은 `draft` 키를 읽고, 없는 필드만 채운다(`shared/coordinator.js:45-72` `migrate`). 요청·충돌·백업은 새 키(`draftOp:*`·`draftConflict:*`·`draftBackup:*` 등)로 따로 둔다.
 - **업데이트 때 초기화 없음:** `background.js:38-39` 의 `onStartup`·`onInstalled` 는 남은 요청 처리(`processPending`)만 하고 `reason` 을 보지 않는다. `reason:'update'` 전용 분기·저장소 비우기(`storage.local.clear`)·이관 스크립트는 없다. 사용자 [초기화] 버튼만 목록을 지운다. 합성 v1.1.2 데이터로 `onInstalled({reason:'update'})` 를 실행해 `draft` 가 남고 품목 값·순서가 같음을 시험으로 확인했다(실제 Chrome 업데이트는 미확인).
 - **배포 방식과 업데이트 경로:** v1.1.2 는 Chrome 웹 스토어가 아니라 **ZIP(압축해제된 확장 프로그램, 개발자 모드)** 으로 배포했다(README "설치"·"업데이트 방법"). 그래서:
@@ -169,8 +196,10 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
   - 확장을 삭제하면 저장 데이터가 지워진다.
   - 다시 로드 뒤 `onInstalled`(reason `update`)가 오는지는 실제 Chrome 에서 확인하지 않았다. 오지 않아도 service worker 시작 시 `processPending` 이 같은 일을 한다(`background.js:41`).
   - 이전 버전 파일로 되돌리기는 시험하지 않았다. 1.2.0 이 더한 필드(Excel 제외 표시 등)는 v1.1.2 에서 반영되지 않을 수 있다.
+  - **이미 확인한 것(합성·CDP 제어 격리 Chrome R3~R6):** 같은 고정 폴더를 새 빌드로 교체한 뒤 ID 동일, 저장소 구조 동일, 사용자 편집·직접 추가 품목·배송비 사용자 금액 유지, ↻ 클릭 뒤 대기 요청 1회 처리. ↻ 없이 파일 교체·재실행하면 옛 worker 가 남는 현상(Fix-2 안내 대상)도 재현했다.
+  - **확인하지 않은 것:** 사람이 "압축해제된 확장 프로그램을 로드합니다" 로 설치한 일반 Chrome 에서의 교체·↻. 사용자 확인 절차는 `2026-12-05-update-path-plan.md`(R8, 미실행). 그 절차는 쇼핑몰 없이 편집기 직접 추가로만 데이터를 만들므로, **v1.1.2 가 실제 장바구니에서 가져온 품목의 업데이트(이전 버전 품목 S1·v1.1.2 배송비 행)는 사용자 실행 절차로 확인되지 않고 합성 결과로만 뒷받침된다.**
 
-## 7. 커밋(integ/v120-merge, 5d9b2df 이후)
+## 7. 커밋(integ/v120-merge → integ/p0-final-candidate, 5d9b2df 이후)
 
 | 커밋 | 내용 |
 |---|---|
@@ -188,6 +217,11 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 | `a2584ee`·`ecdd68a` | M-SHIP-AMBIG 시험 선행(새 8 + 기존 변경 3, 8 실패)·구현 |
 | `1b0e92d` | L-SHIP-NAME 회귀(REPEAT·AMBIG 뒤) |
 | (이 문서 커밋) | 배송비 3건 기록 |
+| `fe9ba13` | Chrome R3 결과·미해결 배송비 항목 기록 |
+| `e737ae0`·`a6742e7`·`22d7b53` | M-SHIP-AMBIG 선택지 A 확인 시험 선행·마무리·문서 |
+| `5a87784`·`35c6d69`·`2cda050` | M-SHIP-BASELINE-GROUP-1 시험 선행(6건 중 4 실패)·구현·문서 |
+| `c4a4db0`·`35fc1d2`·`d8774be` | S2-SI2 시험 선행(14건 중 12 실패)·구현·계약 문서. **d8774be = 출시 후보 `integ/p0-final-candidate`** |
+| (이 문서 커밋) | 후보 d8774be 기준 갱신: G0 점검표, 업데이트 경로 계획(R8), 출시 범위 R 표·남은 Low, 출시 노트 알려진 한계 |
 
 ## 8. 관련 문서
 
@@ -195,4 +229,5 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 - `docs/release-gate/2026-12-04-g0-checklist.md`, `2026-12-04-g0-11st-result.md` — 이전 G0(행 경계 G-R1 PASS)
 - `docs/release-gate/2026-12-04-s1-discard-d3-gate.md` — S1 폐기·d3 결정, 출시 제외 기록(140행)
 - `docs/release-gate/2026-12-05-g0-11st-final-checklist.md` — 이번 최종 실사이트 점검표
+- `docs/release-gate/2026-12-05-update-path-plan.md` — v1.1.2 → v1.2.0 업데이트 경로 사용자 확인 계획(합성 데이터, R8)
 - `docs/release-notes/v1.2.0-draft.md` — 사용자용 출시 노트 초안
