@@ -142,7 +142,7 @@ test('V112SHIP-SAME: v1.1.2 배송비 3,000 → 새 배송비 3,000 — 새 배�
   assert.deepEqual(conflictRecords(storage), [], '같은 금액인데 S2');
   const files = await excelRows(storage);
   assert.equal(files.length, 1, 'S1 해결 뒤 Excel 생성 안 됨');
-  assert.deepEqual(files[0].rows, [['내용', '규격', '단위', '수량', '예상단가'], ['[합성] 연필', 'EA', '', 1, 1100], ['[합성] 직접 추가 품목', 'EA', '', 1, 5000], ['배송비', '', '', 1, 3000]]);
+  assert.deepEqual(files[0].rows, [['내용', '규격', '단위', '수량', '예상단가'], ['[합성] 연필', 'EA', '', 1, 1100], ['배송비', '', '', 1, 3000], ['[합성] 직접 추가 품목', 'EA', '', 1, 5000]]);
 });
 
 test('V112SHIP-DIFF: v1.1.2 배송비 3,000 → 장바구니 3,500 — 짝 지정하면 기존 S2(import-update)로 사용자 선택, 고를 때까지 3,000, 고른 값으로 Excel 정확', async () => {
@@ -253,7 +253,12 @@ test('V112SHIP-KEEP: 이전 배송비 행 유지 → kept 기록, 같은 관측(
 });
 
 test('V112SHIP-NO-INCOMING: 새 배송비가 없으면 이전 배송비 행은 removal-unconfirmed(삭제 없음)', async () => {
-  const { storage } = await firstImport(seedOf([PEN(), ship(0)]), cartOf([[[penItem()], 's1', null]]));
+  // 11번가 추출기는 판매자마다 배송비 행(금액 없으면 미확인)을 만들므로, 배송비 행이 없는 가져오기 요청은 선택 품목에서 배송비 행을 뺀 요청으로 만든다
+  const storage = createStorage(seedOf([PEN(), ship(0)]));
+  const DS = await client(storage);
+  const op = importOp(cart(cartOf([[[penItem()], 's1', null]])), { k: 0, tag: 'noship', baseSeq: 0, oh: 'oh-A' });
+  op.items = op.items.filter(item => item.name !== '배송비');
+  assert.equal((await submit(storage, DS, op)).status, 'applied');
   const groups = s1Groups(storage).filter(g => g.candidates.some(c => c.itemId === ship(0).id));
   assert.deepEqual(groups.map(g => [g.reason, g.incoming.length]), [['removal-unconfirmed', 0]]);
   assert.deepEqual(itemOf(storage, ship(0).id), ship(0));
