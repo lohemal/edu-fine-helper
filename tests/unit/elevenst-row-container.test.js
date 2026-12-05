@@ -101,7 +101,10 @@ test('ROW-11ST 수량 하위 영역만 행으로 오인 금지: 행 컨테이너
   const html = page(['sa', 'sb', 'sc', 'sd', 'se'].map(key => seller(key, ROWS.filter(r => r.seller === key).map(r => row(r)
     .replace('<li class="s_cart_prd">', '<li class="row_x">').replace('<div class="c_order_count3">', '<div class="c_order_count3"><div class="prd_item">').replace(/(<input class="input_count_modify"[^>]*>)/, '$1</div>')))).join(''));
   const result = e(html);
-  assert.equal(productsOf(result).length, 7, '전제: 품목 추출');
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): 행 = 링크의 가장 가까운 행 컨테이너 — 수량 칸만 감싼 .prd_item 은 링크를 품지 않아 행이 아니고 링크는 행 밖 → 품목 0
+  assert.equal(productsOf(result).length, 0, '행 밖 링크를 품목으로 만듦');
+  assert.ok(result.coverage.unread.some(entry => entry.reason === '품목 영역으로 읽지 못한 링크'), '행 밖 링크 unread 없음');
+  assert.equal(result.coverage.rowEvidence, 'insufficient');
   assert.equal(result.coverage.complete, false, '수량 칸만 감싼 컨테이너로 완전 판독 허용');
 });
 test('ROW-11ST 기존 .prd_item 합성 fixture 호환: E03 는 기존과 같이 complete:true', () => {

@@ -94,7 +94,8 @@ test('P2-2c/1 11번가: origin 은 /products/ 번호·basket_sequence·price_box
   const [item] = productsOf(e(eCart([eSeller([eItem({ seq: 501, product: 7001, name: '[테스트] 색연필', inner: '<div class="prd_option"><span class="option_txt">24색</span></div>' })])])));
   assert.deepEqual(item.origin, {
     v: 1, mall: '11번가',
-    seller: 'price_box:s1', sellerEvidence: 'price_box',
+    // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): 검증된 판매자 식별값 없음
+    seller: null, sellerEvidence: 'none',
     product: 'products:7001', productEvidence: 'products-path',
     variant: '24색',
     line: 'basket:501', lineEvidence: 'basket_sequence',
@@ -104,13 +105,13 @@ test('P2-2c/1 11번가: origin 은 /products/ 번호·basket_sequence·price_box
 });
 
 test('P2-2c/1 11번가: 줄 번호·판매자 영역이 없으면 line·seller 는 null(evidence none), 신뢰도 medium — 11st-unverified 를 판매자로 쓰지 않는다', () => {
-  const [item] = productsOf(e(eCart([`<div class="seller_box"><ul>${eItem({ product: 7002, name: '[테스트] 지우개', seller: '' })}</ul></div>`])));
-  assert.equal(item.sellerKey, '11st-unverified', '호환용 sellerKey 유지');
-  assert.equal(item.origin.seller, null);
-  assert.equal(item.origin.sellerEvidence, 'none');
-  assert.equal(item.origin.line, null);
-  assert.equal(item.origin.lineEvidence, 'none');
-  assert.equal(item.origin.confidence, 'medium');
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): 금액은 행 금액 상자만 — 이 DOM(금액이 행 .total_price 뿐)은 품목 0·'가격을 읽지 못함'·complete:false.
+  //  줄 번호·판매자 근거 없는 행의 안전 판독(seller·line null, medium, 11st-unverified)은 실제 금액 상자가 있는 SUPP-5 가 확인한다.
+  const result = e(eCart([`<div class="seller_box"><ul>${eItem({ product: 7002, name: '[테스트] 지우개', seller: '' })}</ul></div>`]));
+  assert.equal(productsOf(result).length, 0, '금액 상자 없는 행을 품목으로 만듦');
+  assert.ok(result.coverage.unread.some(entry => entry.reason === '가격을 읽지 못함'), 'unread 사유 없음');
+  assert.equal(result.coverage.complete, false);
+  assert.ok(!result.items.some(item => item.origin?.seller === '11st-unverified'), '11st-unverified 를 판매자로 씀');
 });
 
 test('P2-2c/1 임의 식별자 금지: origin 값은 상품명·가격·순번으로 만들지 않는다(같은 이름·가격 상품도 DOM 근거가 같을 때만 같은 값)', () => {
@@ -189,7 +190,9 @@ test('P2-2c/2 11번가: 같은 상품 번호·줄 번호 없음·판매자 s1/s2
     eSeller([eItem({ product: 7101, name: '[테스트] 복사용지', seller: 's1', qtyName: 'a' })], 's1'),
     eSeller([eItem({ product: 7101, name: '[테스트] 복사용지', seller: 's2', qtyName: 'b' })], 's2')
   ]));
-  assert.deepEqual(productsOf(result).map(item => item.origin.seller), ['price_box:s1', 'price_box:s2']);
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): seller 는 둘 다 null — 두 줄은 occ(DOM 순서)로만 구분(순서 변경 시 임의 대응 없이 S1: SUPP-2)
+  assert.deepEqual(productsOf(result).map(item => item.origin.seller), [null, null]);
+  assert.deepEqual(productsOf(result).map(item => item.origin.occ), [1, 2], '같은 식별 근거 두 줄의 순번');
   assert.equal(result.coverage.complete, true);
   assert.equal(result.coverage.items, 2);
 });
@@ -298,12 +301,14 @@ test('P2-2c/5 G마켓: 배송비 표시를 찾지 못한 미확인 그룹은 sel
 });
 
 test('P2-2c/5 11번가: 판매자별 배송비 행의 shipping.group 은 판매자 키·그 판매자 상품 origin 키를 담는다', () => {
-  const result = e(eCart([
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): 실제 구조처럼 판매자 영역마다 행 밖 판매자 합계 1개(이 시험 DOM 만) — group.seller 표지는 'delivery_fee_sum:<배송비 요소 키>'
+  const withTotal = html => html.replace(/(<span id="delivery_fee_sum_[^"]+">[^<]*<\/span><\/div>)/g, '$1<div class="seller_sum"><span class="total_price"><i class="number">99,999</i>원</span></div>');
+  const result = e(withTotal(eCart([
     eSeller([eItem({ seq: 801, product: 7301, name: '[테스트] 펜' }), eItem({ seq: 802, product: 7302, name: '[테스트] 자' })], 's1'),
     eSeller([eItem({ seq: 803, product: 7303, name: '[테스트] 풀', seller: 's2' })], 's2')
-  ]));
+  ])));
   assert.deepEqual(shippingOf(result).map(item => item.shipping.group), [
-    { v: 1, mall: '11번가', seller: 'price_box:s1', sellerEvidence: 'delivery_fee_sum', members: ['products:7301|-|basket:801', 'products:7302|-|basket:802'], memberEvidence: 'delivery_fee_sum' },
-    { v: 1, mall: '11번가', seller: 'price_box:s2', sellerEvidence: 'delivery_fee_sum', members: ['products:7303|-|basket:803'], memberEvidence: 'delivery_fee_sum' }
+    { v: 1, mall: '11번가', seller: 'delivery_fee_sum:s1', sellerEvidence: 'delivery_fee_sum', members: ['products:7301|-|basket:801', 'products:7302|-|basket:802'], memberEvidence: 'delivery_fee_sum' },
+    { v: 1, mall: '11번가', seller: 'delivery_fee_sum:s2', sellerEvidence: 'delivery_fee_sum', members: ['products:7303|-|basket:803'], memberEvidence: 'delivery_fee_sum' }
   ]);
 });

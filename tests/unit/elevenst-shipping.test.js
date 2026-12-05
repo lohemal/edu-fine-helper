@@ -28,7 +28,8 @@ test('CASE-E02: 배송비 영역이 없으면 무료배송이 아니라 unknown 
   const shipping = selectedShipping(result);
   assert.equal(shipping.length, 1);
   assert.equal(shipping[0].shipping?.status, 'unknown');
-  assert.equal(shipping[0].sellerKey, 's77');
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): price_box 키는 판매자 키가 아님 — 어느 판매자 영역에도 속하지 않으면 판매자 미확인
+  assert.equal(shipping[0].sellerKey, '11st-unverified');
   assert.equal(shipping[0].totalPrice, 0);
 });
 

@@ -144,8 +144,9 @@ test('D3P1-SELLER-ONLY-DIFF: 상품 번호·옵션이 같고 판매자만 다른
   await submit(storage, DS, op);
   assert.ok(applyPath(storage, op));
   assert.deepEqual(products(storage).map(item => ({ id: item.id, option: item.option, totalPrice: item.totalPrice, seller: item.origin.seller })).sort((a, b) => a.id.localeCompare(b.id)), [
-    { id: 'ea', option: 'EA', totalPrice: 1100, seller: 'price_box:sa' },
-    { id: 'eb', option: 'SET', totalPrice: 2200, seller: 'price_box:sb' }
+    // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): origin.seller 는 null — 두 줄은 줄 번호(basket:301/302)로 구분(SUPP-1)
+    { id: 'ea', option: 'EA', totalPrice: 1100, seller: null },
+    { id: 'eb', option: 'SET', totalPrice: 2200, seller: null }
   ]);
   assert.deepEqual(openS1(storage), []);
 });

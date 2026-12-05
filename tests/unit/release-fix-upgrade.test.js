@@ -191,7 +191,9 @@ test('UPG-MIX: 판매자·옵션이 섞인 이전 품목 — 같은 상품 이�
   const x2 = itemOf(storage, '11st-x-2');
   assert.equal(x2.option, 'SET', '짝 지은 이전 행 규격 유지');
   assert.equal(x2.origin.variant, '2B');
-  assert.equal(x2.origin.seller, 'price_box:s2', '짝 지은 관측 품목의 판매자만');
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): 검증된 판매자 식별값 없음 → origin.seller null. 다른 판매자 행과 섞이지 않음은 variant(2B)·줄 번호로 확인
+  assert.equal(x2.origin.seller, null, '짝 지은 관측 품목의 판매자(없음)만');
+  assert.equal(x2.origin.line, 'basket:4', '짝 지은 관측 품목의 줄만');
   assert.equal(x2.provenance.requestId, op.requestId, '그 S1 을 만든 관측 출처 승계');
   for (const id of ['11st-x-1', ID.eraser]) assert.equal(hasObservation(itemOf(storage, id)), false, `${id}: 유지 행에 출처를 만들면 안 됨`);
   assert.equal(itemOf(storage, '11st-x-1').option, 'BOX');

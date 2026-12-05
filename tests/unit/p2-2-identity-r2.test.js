@@ -248,10 +248,16 @@ test('R-M2 11번가: 판매자 키 값이 바뀐 같은 상품·같은 줄(사�
   await setField(storage, 'old-id', 'option', 'BOX');
   const doneBefore = await e4Gap(storage);
   await importCart(storage, eCart([eSeller([eItem({ seq: 1011, product: 7211, name: '[테스트] 색연필', seller: 's2' })], 's2')]), { mall: '11번가', ids: ['new-id'] });
-  e4Applied(storage, doneBefore, 'R-M2 seller');
-  assert.equal(reviews(storage).find(review => review?.reason === 'key-changed') !== undefined, true, 'E4: S1 사유가 key-changed 가 아님');
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): 판매자 키는 식별 키가 아니다 — 같은 상품·같은 줄은 같은 품목(정확 대응, 이 DOM 에서는 관측 동일 → unchanged).
+  //  조용한 교체 금지(BOX 유지·새 품목 없음)는 그대로, 'seller 변경 = S1' 은 설계상 없음(줄 번호 변경 S1 은 R-M2 line·Q4, 키 변경 배송비 보류는 SUPP-3·REKEY).
+  {
+    const added = Object.keys(storage.data.draft?.done || {}).filter(id => !doneBefore.has(id)).filter(id => storage.writes.some(write => write && write['draftOp:' + id]?.type === 'import'));
+    assert.equal(added.length, 1, 'R-M2 seller: 두 번째 가져오기 완료 기록');
+    assert.equal(storage.data.draft.opResults?.[added[0]]?.status, 'applied', 'R-M2 seller: 두 번째 가져오기 결과');
+  }
+  assert.equal(reviews(storage).find(review => review?.reason === 'key-changed'), undefined, '같은 상품·같은 줄인데 key-changed S1');
   assert.deepEqual(activeIn(storage, '11번가').map(item => ({ id: item.id, option: item.option })), [{ id: 'old-id', option: 'BOX' }]);
-  assert.equal(openReviews(storage).length, 1, 'S1(key-changed) 없음');
+  assert.equal(openReviews(storage).length, 0, '같은 상품·같은 줄인데 S1');
 });
 
 // Q2 정합성 정리(P2-2d/e 사전 설계): Codex R2 검증 #9 INVALID 해소 — Q4 에 따라 식별키 변경은 원인 불확실이므로

@@ -240,9 +240,12 @@ test('DEDUP 11번가: 판매자 키가 없는 품목끼리는 이름·가격·�
   const storage = createStorage();
   const html = eCart([`<div class="seller_box"><ul>${eItem({ seq: 901, product: 7901, name: '[테스트] 지우개', seller: '' })}${eItem({ seq: 902, product: 7902, name: '[테스트] 지우개', seller: '' })}</ul></div>`]);
   const extracted = productsOf(cartOf(html, '11번가'));
-  assert.deepEqual(extracted.map(item => item.sellerKey), ['11st-unverified', '11st-unverified'], '전제: 판매자 키 없음');
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): 금액은 행 금액 상자만 — 이 DOM(금액이 행 .total_price 뿐)은 판독 불완전 → 품목 0·가져오기 S3·저장 0.
+  //  원래 목적(이름·가격이 같은 서로 다른 줄을 합치지 않음)은 실제 금액 상자가 있는 SUPP-4 가 확인한다.
+  assert.deepEqual(extracted.map(item => item.sellerKey), [], '금액 상자 없는 행을 품목으로 만듦');
+  assert.equal(cartOf(html, '11번가').coverage.complete, false, '판독 불완전인데 complete');
   await importCart(storage, html, { mall: '11번가' });
-  assert.equal(productsIn(storage, '11번가').length, 2, '서로 다른 장바구니 줄이 이름·가격으로 합쳐짐');
+  assert.equal(productsIn(storage, '11번가').length, 0, '판독 불완전 가져오기가 목록을 바꿈(S3 아님)');
 });
 
 // ---- OPT-R1: 수량 입력란을 포함한 옵션 영역의 옵션 값 누락 ---------------------------------------------

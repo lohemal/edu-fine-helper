@@ -204,3 +204,23 @@
 ## 5. 범위 밖(별도 검토 중)
 
 - 배송비 요소 키가 바뀐 뒤 S1을 '유지'로 해결하면 이중 청구가 될 수 있다(REAL11-8d 관찰). 수정은 하지 않았고 Codex 설계 검토를 기다린다.
+
+## 6. B/C군 12건 기대값 변경 실행 기록(사용자 조건부 승인 2026-12-05)
+
+- 순서: 보완 시험 5종(`tests/unit/elevenst-identity-supp.test.js`, SUPP-1~5)을 먼저 커밋(7cb366c)했고, 수정 전 SUPP-1·2·4·5가 통과함을 확인한 뒤 변경했다. SUPP-3은 H-SHIP-REKEY-DUP-1 수정 대상이다.
+- 바꾼 것은 2절 표의 '제안 기대'뿐이다. 아래의 '변경 전 안전 단언'은 원문을 그대로 기록한 것이다. 각 단언은 유지되거나, 같은 목적을 새 설계 기준으로 확인하는 단언·보완 시험으로 대체되었다. 단언을 지워서 통과시킨 경우는 없다.
+
+| 시험 / 파일 | 변경 전 안전 단언(원문 요지) | 변경 | 목적 보존 근거 |
+|---|---|---|---|
+| D3P1-SELLER-ONLY-DIFF / d3-phase1 | 두 줄 모두 저장 · 재가져오기 apply 경로 · {ea, EA, 1100}·{eb, SET, 2200} 각자 대응 · `openS1 = []` | seller 값만 `price_box:sa/sb` → null | 나머지 단언 전부 유지. 줄 번호 구분은 SUPP-1 |
+| R-M2 seller / p2-2-identity-r2 | `e4Applied`(apply 경로, 두 번째 가져오기 1건·applied·unchanged 아님) · key-changed S1 존재 · `activeIn = [{old-id, BOX}]` · `openReviews = 1` | apply 경로 → 완료 1건·applied(unchanged 허용) · key-changed 없음 · `openReviews = 0` | `activeIn = [{old-id, BOX}]`(조용한 교체 금지) 그대로. 줄 번호 변경 S1은 R-M2 line·Q4. 키 변경 + 규격 수정은 SUPP-3 |
+| UPG-MIX / release-fix-upgrade | 짝 지은 이전 행 규격 SET · variant 2B · seller `price_box:s2` · 출처 승계 · 유지 행 출처 없음 · 같은 관측 재질문 없음 · 연필 3행 | seller → null + 단언 추가 `origin.line = basket:4` | 나머지 그대로. 섞임 방지는 variant·줄 번호 단언 |
+| ROW-11ST 수량 하위 영역 / elevenst-row-container | 전제 품목 7 · `complete:false` | 품목 0 + unread '품목 영역으로 읽지 못한 링크' + rowEvidence insufficient 추가 | `complete:false` 유지(더 엄격). REAL11-4 |
+| DEDUP 11번가 / p2-2-identity | 전제 sellerKey `['11st-unverified'×2]` · 저장 2품목(이름·가격으로 합치지 않음) | 추출 0 · complete:false · 가져오기 후 저장 0(S3) | 이름·가격 합치지 않음은 SUPP-4(실제 금액 상자 2행 → 추출·저장 2) |
+| P2-2c/1 origin / p2-2c-extract | origin 전체 일치(seller `price_box:s1`·evidence price_box, product·variant·line·occ·confidence) · extracted | seller null·'none' | 나머지 필드 그대로 |
+| P2-2c/1 줄 번호 없음 / p2-2c-extract | sellerKey `11st-unverified`, seller·line null·none, medium | 품목 0 · unread '가격을 읽지 못함' · complete:false · `11st-unverified`를 seller로 쓰지 않음 | 안전 판독 목적은 SUPP-5(금액 상자 있는 줄 번호 없는 행) |
+| P2-2c/2 / p2-2c-extract | seller `[price_box:s1, price_box:s2]` · complete · items 2 | seller `[null, null]` + 단언 추가 occ `[1, 2]` | complete·items 2 유지. 순서 변경 임의 대응 금지는 SUPP-2 |
+| P2-2c/5 / p2-2c-extract | 판매자별 group(seller·sellerEvidence·members·memberEvidence) 일치 | 이 시험 DOM에만 판매자 합계 1개(실제 구조) · seller `delivery_fee_sum:s1/s2` | members·근거 분리 그대로. REAL11-5 |
+| CASE-E02 / elevenst-shipping | 선택 배송비 1 · unknown · sellerKey s77 · 0원 | sellerKey `11st-unverified` | unknown·0원(무료로 간주하지 않음) 그대로 |
+| P2CR-C1 알려진 컨테이너 없음 / p2-2c-r2 | 전제 품목 1 · insufficient · complete:false | 품목 0 | 안전 단언 2개 그대로 |
+| P2CR-C1 컨테이너 밖 품목 / p2-2c-r2 | 전제 품목 2 · insufficient · complete:false | 품목 1 | 안전 단언 2개 그대로 |

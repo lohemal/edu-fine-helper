@@ -35,14 +35,16 @@ test('P2CR-C1 11번가: 정상 .prd_item + 상품 링크·수량 입력란 없�
 
 test('P2CR-C1 11번가: 알려진 행 컨테이너(.prd_item)를 찾지 못하는 구조는 행 수 근거 부족 — 완전 판독 아님', () => {
   const result = e(page(`<div class="seller_box"><div class="cart_row_v2">${eRow({ seq: 2, product: 2, name: '[테스트] A', tag: 'div', cls: 'row_unknown' })}</div></div>`));
-  assert.equal(productsOf(result).length, 1, '전제: 상품은 추출됨');
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): 행 밖 링크는 품목으로 만들지 않음(행 = 링크의 가장 가까운 행 컨테이너)
+  assert.equal(productsOf(result).length, 0, '행 밖 링크를 품목으로 만듦');
   assert.equal(result.coverage.rowEvidence, 'insufficient');
   assert.equal(result.coverage.complete, false);
 });
 
 test('P2CR-C1 11번가: 행 컨테이너 밖에서 읽힌 품목 영역이 있으면 컨테이너 경계를 신뢰할 수 없어 근거 부족', () => {
   const result = e(page(eSeller([eRow({ seq: 3, product: 3, name: '[테스트] A' })]) + `<div class="seller_box">${eRow({ seq: 4, product: 4, name: '[테스트] B', tag: 'div', cls: 'row_unknown' })}</div>`));
-  assert.equal(productsOf(result).length, 2, '전제: 두 상품 추출');
+  // B/C군 기대값 변경(사용자 조건부 승인 2026-12-05, 보완 시험 elevenst-identity-supp 선행): 행 안 상품 1개만 품목, 행 밖 링크는 품목 아님
+  assert.equal(productsOf(result).length, 1, '행 밖 링크를 품목으로 만듦');
   assert.equal(result.coverage.rowEvidence, 'insufficient');
   assert.equal(result.coverage.complete, false);
 });
