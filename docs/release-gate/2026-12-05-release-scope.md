@@ -12,13 +12,14 @@
 | 병합한 줄기 | 배포 v1.1.2(태그 `v1.1.2` = `b51263b`), 핫픽스 C안(`monmi0817-tech/hotfix-v112-gmarket-block` = `07859fb`). 둘 다 이력 보존 병합(--no-ff)으로 조상이 되었다 |
 | 커밋별 대응 | `docs/release-gate/2026-12-05-v112-integration-map.md` |
 | manifest 버전 | `1.2.0` (배포 1.1.2 보다 큼. Chrome 자리별 정수 비교, 시험 `v120-integration.test.js`) |
-| 제품 코드 차이(5d9b2df 대비) | `manifest.json` 버전 한 줄뿐. popup·editor·shared·content·background 는 5d9b2df 와 같다(병합 충돌은 모두 후보 판 유지). README·package.json·package-lock(루트 버전)·시험·문서만 바뀌었다 |
+| 제품 코드 차이(5d9b2df 대비) | 병합 시점에는 `manifest.json` 버전 한 줄(뒤에 description, Low-3). 그 뒤 Fix-1(`shared/utils.js`·`shared/coordinator.js`·`editor/editor.js`)·Fix-2(`popup/popup.js`·`editor/editor.js` 문구)로 바뀌었다(4절) |
 
 ## 2. 검증 요약
 
 | 검증 | 결과 | 근거 |
 |---|---|---|
 | 전체 회귀(integ/v120-merge) | 2180건 중 통과 2178, 실패 2 (커밋 a8f5fe8 에서 실행, 문서 커밋은 시험에 영향 없음) | `node --test "tests/unit/**/*.test.js"`. 실패는 3절의 출시 제외 시험 2건뿐이고 기준(5d9b2df: 2115건 중 2113 통과·2 실패)과 실패 key 가 같다. 늘어난 65건 = 병합으로 들어온 시험 57건 + 새 시험 8건 |
+| 전체 회귀(Fix-1·Fix-2 뒤, 153a431 + 문서) | 2203건 중 통과 2201, 실패 2 — 실패 key 는 출시 제외 2건 그대로(새 실패 없음). 늘어난 15건 = Fix-1 12 + Fix-2 3 | `node --test "tests/unit/**/*.test.js"` + failkeys |
 | 병합으로 들어온 시험 | 57/57 통과 | C안 `gmarket-block` 26·`cross-mall-import` 4, v1.1.2 `hotfix-v112` 27. 후보의 승인된 새 동작과 모순되는 시험의 조정·제외 내역은 대응표 3절(제외 9건은 원문을 `v1.1.2` 태그에 보존) |
 | 새 시험 `v120-integration.test.js` | 8/8 통과(버전 올리기 전 6/8) | 버전·정체성, 11번가 주입 재시도 저장, 빈 저장소 가져오기, 합성 v1.1.2 저장 데이터의 업데이트·편집기 호환, G마켓 차단 유지. 결함 주입 3종 모두 검출 |
 | 격리 합성 Chrome 실행 | **이 후보에서는 미실행** | 이전 375/375 는 5d9b2df 빌드(tar SHA-256 `94bd7991…cd6`) 결과다. integ/v120-merge 는 manifest 버전이 달라 빌드 해시가 다르므로 그대로 옮겨 쓸 수 없다 |
@@ -116,6 +117,19 @@
 - host_permissions·권한·버전(1.2.0)·기능 동작은 바꾸지 않았다. description 은 확장 ID·저장소와 무관한 표시 문구다.
 - 시험: `tests/unit/v120-integration.test.js` (description 문구·132자 이하·권한 불변·출시 노트 일치, 정체성 비교는 description 만 새 문구로 기대).
 
+### Fix-1(Medium, 수정함 — 사용자 승인 2026-12-05). v1.1.2 배송비 행이 업데이트 뒤 상품으로 다루어지던 문제
+
+- **증거:** 실제 v1.1.2 코드로 만든 저장소(격리 Chrome, `chrome-v120/U-v112-storage.json`, `results-v120-U-keep.json`·`results-v120-U-delete.json`). v1.1.2 배송비 행은 `shipping`·origin·provenance 가 없는 9필드 행이라 `isShipping` 이 거짓 → 상품 경로의 legacy-unmatched S1(incoming 없음) + 새 배송비 행 즉시 추가(중복), 편집기는 배송비 행에 Excel 제외를 보여 주고 새 배송비와 짝 지을 수 없었다.
+- **판별(엄격):** `shared/utils.js` `isLegacyShippingRow` — 실제 v1.1.2 저장 형태 전체(태그 v1.1.2 `shared/utils.js` normalizeItem 9필드, `content/extractors/elevenst.js`·`gmarket.js` shippingItems): 키 정확히 9개, name '배송비', option '', id `11st-shipping-<시각>-<순번>`/`gm-shipping-<시각>-<순번>`(source 와 짝), url = 같은 쇼핑몰 도메인의 비상품 주소. 이름만 '배송비'인 상품 행(상품 id·상품 주소·origin)은 아니다. `isShippingLike` 를 조정자·편집기가 같이 쓴다.
+- **동작(동작 변경):** 같은 쇼핑몰에 v1.1.2 배송비 행이 있으면 새 배송비 행을 바로 추가하지 않고 기존 `shipping-group` S1 하나(incoming = 새 배송비 행, candidates = 이전 배송비 행, 묶음 키 `shipping:<첫 이전 행 id>`)에 보류한다. 새 배송비가 없으면 `removal-unconfirmed`. **같은 가져오기의 상품은 정상 적용**(이전에는 이전 배송비 행 때문에 legacy-unmatched S1 에 함께 보류될 수 있었다). 명시 짝 지정만 승계(정규화한 행으로 `inheritShipping` — id·사용자 금액 유지, 금액이 다르면 기존 S2), 상품과의 짝·배송비 Excel 제외는 거부, 유지는 `kept`(같은 oh 재질문 없음). 자동 병합·삭제·중복 추가 없음, S1 미해결 동안 Excel 차단. 이미 제외(`excluded`)된 행은 서명 밖이라 기존 의미 유지.
+- **시험:** `tests/unit/release-fix-v112-shipping.test.js` 12건(구현 전 11건 실패).
+
+### Fix-2(Low, 수정함 — 재평가 대기). 다시 로드(↻) 없이 파일만 교체했을 때 대기 안내
+
+- **현재 동작(격리 Chrome 변형 A):** 파일만 교체하고 ↻ 를 누르지 않으면 v1.1.2 service worker 가 남아 첫 가져오기가 "아직 처리되지 않았습니다"에서 기다린다(pendingOps 1, 데이터 손실 없음). 변형 B·D 는 다시 로드·재실행 뒤 1.2.0 worker 가 떠서 가져오기가 처리됨(pendingOps 0)을 보였다. 단, A 에서 남은 대기 요청 자체가 ↻ 뒤 처리되는 장면은 격리 Chrome 에서 직접 기록되지 않았다(A 는 그 전에 중단).
+- **수정:** 팝업 대기 안내·편집기 대기열 안내에 "이 상태가 계속되면 chrome://extensions에서 해당 확장 프로그램의 다시 로드(↻)를 눌러 주세요. 요청은 보관되어 다시 로드 뒤 자동 처리됩니다." 추가. 뒤 문장은 시험 `tests/unit/v120-pending-reload.test.js` PEND-RELOAD(처리하지 않는 worker 아래 draftOp 보존 + 새 worker 기동·onInstalled 가 1회 처리)와 기존 `concurrency.test.js` worker 중단·재시작 시험에 근거한다. 자동 감지·저장 형식·background 로직 변경 없음.
+- **판정:** Low. 실제 Chrome 에서 ↻ 뒤 남은 요청 처리 장면은 R3 재실행 때 확인 필요(재평가 대기).
+
 ## 5. 남은 출시 조건(모두 충족 전 출시 금지)
 
 | # | 조건 | 상태 |
@@ -150,6 +164,9 @@
 | `6d7a7cb` | 시험 선행 `v120-integration.test.js`(수정 전 6/8) |
 | `a8f5fe8` | 버전 1.2.0 |
 | (이 문서 커밋) | README G마켓·업데이트 안내 정정, 대응표·출시 범위·G0 점검표·출시 노트 갱신 |
+| `b78ee28`·`29ca526`·`8d59cd3` | Fix-1 시험 선행(구현 전 12건 중 11 실패)·시험 전제 보정·구현(v1.1.2 배송비 행) |
+| `e9cc94e`·`153a431` | Fix-2 시험 선행(구현 전 3건 중 2 실패)·구현(대기 안내 문구) + Fix-1 편집기 판별 |
+| (이 문서 커밋) | Fix-1·Fix-2 문서(README·출시 노트·이 문서) |
 
 ## 8. 관련 문서
 
