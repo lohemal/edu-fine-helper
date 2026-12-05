@@ -1,0 +1,83 @@
+// 실제 11번가 장바구니 구조(G0-A 사용자 DevTools 개수 확인, 2026-12-05)를 반영한 합성 DOM 생성기 — 실제 상품명·가격·판매자·키 없음.
+//  확인된 구조(개수만): 상품 행 = li.s_cart_prd 7(중첩 0, .prd_item 0). 각 행 = 상품 링크 1 · 수량 입력란 1(type tel, display:none, 값 양의 정수,
+//   data-log-body.order_quantity 있음 — 상품 링크 log 에는 order_quantity 없음) · button.btn_count_modify 1 · 체크박스 1 · 행 금액 상자 1
+//   ([id^=price_box_][id$=_sale_price], 행마다 다른 키) · 행 .total_price 1.
+//  판매자 영역: 유료 4 = div.c_order_cart_list(각 ul 1 · 행 1·1·3·1 · 행 밖 [id^=delivery_fee_sum_] 1 · 행 밖 판매자 합계 .total_price 1),
+//   무료 후보 1 = .b_order_cart_wrap(행 1 · 배송비 요소 0 · 판매자 합계 1 · '무료' 글자).
+//  jsdom 표시 흉내(helpers/dom.js): display:none 요소(와 그 자손)는 offsetWidth/Height 0, getClientRects 0 → 실제처럼 수량 입력란이 '보이지 않음'.
+//  tests/fixtures 무변경(읽기 전용) — 이 파일은 새 합성 생성기다.
+const page = body => `<!doctype html><html lang="ko"><body><div id="cartWrap">${body}</div></body></html>`;
+
+// 행 하나. o = { seq, product, name, price, qty, checked, option, rowKey, hidden,
+//  omit: { checkbox, link, price, qty, seq }, qtyValue(입력란 값 덮어쓰기), logQty(order_quantity 덮어쓰기, null = 기록 없음),
+//  qtyType('tel' 기본), extraCheckbox, extraQty, extraLink, extraPriceBox, visibleQty(입력란을 보이게) }
+function row(o) {
+  const qty = o.qty ?? 1;
+  const seqAttr = o.omit?.seq ? '' : `"basket_sequence":"${o.seq}",`;
+  const qtyLog = JSON.stringify({ ...(o.omit?.seq ? {} : { basket_sequence: String(o.seq) }), ...(o.logQty === null ? {} : { order_quantity: String(o.logQty ?? qty) }) });
+  const value = o.qtyValue ?? String(qty);
+  const qtyInput = extra => `<input type="${o.qtyType ?? 'tel'}" class="input_count_modify" name="qty_${o.seq}${extra}" value="${value}"${o.visibleQty ? '' : ' style="display:none"'} data-log-body='${qtyLog}'>`;
+  const link = (n = '') => `<div class="prd_name"><a href="https://www.11st.co.kr/products/${o.product}${n}" name="${o.name}${n}" data-log-body='{${seqAttr}"content_name":"${o.name}${n}","content_no":"${o.product}"}'>${o.name}${n}</a></div>`;
+  const rowKey = o.rowKey ?? `${o.seq}77`;
+  const priceBox = (k = rowKey) => `<div id="price_box_${k}_sale_price" class="price_box"><span class="sale"><i class="number">${o.price}</i>원</span></div>`;
+  return `<li class="s_cart_prd"${o.hidden ? ' style="display:none"' : ''}><div class="c_order_prd_row"><div class="c_order_prd">
+      ${o.omit?.checkbox ? '' : `<span class="c_checkbox"><input type="checkbox"${o.checked === false ? '' : ' checked'}></span>`}
+      ${o.extraCheckbox ? '<span class="c_checkbox2"><input type="checkbox" checked></span>' : ''}
+      ${o.omit?.link ? `<div class="prd_name">${o.name}</div>` : link()}
+      ${o.extraLink ? link('9') : ''}
+      ${o.option ? `<div class="prd_option"><span class="option_txt">${o.option}</span></div>` : ''}
+      <div class="c_order_count3">${o.omit?.qty ? '' : qtyInput('')}${o.extraQty ? qtyInput('_b') : ''}<button type="button" class="btn_count_modify" data-log-body='{${seqAttr}"order_quantity":"${qty + 5}"}'>${qty + 5}</button></div>
+      ${o.omit?.price ? '' : priceBox()}${o.extraPriceBox ? priceBox(`${rowKey}9`) : ''}
+      <div class="total_price"><i class="number">${o.price}</i>원</div>
+    </div></div></li>`;
+}
+const sellerTotal = amount => `<div class="c_order_sum"><span class="txt">판매자 합계</span><span class="total_price"><i class="number">${amount}</i>원</span></div>`;
+// 유료 판매자 영역. s = { key, fee, rows, extraFee, extraUl(두 번째 ul 행 목록), totals(판매자 합계 수, 기본 1), feeInsideUl, hiddenFee }
+function paid(s) {
+  const totals = s.totals ?? 1;
+  const fee = `<div class="c_order_delivery"><span>배송비</span> <span id="delivery_fee_sum_${s.key}"${s.hiddenFee ? ' style="display:none"' : ''}>${s.fee}</span></div>`;
+  return `<div class="c_order_cart_list"><div class="c_order_seller"><strong>판매자</strong></div>
+    <ul>${s.rows.map(row).join('')}${s.feeInsideUl ? `<li class="fee_row">${fee}</li>` : ''}</ul>
+    ${s.extraUl ? `<ul>${s.extraUl.map(row).join('')}</ul>` : ''}
+    ${s.feeInsideUl ? '' : fee}
+    ${s.extraFee ? `<div class="c_order_delivery2"><span id="delivery_fee_sum_${s.key}x">${s.extraFee}</span></div>` : ''}
+    ${Array.from({ length: totals }, () => sellerTotal('99,000')).join('')}
+  </div>`;
+}
+// 무료 후보 영역. s = { rows, totals(기본 1), fee(있으면 배송비 요소 추가) }
+function free(s) {
+  const totals = s.totals ?? 1;
+  return `<div class="b_order_cart_wrap"><div class="c_order_seller"><strong>판매자</strong></div>
+    <ul>${s.rows.map(row).join('')}</ul>
+    <div class="c_order_delivery"><span>배송비</span> <span class="free">무료배송</span></div>
+    ${s.fee ? `<span id="delivery_fee_sum_${s.fee.key}">${s.fee.text}</span>` : ''}
+    ${Array.from({ length: totals }, () => sellerTotal('88,000')).join('')}
+  </div>`;
+}
+const sectionHtml = s => (s.kind === 'free' ? free(s) : s.kind === 'raw' ? s.html : paid(s));
+const cartHtml = sections => page(`${sections.map(sectionHtml).join('')}<div class="c_order_total"><span id="totalOrderPrice" class="total_price"><i class="number">200,000</i>원</span></div>`);
+
+// 표준 합성 장바구니: 유료 4(행 1·1·3·1) + 무료 후보 1(행 1) = 상품 7·판매자 5
+const R = {
+  p1: { seq: 101, product: 9101, name: '[합성] 상품가', price: '1,100', qty: 1 },
+  p2: { seq: 201, product: 9201, name: '[합성] 상품나', price: '4,400', qty: 2 },
+  p3: { seq: 301, product: 9301, name: '[합성] 상품다', price: '3,100', qty: 1 },
+  p4: { seq: 302, product: 9302, name: '[합성] 상품라', price: '9,600', qty: 3, checked: false },
+  p5: { seq: 303, product: 9303, name: '[합성] 상품마', price: '3,300', qty: 1 },
+  p6: { seq: 401, product: 9401, name: '[합성] 상품바', price: '4,100', qty: 1 },
+  p7: { seq: 501, product: 9501, name: '[합성] 상품사', price: '5,100', qty: 1 }
+};
+const FEES = { A: 'fa01', B: 'fb02', C: 'fc03', D: 'fd04' };
+function standardSections(over = {}) {
+  const r = { ...R, ...(over.rows || {}) };
+  return [
+    { kind: 'paid', key: FEES.A, fee: '3,000원', rows: [r.p1], ...(over.A || {}) },
+    { kind: 'paid', key: FEES.B, fee: '2,500원', rows: [r.p2], ...(over.B || {}) },
+    { kind: 'paid', key: FEES.C, fee: '3,500원', rows: [r.p3, r.p4, r.p5], ...(over.C || {}) },
+    { kind: 'paid', key: FEES.D, fee: '4,000원', rows: [r.p6], ...(over.D || {}) },
+    { kind: 'free', rows: [r.p7], ...(over.F || {}) }
+  ];
+}
+const standardCart = (over = {}) => cartHtml(standardSections(over));
+
+module.exports = { row, paid, free, cartHtml, standardSections, standardCart, R, FEES, page, sellerTotal };
