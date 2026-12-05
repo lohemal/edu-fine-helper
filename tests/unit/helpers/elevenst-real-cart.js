@@ -28,10 +28,19 @@ function row(o) {
       ${o.option ? `<div class="prd_option"><span class="option_txt">${o.option}</span></div>` : ''}
       <div class="c_order_count3">${o.omit?.qty ? '' : qtyInput('')}${o.extraQty ? qtyInput('_b') : ''}<button type="button" class="btn_count_modify" data-log-body='{${seqAttr}"order_quantity":"${qty + 5}"}'>${qty + 5}</button></div>
       ${o.omit?.price ? '' : priceBox()}${o.extraPriceBox ? priceBox(`${rowKey}9`) : ''}
-      <div class="total_price"><i class="number">${o.price}</i>원</div>
+      <div class="total_price"><i class="number">${o.price}</i>원</div>${o.rowFeeText ? `<div class="row_delivery"><span>${o.rowFeeText}</span></div>` : ''}
     </div></div></li>`;
 }
 const sellerTotal = amount => `<div class="c_order_sum"><span class="txt">판매자 합계</span><span class="total_price"><i class="number">${amount}</i>원</span></div>`;
+// 묶음 배송 중첩 목록 변형(실제 G0-A 진단 8, 2026-12-06): ul.bundle-list.bundle-list--single > li.group_prd > ul > li.s_cart_prd.
+//  levels = 행을 감싼 ul 단계 수(2 = 실제 구조, 3 이상 = 순수 중첩). extra = { outerRow(바깥 ul 에 직접 둔 추가 행), split(행을 두 안쪽 ul 로 나눔) }. 행마다 배송비 문구(id 없음).
+function nestedList(rows, levels, extra = {}) {
+  const withText = rows.map(r => ({ rowFeeText: '배송비 3,500원', ...r }));
+  let inner = extra.split ? `<li class="group_prd"><ul>${withText.slice(0, 1).map(row).join('')}</ul></li><li class="group_prd"><ul>${withText.slice(1).map(row).join('')}</ul></li>`
+    : `<li class="group_prd"><ul>${withText.map(row).join('')}</ul></li>`;
+  for (let level = 2; level < levels; level++) inner = `<li class="group_prd"><ul class="bundle-list">${inner}</ul></li>`;
+  return `<ul class="bundle-list bundle-list--single">${inner}${extra.outerRow ? row(extra.outerRow) : ''}</ul>`;
+}
 // 유료 판매자 영역. s = { key, fee, rows, extraFee, extraUl(두 번째 ul 행 목록), totals(판매자 합계 수, 기본 1), feeInsideUl, hiddenFee }
 function paid(s) {
   const totals = s.totals ?? 1;
@@ -42,7 +51,7 @@ function paid(s) {
     : s.separated ? `<dl class="c_order_delivery"><dt>배송비</dt><dd><i class="number" id="delivery_fee_sum_${s.key}"${hide}>${String(s.fee).replace(/원$/, '')}</i>원</dd></dl>`
     : `<div class="c_order_delivery"><span>배송비</span> <span id="delivery_fee_sum_${s.key}"${hide}>${s.fee}</span></div>`;
   return `<div class="c_order_cart_list"><div class="c_order_seller"><strong>판매자</strong></div>
-    <ul>${s.rows.map(row).join('')}${s.feeInsideUl ? `<li class="fee_row">${fee}</li>` : ''}</ul>
+    ${s.nested ? nestedList(s.rows, s.nested, s.nestedExtra) : `<ul>${s.rows.map(row).join('')}${s.feeInsideUl ? `<li class="fee_row">${fee}</li>` : ''}</ul>`}
     ${s.extraUl ? `<ul>${s.extraUl.map(row).join('')}</ul>` : ''}
     ${s.feeInsideUl ? '' : fee}
     ${s.extraFee ? `<div class="c_order_delivery2"><span id="delivery_fee_sum_${s.key}x">${s.extraFee}</span></div>` : ''}
@@ -53,7 +62,7 @@ function paid(s) {
 function free(s) {
   const totals = s.totals ?? 1;
   return `<div class="b_order_cart_wrap"><div class="c_order_seller"><strong>판매자</strong></div>
-    <ul>${s.rows.map(row).join('')}</ul>
+    ${s.nested ? nestedList(s.rows, s.nested) : `<ul>${s.rows.map(row).join('')}</ul>`}
     <div class="c_order_delivery"><span>배송비</span> <span class="free">무료배송</span></div>
     ${s.fee ? `<span id="delivery_fee_sum_${s.fee.key}">${s.fee.text}</span>` : ''}
     ${Array.from({ length: totals }, () => sellerTotal('88,000')).join('')}
@@ -88,7 +97,7 @@ const standardCart = (over = {}) => cartHtml(standardSections(over));
 const separatedSections = (over = {}) => standardSections(over).map(s => (s.kind === 'paid' ? { separated: true, ...s, ...(over[Object.keys(FEES).find(k => FEES[k] === s.key)] || {}) } : s));
 const separatedCart = (over = {}) => cartHtml(separatedSections(over));
 
-module.exports = { row, paid, free, cartHtml, standardSections, standardCart, separatedSections, separatedCart, R, FEES, page, sellerTotal };
+module.exports = { row, paid, free, nestedList, cartHtml, standardSections, standardCart, separatedSections, separatedCart, R, FEES, page, sellerTotal };
 
 // 실제 사이트 판매자 주문 합계 구조(G0-A: 판매자 영역마다 행 밖·영역 안 .total_price 1개)를 옛 합성 판매자 영역에 더하는 시험 전제 보정용(2026-12-05 사용자 승인 A군).
 //  금액은 합성 값이며 추출기는 판매자 합계를 금액으로 쓰지 않는다(영역 판정 근거로만 개수를 센다).
