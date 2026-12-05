@@ -164,8 +164,9 @@ function renderIdentityPanel(record) {
 }
 // M-SHIP-AMBIG(사용자 승인 2026-12-05): 이전 버전 배송비 행 안내 문구·새 배송비 행의 판매자·금액 근거(추출기 sellerKey·shipping.evidence — 판매자 이름은 추출하지 않음)
 const LEGACY_SHIP_NOTICE = '이전 버전의 배송비에는 판매자 정보가 없어 새 배송비와 정확하게 연결할 수 없습니다.';
-const LEGACY_SHIP_AMBIG = '이 묶음은 배송비가 여러 개라 짝을 지정할 수 없습니다. 새 배송비를 추가하고 이전 배송비 행을 삭제해 주세요(필요하면 추가된 행의 금액을 직접 고치세요).';
-const LEGACY_SHIP_DELETE = '이전 배송비 행을 삭제하면 그 행(직접 고친 금액 포함)은 백업에 남지만 새 배송비 행에 자동으로 적용하지 않습니다.';
+const LEGACY_SHIP_AMBIG = '이 묶음은 배송비가 여러 개라 짝을 지정할 수 없습니다. 새 배송비로 교체해 주세요(새 배송비 추가 + 이전 배송비 행 삭제).';
+// 사용자 승인 문구(2026-12-05) — 일반 사용자에게 백업 되돌리기 화면이 없으므로 직접 되돌릴 수 있다고 암시하지 않는다
+const LEGACY_SHIP_DELETE = '새 배송비로 교체하면 이전에 직접 수정한 배송비 금액은 새 행에 자동 반영되지 않습니다. 이전 값은 백업에 보존되며, 필요한 경우 새 배송비를 다시 수정해야 합니다.';
 const shippingBasis = item => ` · 판매자 ${item.shipping?.sellerKey || item.sellerKey || '확인 불가'} · 금액 근거 ${item.shipping?.evidence || '없음'}`;
 // M-SI2-2(사용자 승인 2026-12-04): 묶음 목록 S1 — 묶음마다 구역(사유·보류 값·현재 값·짝 선택). 짝 선택지는 그 묶음의 같은 종류 후보만, 순번은 기록의 전역 순번.
 function renderIdentityGroups(record) {
@@ -220,7 +221,7 @@ async function resolveS1(button) {
   const deletes = Object.values(leftovers).filter(value => value === 'delete').length;
   // M-SHIP-AMBIG: 이전 버전 배송비 행 삭제는 따로 명시 확인(백업 보존·새 행에 자동 적용하지 않음 안내)
   const legacyShipDeletes = Object.entries(leftovers).filter(([itemId, value]) => value === 'delete' && (shown.candidates || []).some(c => c.itemId === itemId && HelperUtils.isLegacyShippingRow(c.current))).length;
-  if (legacyShipDeletes && !confirm(`이전 버전 배송비 행 ${legacyShipDeletes}개를 삭제하고 새 배송비 행을 추가합니다. 삭제한 행(직접 고친 금액 포함)은 백업에 남지만 새 배송비 행에 자동으로 적용하지 않습니다. 계속할까요?`)) return;
+  if (legacyShipDeletes && !confirm(`이전 버전 배송비 행 ${legacyShipDeletes}개를 새 배송비 행으로 교체합니다(이전 행 삭제). 이전에 직접 수정한 배송비 금액은 새 행에 자동 반영되지 않습니다. 이전 값은 백업에 보존되지만 화면에서 되돌릴 수는 없으니, 필요한 경우 새 배송비를 다시 수정해야 합니다. 계속할까요?`)) return;
   if (!confirm(`같은 상품 확인을 이렇게 적용할까요?\n\n같은 상품 ${paired.size}개 · 새 품목 ${Object.values(pairs).filter(v => v === 'new').length}개 · 삭제 ${deletes}개(백업 보관)`)) return;
   if (!confirm('다시 확인합니다: 선택한 대로 목록이 바뀝니다. 사용자가 고친 값은 덮어쓰지 않고, 다르면 별도 확인 항목으로 남습니다. 적용할까요?')) return;
   let fresh;

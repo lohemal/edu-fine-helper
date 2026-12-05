@@ -1870,10 +1870,12 @@
         const now = draft.items.find(item => item.id === itemId);
         return U().isLegacyShippingRow(now ?? candidates.find(c => c.itemId === itemId)?.current);
       };
+      const legacyShipIncoming = new Set(); // v1.1.2 배송비 행 묶음의 새 배송비 순번(A 로 추가하면 관측 기준선을 함께 기록)
       for (const [groupIndex, group] of groups.entries()) {
         const legacyIds = group.candidates.map(c => c.itemId).filter(legacyShip);
         if (!legacyIds.length) continue;
         const shipIndexes = incoming.map((item, index) => index).filter(index => incomingGroup[index] === groupIndex && U().isShipping(incoming[index]));
+        shipIndexes.forEach(index => legacyShipIncoming.add(index));
         const oneToOne = legacyIds.length === 1 && shipIndexes.length === 1;
         if (indexes.some(index => legacyIds.includes(pairs[index])) && !oneToOne) return invalid();
         if (shipIndexes.length && legacyIds.some(itemId => leftovers[itemId] === 'keep')) return invalid();
@@ -1906,6 +1908,9 @@
         const x = clone(incoming[Number(index)]);
         const target = pairs[index];
         if (target === 'new') {
+          // M-SHIP-AMBIG A(사용자 조건부 승인 2026-12-05): v1.1.2 배송비 행을 대신하는 새 배송비 행은 그 관측 금액을 기준선(기존 extracted)으로 — 사용자가 뒤에 금액을 고쳐도
+          //  같은 장바구니에서 S2 가 생기지 않게(M-SHIP-REPEAT 규칙과 같음). 미확인 관측은 기준선을 만들지 않는다.
+          if (legacyShipIncoming.has(Number(index)) && U().isShipping(x) && x.shipping.status !== 'unknown') x.extracted = shippingObserved(x);
           x.id = uniqueId(draft, x.id, seq);
           x.provenance = { ...(creatorProv ? U().observationOf(creatorProv) : {}), creation: creationOf({ requestId: detail.creator, type: 'import' }, seq, 'popup-import') };
           draft.items.push(x);
