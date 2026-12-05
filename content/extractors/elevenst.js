@@ -119,10 +119,19 @@
     const rowsIn = node => all(node, ROW_CONTAINER);
     const rowUls = node => all(node, 'ul').filter(ul => ul.querySelector(ROW_CONTAINER));
     const sellerTotals = node => all(node, SELLER_TOTAL).filter(element => !element.closest(ROW_CONTAINER));
+    // 행 목록 ul 판정(묶음 배송 중첩 목록 — 실제 G0-A 진단 7·8, 사용자 승인 2026-12-06): 실제 3상품 영역은
+    //  ul.bundle-list > li.group_prd > ul > li.s_cart_prd 로 행을 가진 ul 이 바깥·안쪽 2개다. 아래를 모두 만족할 때만 '행 목록 하나'로 본다.
+    //  ① rows 가 있고 모든 행의 가장 가까운 ul 이 같은 U ② node 안의 행을 가진 다른 ul 은 모두 U 의 조상이고 행 집합이 U 와 정확히 같음(객체 동일성)
+    //  ③ U 의 행 집합 = rows(객체 동일성), node !== U, node.contains(U). 행이 다른 안쪽 ul 로 나뉘거나 바깥 ul 에 행이 더 있으면 거부.
+    const sameRowSet = (a, b) => a.length === b.length && a.every(item => b.includes(item));
     const sameUl = (node, rows) => {
-      const uls = rowUls(node);
-      if (uls.length !== 1 || !rows.length) return false;
-      return rows.every(row => row.parentElement?.closest('ul') === uls[0]) && node !== uls[0] && node.contains(uls[0]);
+      if (!rows.length) return false;
+      const U = rows[0].parentElement?.closest('ul');
+      if (!U || !rows.every(row => row.parentElement?.closest('ul') === U)) return false;
+      if (node === U || !node.contains(U)) return false;
+      const uRows = all(U, ROW_CONTAINER);
+      if (!sameRowSet(uRows, rows)) return false;
+      return rowUls(node).every(ul => ul === U || (ul.contains(U) && sameRowSet(all(ul, ROW_CONTAINER), uRows)));
     };
     const candidates = [];
     for (const fee of all(document, FEE)) {

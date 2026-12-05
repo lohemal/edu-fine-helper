@@ -95,7 +95,7 @@ test('NEST-7 두 판매자 중첩·영역 중첩·행 겹침·키 충돌 → 바
   assert.equal(shipOf(clash, FEES.C).length, 0, '같은 키 두 영역');
   assert.ok(!shippingOf(clash).some(s => s.shipping.status === 'paid' && (s.totalPrice === 3500 || s.totalPrice === 3000)), '키 충돌 영역 금액 사용');
   // 행 겹침(중첩 행): 중첩 묶음 안 행 안에 행 → 판독 실패·거부
-  const nestedRow = e(nestedCart({ rows: [{ ...R.p3, rowFeeText: '배송비 3,500원' }], nested: 2 }).replace('<div class="c_order_prd_row">', `<div class="c_order_prd_row"><ul>${row(R.p5)}</ul>`));
+  const nestedRow = e(nestedCart({ rows: [{ ...R.p3, rowFeeText: '배송비 3,500원' }], nested: 2 }).replace('<div id="price_box_30177_sale_price"', `<ul>${row(R.p5)}</ul><div id="price_box_30177_sale_price"`)); // 영역 C 의 행(p3) 안에 행 중첩
   assert.equal(nestedRow.coverage.complete, false, '중첩 행인데 완전 판독');
   assert.equal(shipOf(nestedRow, FEES.C).length, 0, '중첩 행 영역 인정');
 });
