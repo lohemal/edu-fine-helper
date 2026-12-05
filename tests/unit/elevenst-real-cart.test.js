@@ -328,7 +328,7 @@ test('REAL11-8c DOM 순서 변경(영역 순서·영역 안 행 순서) — 같�
   assert.equal(shipsOf(storage).length, 5);
 });
 
-test('REAL11-8d 배송비 요소 키 변경 — 자동 승계 없음(이전 확정 행 무변경), S1, Excel 차단; 새 키 행은 미확정 행으로 따로 들어옴(이중 청구 여부는 S1 해결에서 사용자 확인)', async () => {
+test('REAL11-8d 배송비 요소 키 변경 — 자동 승계 없음(이전 확정 행 무변경), S1, Excel 차단; 새 키 행은 활성 추가 없이 같은 S1 에 보류(H-SHIP-REKEY-DUP-1 수정)', async () => {
   const { storage, DS } = await fresh();
   const [shipA] = shipOfSeller(storage, paidSeller(FEES.A));
   await edit(storage, DS, shipA.id, { totalPrice: 3300, shipping: { ...shipA.shipping, status: 'paid', confirmedByUser: true } });
@@ -339,10 +339,10 @@ test('REAL11-8d 배송비 요소 키 변경 — 자동 승계 없음(이전 확�
   assert.ok(groups.some(g => g.candidates.some(c => c.itemId === shipA.id)), `S1 없음 ${JSON.stringify(groups.map(g => g.reason))}`);
   assert.deepEqual(openConflictIds(storage), [], 'S2(자동 비교) 발생');
   assert.equal((await excelRows(storage)).length, 0, 'S1 미해결인데 Excel');
-  // 관찰 기록: 새 키 배송비 행(미확정 3,000)은 목록에 추가됨 — 이전 확정 행(3,300)과 함께 남는지는 S1 해결 선택에 달림
-  const newRows = shipOfSeller(storage, paidSeller('fa99'));
-  assert.equal(newRows.length, 1, '새 키 행 수');
-  assert.notEqual(newRows[0].shipping.confirmedByUser, true, '새 키 행에 사용자 확정이 옮겨짐');
+  // H-SHIP-REKEY-DUP-1 수정(사용자 승인 (b) 2026-12-05) 뒤: 새 키 배송비 행은 목록에 바로 들어가지 않고 이전 확정 행과 같은 shipping-group S1 에 보류된다
+  //  (수정 전 관찰 '새 키 행 1개 활성 추가'는 p 유지 시 이중 청구 경로였음 — 상세 시험은 elevenst-ship-rekey.test.js).
+  assert.equal(shipOfSeller(storage, paidSeller('fa99')).length, 0, '새 키 행이 활성 추가됨');
+  assert.ok(groups.some(g => g.reason === 'shipping-group' && g.candidates.some(c => c.itemId === shipA.id) && g.incoming.some(i => i.shipping?.group?.seller === paidSeller('fa99') && i.shipping.confirmedByUser !== true)), '새 키 행 보류(사용자 확정 없이)');
 });
 
 test('REAL11-8e 상품 옵션(variant) 변경 — 조용한 변경 없음: 이전 품목 보존 + S1, 확정 배송비 그룹 구성 변화는 shipping-group S1, Excel 차단', async () => {

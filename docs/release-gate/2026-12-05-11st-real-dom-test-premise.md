@@ -224,3 +224,19 @@
 | CASE-E02 / elevenst-shipping | 선택 배송비 1 · unknown · sellerKey s77 · 0원 | sellerKey `11st-unverified` | unknown·0원(무료로 간주하지 않음) 그대로 |
 | P2CR-C1 알려진 컨테이너 없음 / p2-2c-r2 | 전제 품목 1 · insufficient · complete:false | 품목 0 | 안전 단언 2개 그대로 |
 | P2CR-C1 컨테이너 밖 품목 / p2-2c-r2 | 전제 품목 2 · insufficient · complete:false | 품목 1 | 안전 단언 2개 그대로 |
+
+## 7. H-SHIP-REKEY-DUP-1 수정((b)+(c), 사용자 승인 2026-12-05)
+
+- 바꾼 제품 파일:
+  - `shared/coordinator.js`: reconcileShipping의 후보 관계에 members 같음/겹침을 추가하고, applyIdentityPairs의 M-SHIP-AMBIG를 일반화했다.
+  - `editor/editor.js`: `writeExcel`·`excelSnapshot` 배송비 충돌 가드를 추가했다.
+  - `shared/utils.js`는 바꾸지 않았다(EXPECTED_UTILS_SHA256 무변경).
+- 가드 위치 근거:
+  - 실제 Excel 파일은 `editor/editor.js` `writeExcel`(유일한 `XLSX.writeFile` 호출)에서만 만들어진다. C1·C2·확인 창 경로가 모두 이 함수를 거치므로 여기서 최종 차단한다.
+  - 같은 판정을 `excelSnapshot`에도 넣어 확인 창 전에 안내한다.
+  - `utils.exportRows`는 행만 만들고 차단 결과를 돌려줄 수단이 없다(편집기도 함께 바꿔야 함). `store.js` `listConflicts`는 충돌 목록·편집기 충돌 창에 섞여 의미가 달라진다.
+- 시험:
+  - `elevenst-ship-rekey.test.js` 13건(수정 전 10 실패), 보완 `elevenst-identity-supp.test.js` SUPP-3(수정 전 실패).
+  - 이 브랜치의 `REAL11-8d`는 결함 관찰 단언('새 키 행 1개 활성 추가')을 수정 후 동작('활성 추가 없이 같은 S1에 보류')으로 바꿨다. 자동 승계 없음·S1·Excel 차단 단언은 유지했다.
+- 전체 회귀: 2285건 중 통과 2283, 실패 2(출시 제외 D5·P2DE-Q3-EXCEL만).
+- 참고: 커밋 7cb366c 메시지의 '수정 전 18건 중 12건 실패'는 커밋 직전 고친 SUPP-2 시험 버그를 포함한 수치다. 커밋된 시험 기준으로는 11건(SUPP-3 + REKEY 10건)이다.

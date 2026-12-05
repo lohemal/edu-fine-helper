@@ -676,7 +676,25 @@ let exportLocked = false;
 let exportPending = false; // 확인 창이 열려 있고 사용자의 명시적 진행을 기다리는 중
 let exportC1Key = null; // 확인 창을 띄운 C1 snapshot 품목 목록(canonical)
 let exportC1Q3 = null; // 확인 창을 띄운 C1 snapshot 의 Q3 승인 대상(incomplete-confirmed 세대 + draft seq) — 그 시도에만 쓰고 소비
+// H-SHIP-REKEY-DUP-1 (c)(Codex High, 사용자 승인 2026-12-05): Excel 파일 생성 직전 배송비 충돌 가드 — 같은 쇼핑몰의 활성(Excel 제외 아님) 유료 배송비 행끼리
+//  비어 있지 않은 배송 그룹 members(추출기 memberKey = product|variant|line)가 같거나 겹치면 같은 배송 묶음 배송비가 두 번 들어갈 수 있으므로 파일을 만들지 않는다.
+//  경고 후 진행 없음, 자동 합산·병합·삭제 없음, 미확인·무료 행은 Excel 행이 아니므로 대상 아님(상태·금액을 바꾸지 않음). 저장소에 이미 공존한 상태(손상·이전 상태)도 같은 판정.
+//  위치: 실제 Excel 파일 생성은 writeExcel(유일한 XLSX.writeFile 호출) 한 곳 — 여기서 최종 차단하고, 같은 판정을 excelSnapshot(C1·C2)에도 넣어 확인 창 전에 안내한다.
+const SHIPPING_CONFLICT_MESSAGE = '같은 배송 묶음의 유료 배송비가 두 번 들어 있어(배송비 충돌) Excel을 만들지 않았습니다. 목록의 배송비 행을 확인해 중복된 배송비를 정리하거나, 남아 있는 확인 요청을 해결한 뒤 다시 시도해 주세요.';
+function shippingConflictOf(items) {
+  const rows = (items || []).map(HelperUtils.normalizeItem)
+    .filter(item => !HelperUtils.isExcludedRecord(item.excluded) && HelperUtils.isShipping(item) && item.shipping.status === 'paid')
+    .map(item => ({ source: item.source, members: Array.isArray(item.shipping.group?.members) ? item.shipping.group.members.map(String) : [] }))
+    .filter(row => row.members.length);
+  for (let i = 0; i < rows.length; i++) {
+    const mine = new Set(rows[i].members);
+    for (let j = i + 1; j < rows.length; j++) if (rows[j].source === rows[i].source && rows[j].members.some(member => mine.has(member))) return SHIPPING_CONFLICT_MESSAGE;
+  }
+  return null;
+}
 function writeExcel(items) {
+  const shippingConflict = shippingConflictOf(items);
+  if (shippingConflict) { alert(shippingConflict); return false; }
   if (exportLocked) return false;
   exportLocked = true;
   $('exportBtn').disabled = true;
@@ -764,6 +782,8 @@ async function excelSnapshot() {
     // Codex M-D3P2-1(§13-17): Excel 제외 상태가 정확 형식이 아닌 품목이 있으면 그 품목을 넣을지 뺄지 알 수 없다 — 같은 snapshot 에서 차단(C1·C2 공통, fail-closed)
     const corruptExcluded = items.filter(item => item.excluded !== undefined && !HelperUtils.isExcludedRecord(item.excluded)).length;
     if (corruptExcluded) return { blocked: `Excel 제외 상태 기록이 손상된 품목 ${corruptExcluded}개가 있어 Excel을 만들 수 없습니다(제외 여부를 확인할 수 없음). 기록을 확인·복구한 뒤 다시 시도해 주세요.` };
+    const shippingConflict = shippingConflictOf(items); // H-SHIP-REKEY-DUP-1 (c): 같은 snapshot 에서 차단(C1·C2 공통)
+    if (shippingConflict) return { blocked: shippingConflict };
     return { items, q3: q3.key, q3Malls: q3.malls };
   } catch (error) {
     return { blocked: `저장된 품목 목록을 읽지 못해 Excel 생성을 중단했습니다(${error?.message || '형식 오류'}).` };

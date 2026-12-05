@@ -404,7 +404,7 @@
     const exact = (p, q) => sellerOf(p) !== null && sellerOf(p) === sellerOf(q) && membersOf(p) !== null && membersOf(p) === membersOf(q);
     const existing = draft.items.filter(item => item.source === mall && U().isShipping(item));
     const confirmed = existing.filter(item => item.shipping.confirmedByUser === true);
-    const relatedCount = q => confirmed.filter(p => related(p, q)).length;
+    const relatedCount = q => confirmed.filter(p => candidate(p, q)).length;
     // 제외 뒤 배송 그룹(사용자 승인 2026-12-04): p 를 마지막으로 확정·승계(rev(p))한 뒤 Excel 제외된 상품(excluded.since > rev(p) — 이번 가져오기의 체크 해제
     //  전환 포함, 위 reconcileImport 가 먼저 기록)이 p 또는 q 의 그룹 구성(members, 추출기 memberKey = product|variant|line)에 있으면 같은 구성이라도
     //  자동 승계하지 않는다 — 배송비가 구성 변화로 달라질 수 있어 사용자 금액을 확인 없이 옮기지 않음(M14). p 보존 + S1 shipping-group(기존 해결 경로).
@@ -417,10 +417,16 @@
       const rev = revOf(draft, p.id);
       return excludedProducts.some(item => item.excluded.since > rev && members.has(memberKeyOf(item.origin)));
     };
+    // H-SHIP-REKEY-DUP-1(Codex High, 사용자 승인 (b) 2026-12-05): 배송비 요소 키(판매자 표지)는 영구 판매자 id 가 아니다 — 키가 바뀌면 related 가 거짓이라
+    //  확정 p 는 removal-unconfirmed, 새 q 는 즉시 활성 추가되어 p '유지' 뒤 같은 배송 묶음 유료 배송비가 이중 반영될 수 있었다.
+    //  판매자 표지가 달라도 비어 있지 않은 group.members 가 같거나 겹치면 사용자 확인 후보(candidate)로 본다 — q 를 바로 넣지 않고 p 와 함께 shipping-group S1 에 보류.
+    //  겹침은 자동 승계 근거가 아니다(자동 승계는 기존 exact: 같은 판매자 표지 + 같은 members 뿐, M14). 해결 선택 검증은 applyIdentityPairs 의 일반화된 M-SHIP-AMBIG.
+    const overlap = (p, q) => { const a = membersList(p); const b = new Set(membersList(q)); return a.length > 0 && b.size > 0 && a.some(member => b.has(member)); };
+    const candidate = (p, q) => related(p, q) || overlap(p, q);
     const held = new Set();
     const inherited = [];
     for (const p of confirmed) {
-      const rel = incomingShipping.filter(q => related(p, q));
+      const rel = incomingShipping.filter(q => candidate(p, q));
       const ex = rel.filter(q => exact(p, q));
       if (rel.length === 1 && ex.length === 1 && relatedCount(ex[0]) === 1 && !excludedSince(p, ex[0])) {
         const q = ex[0];
@@ -1994,6 +2000,34 @@
         const oneToOne = legacyIds.length === 1 && shipIndexes.length === 1;
         if (indexes.some(index => legacyIds.includes(pairs[index])) && !oneToOne) return invalid();
         if (shipIndexes.length && legacyIds.some(itemId => leftovers[itemId] === 'keep')) return invalid();
+      }
+      // H-SHIP-REKEY-DUP-1(사용자 승인 (b) 2026-12-05): M-SHIP-AMBIG 일반화 — 신형 배송비 후보 p(v1.1.2 행 제외, 위 규칙 그대로)와 이 기록의 새 배송비 행 q 가
+      //  같은 배송 묶음 후보(판매자 표지 같음·한쪽 없음, 또는 비어 있지 않은 members 같음/겹침 — reconcileShipping 의 candidate 와 같은 관계)이면:
+      //  ① p 유지(keep)는 거부 — 관련 q 는 새 행으로 들어가거나(이중 청구) 다른 p 와 짝이어야 하므로. ② p 와의 명시 짝은 p·q 가 서로 유일한 후보(1:1)일 때만.
+      //  허용 해결 = 명시 1:1 짝(inheritShipping — id·사용자 금액 유지, 차이는 S2) 또는 새 배송비 추가 + 이전 행 삭제(백업). 어긋나면 identity-pairs-invalid(효과 없음).
+      const nowOf = itemId => draft.items.find(item => item.id === itemId) ?? candidates.find(c => c.itemId === itemId)?.current ?? null;
+      const shipGroupOf = item => (U().isPlainObject(item?.shipping?.group) ? item.shipping.group : null);
+      const shipSellerOf = item => { const g = shipGroupOf(item); return g && g.seller !== null && g.seller !== undefined && g.seller !== '' ? g.seller : null; };
+      const shipMembersOf = item => { const g = shipGroupOf(item); return g && Array.isArray(g.members) ? g.members.map(String) : []; };
+      const shipCandidate = (p, q) => {
+        const sp = shipSellerOf(p);
+        const sq = shipSellerOf(q);
+        if (sp === null || sq === null || sp === sq) return true;
+        const b = new Set(shipMembersOf(q));
+        return shipMembersOf(p).some(member => b.has(member));
+      };
+      const newShipIds = [...new Set(candidateIds)].filter(itemId => { const now = nowOf(itemId); return U().isShipping(now) && !U().isLegacyShippingRow(now); });
+      if (newShipIds.length) {
+        const shipQ = incoming.map((item, index) => index).filter(index => U().isShipping(incoming[index]));
+        const relQ = itemId => shipQ.filter(index => shipCandidate(nowOf(itemId), incoming[index]));
+        const relP = index => newShipIds.filter(itemId => shipCandidate(nowOf(itemId), incoming[index]));
+        for (const itemId of newShipIds) {
+          const qs = relQ(itemId);
+          if (!qs.length) continue;
+          if (leftovers[itemId] === 'keep') return invalid();
+          const from = indexes.filter(index => pairs[index] === itemId);
+          if (from.length && !(qs.length === 1 && relP(qs[0]).length === 1 && from.length === 1 && Number(from[0]) === qs[0])) return invalid();
+        }
       }
       // stale: 후보 품목의 현재 rev(없으면 null)가 기록과 다르면 기록을 최신 후보로 새 세대 → stale-review(효과 0)
       const revNow = itemId => { const current = draft.items.find(item => item.id === itemId); return current ? revOf(draft, itemId) : null; };
