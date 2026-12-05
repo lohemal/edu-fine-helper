@@ -442,19 +442,36 @@
   }
   // 사용자 확정 배송비 행 p 에 새 배송비 행 q 를 승계(같은 그룹 확정 대응·S1 해결 짝 지정 공용): p 의 id·사용자 금액·상태·확정 유지, 그룹 메타·판매자 키는 q.
   //  q 가 확정 금액·무료로 사용자 값과 다르면 S2 항목(totalPrice·shipping, base:null)을 돌려준다(덮어쓰기 없음). 미확인이면 사용자 값 유지.
+  //  M-SHIP-REPEAT(사용자 승인 2026-12-05, §14-7-26 7절·§13-8): 배송비 행도 기존 extracted 를 장바구니 관측 기준선으로 쓴다(새 키 없음). 관측이 확정(미확인 아님)일 때만:
+  //   b = p.extracted.totalPrice — p.extracted 가 객체이고 p·q 가 같은 배송 그룹(판매자 같음·정렬 members 같음)일 때만, 그 밖 null.
+  //   관측 금액·상태 = 사용자 값 → S2 없음, 기준선 ← 관측 / b 가 있고 관측 = 기준선(금액·상태) → S2 없음(사용자만 바꿈 — 사용자 값·기준선 유지) /
+  //   그 밖 → S2(자동 덮어쓰기 없음, base = b(상태 base 는 b>0 이면 'paid', 아니면 'free') 또는 null(결정 A)) — 해결 전에는 기준선을 바꾸지 않는다.
+  //   미확인 관측은 기준선을 건드리지 않는다(관측 없이 기준선을 추정하지 않음).
+  const shippingGroupKey = item => {
+    const g = U().isPlainObject(item?.shipping?.group) ? item.shipping.group : null;
+    if (!g || g.seller === null || g.seller === undefined || g.seller === '' || !Array.isArray(g.members)) return null;
+    return JSON.stringify([g.seller, [...g.members].map(String).sort()]);
+  };
+  const shippingObserved = q => ({ name: '배송비', quantity: 1, quantityStatus: '', totalPrice: q.totalPrice });
   function inheritShipping(draft, p, q, seq, provenance) {
     const raw = { ...clone(p), sellerKey: q.sellerKey, selected: q.selected, url: q.url, shipping: { ...clone(q.shipping), status: p.shipping.status, confirmedByUser: true } };
     const next = U().normalizeItem(raw);
     next.provenance = { ...(provenance ? clone(provenance) : {}), ...lifecycleOf(p.provenance) };
     const fields = {};
-    if (q.shipping.status !== 'unknown') { // 장바구니가 확정 금액·무료를 표시할 때만 비교(미확인이면 사용자 값 유지)
-      if (q.totalPrice !== p.totalPrice) fields.totalPrice = { base: null, current: p.totalPrice, incoming: q.totalPrice };
-      if (q.shipping.status !== p.shipping.status) fields.shipping = { base: null, current: p.shipping.status, incoming: q.shipping.status };
+    if (q.shipping.status !== 'unknown') { // 장바구니가 확정 금액·무료를 표시할 때만 비교(미확인이면 사용자 값·기준선 유지)
+      const sameGroup = shippingGroupKey(p) !== null && shippingGroupKey(p) === shippingGroupKey(q);
+      const b = sameGroup && U().isPlainObject(p.extracted) && Number.isInteger(p.extracted.totalPrice) && p.extracted.totalPrice >= 0 ? p.extracted.totalPrice : null;
+      const bStatus = b === null ? null : b > 0 ? 'paid' : 'free';
+      if (q.totalPrice === p.totalPrice && q.shipping.status === p.shipping.status) next.extracted = shippingObserved(q);
+      else if (!(b !== null && q.totalPrice === b && q.shipping.status === bStatus)) {
+        if (q.totalPrice !== p.totalPrice) fields.totalPrice = { base: b, current: p.totalPrice, incoming: q.totalPrice };
+        if (q.shipping.status !== p.shipping.status) fields.shipping = { base: bStatus, current: p.shipping.status, incoming: q.shipping.status };
+      }
     }
     const index = draft.items.findIndex(item => item.id === p.id);
     draft.items[index] = next;
     touch(draft, p.id, seq);
-    return Object.keys(fields).length ? { itemId: p.id, kind: 'import-update', fields, observed: { name: '배송비', quantity: 1, quantityStatus: '', totalPrice: q.totalPrice }, currentRev: seq } : null;
+    return Object.keys(fields).length ? { itemId: p.id, kind: 'import-update', fields, observed: shippingObserved(q), currentRev: seq } : null;
   }
   // 3차(§13-3 S1 해결 짝 지정·SI4): 관측 provenance 만 꺼냄(없으면 null) — S1 해결은 새 관측이 아니므로 대응 품목의 기존 관측 provenance 를 유지한다
   const observationOnly = prov => (U().isObservationProvenance(prov) ? U().observationOf(prov) : null);
@@ -871,10 +888,13 @@
   //  품목 단위 충돌(both-modified)의 편집기 쪽 값(incoming)과 현재 품목의 식별 근거가 같을 때만 — origin 이 양쪽에 있고 같으며, 배송비 행 여부와
   //  배송 그룹(양쪽 없음 또는 같음)이 같을 때 — incoming.extracted 를 현재 품목 값으로 맞춘다. id·사용자 값·origin·배송 그룹은 바꾸지 않는다.
   //  근거가 다르거나 부족하면 그대로 둔다(resolveIncomingMeta 의 C4B 거부 유지). 기록의 다른 필드·선택 규칙·자동 해결 없음은 그대로.
+  //  M-SHIP-REPEAT: 배송비 행(origin 없음)은 양쪽이 배송비 행이고 배송 그룹(판매자·정렬 members)이 같고 현재 품목에 관측 근거(관측 provenance)가 있을 때만 같은 규칙.
   function realignedIncoming(entry, current) {
     const incoming = entry.incoming;
     if (entry.kind !== 'both-modified' || !U().isPlainObject(incoming) || !U().isPlainObject(current)) return {};
-    if (!U().isPlainObject(incoming.origin) || !U().isPlainObject(current.origin) || !U().sameCanonical(incoming.origin, current.origin)) return {};
+    const shippingPair = U().isShipping(incoming) && U().isShipping(current) && !U().isPlainObject(incoming.origin) && !U().isPlainObject(current.origin)
+      && shippingGroupKey(incoming) !== null && shippingGroupKey(incoming) === shippingGroupKey(current) && U().isObservationProvenance(current.provenance);
+    if (!shippingPair && (!U().isPlainObject(incoming.origin) || !U().isPlainObject(current.origin) || !U().sameCanonical(incoming.origin, current.origin))) return {};
     if (U().isShipping(incoming) !== U().isShipping(current) || !U().sameCanonical(incoming.shipping?.group ?? null, current.shipping?.group ?? null)) return {};
     if (!U().isPlainObject(incoming.extracted) || !U().isPlainObject(current.extracted) || U().sameCanonical(incoming.extracted, current.extracted)) return {};
     return { incoming: { ...clone(incoming), extracted: clone(current.extracted) } };
@@ -902,7 +922,7 @@
   // ---- P2-2d3 2차(§13-8 S2 해결, 결정 ② A·결정 A, 사용자 승인 2026-12-04) ----------------------------------------------------------
   //  기존 resolve 요청 확장: choices = { <itemId>: { <필드>: 'current'|'incoming' } } (import-update 항목), 같은 기록의 다른 항목(import-replace)은 기존 문자열 선택.
   //  선택 단위: quantityStatus 는 quantity 와, shipping(배송비 상태)은 totalPrice 와 한 묶음(그 필드가 함께 있으면 선택은 앞 필드 하나).
-  //  어느 쪽을 골라도 상품 품목의 기준선 extracted ← observed(같은 장바구니에서 재발 방지). base:null(결정 A) 기록도 같다.
+  //  어느 쪽을 골라도 품목의 기준선 extracted ← observed(같은 장바구니에서 재발 방지 — M-SHIP-REPEAT 로 배송비 행 포함, 편집기 S2 opType 'patch' 제외). base:null(결정 A) 기록도 같다.
   //  stale: 필드 단위 현재 값 재계산 — 하나라도 기록의 current 와 다르거나 품목이 없으면 적용하지 않고 기록의 current·currentRev 만 최신으로 갱신(형식 유지).
   //  품목 단위 문자열 선택(1차 규칙)·선택 누락·허용 밖 값은 choice-missing(효과 없음).
   const S2_UNIT_OF = { quantityStatus: 'quantity', shipping: 'totalPrice' };
@@ -987,7 +1007,8 @@
         if (key === 'quantity' && !U().hasKey(entry.fields, 'quantityStatus') && next.quantity >= 1) delete next.quantityStatus;
       }
       // 기준선 ← observed(§13-8). 계획 B: 편집기 저장이 만든 S2(opType 'patch')는 숨은 메타데이터를 바꾸지 않는다(§13-7 4 — 기준선은 가져오기가 이미 반영)
-      if (!U().isShipping(current) && record.opType !== 'patch') next.extracted = clone(entry.observed);
+      //  M-SHIP-REPEAT: 배송비 행도 기준선 ← observed(같은 장바구니에서 해결한 S2 가 다시 열리지 않게). 편집기 S2(opType 'patch')는 제외 유지
+      if (record.opType !== 'patch') next.extracted = clone(entry.observed);
       const normalized = U().normalizeItem(next);
       keepProvenance(normalized, current);
       draft.items[index] = normalized;

@@ -221,7 +221,7 @@ draftBackup:<conflictId>  = { conflict, choices, resolvedAt }             // 충
 | NEW-H3 | import 선적용 → 오래된 편집기 patch 후적용 순서 누락 | 13-7 | 편집기 patch 에 `baseItem` 을 담아 필드 단위 rebase. 숨은 메타데이터는 patch·resolve 로 되돌리지 않음 |
 | NEW-H4 | legacy 교체안이 N7 과 충돌 | 13-2, 13-11 ① | 공통 최소선 M1(복원 기록 없는 삭제 금지)을 확정하고, legacy 처리 자체는 쟁점 ① 선택지로 분리(결정 대기) |
 | NEW-M1 | 정확 키와 "line 한쪽 없음이면 무시"의 모순·비추이 | 13-6 단계 2 | 1차(정확)·2차(부분) 단계로 나누고, 2차는 "서로 유일한 후보"일 때만 대응. 그 밖은 S1 |
-| NEW-M2 | 다중 후보 충돌 스키마·resolver 없음, current 선택 후 기준선 미갱신 | 13-3 S1·S2, 13-8 | S1 은 별도 기록(`draftIdentityReview:*`)·별도 해결 요청. S2 는 필드 단위 기록, 어느 쪽을 골라도 `extracted` 기준선을 관측값으로 갱신 |
+| NEW-M2 | 다중 후보 충돌 스키마·resolver 없음, current 선택 후 기준선 미갱신 | 13-3 S1·S2, 13-8 | S1 은 별도 기록(`draftIdentityReview:*`)·별도 해결 요청. S2 는 필드 단위 기록, 어느 쪽을 골라도 `extracted` 기준선을 관측값으로 갱신(M-SHIP-REPEAT 2026-12-05: 배송비 행 포함, §14-7-26 7절) |
 | NEW-M3 | `seen`·`complete` 가 내용 키·완료 hash 에 없음, store.js 누락 | 13-10, 13-9 P2-2d | `contentKey`(store.js)·`hashOp`(coordinator.js)에 새 필드 포함, P2-2d 파일 목록에 `shared/store.js` 추가 |
 | NEW-M4 | autosave 20ms 고정 대기 테스트 불안정 | (테스트) | 고정 대기 대신 마감 시각이 있는 조건 대기로 변경(제품 코드 변경 없음) |
 | NEW-L1 | 판매자 차이 테스트가 product/line 도 함께 달라 격리 안 됨 | (테스트) | product 가 같고 판매자만 다른 사례 추가 |
@@ -335,7 +335,7 @@ draftBackup:<conflictId>  = { conflict, choices, resolvedAt }             // 충
 | 자동 처리 범위 | 모호 묶음 밖의 정상 대응·추가·제외는 그대로 적용(M11). 모호 묶음의 기존 품목은 손대지 않음 | 충돌하지 않은 필드·숨은 메타데이터는 적용. 충돌 필드는 현재(사용자) 값 유지 | **결정 ⑤ B:** 명시 확인 전에는 목록 변경 없음(상태만 기록). 확인 후 13-19 의 제한 적용 |
 | 보존 데이터 | 모호 묶음의 기존 품목 전부(목록에 그대로) + 새 추출 품목(기록 안에 `incoming[]`, 목록에는 넣지 않음 — 중복 Excel 방지) | 현재 값(목록), 장바구니 새 값과 기준값(기록) | 기존 품목 전부, 이번 추출 결과와 coverage(상태 안) |
 | 사용자 확인 | 필요 | 필요(결정 ② A) | 필요(적용하려면 명시 확인) |
-| 해결 방법 | 새 요청 `type:'identity-resolve'`: 새 품목마다 "기존 품목 X 와 같은 상품"(→ X 에 장바구니 값 반영, X 의 id·사용자 필드 유지, origin 갱신) 또는 "새 품목으로 추가"를 고르고, 짝이 없는 기존 후보마다 "유지"·"삭제(백업)"를 고름 | 기존 `resolve` 요청을 필드 단위로 확장: 필드마다 current/incoming 선택. **어느 쪽을 골라도 `extracted` 를 `observed`(이번에 관측한 장바구니 값)로 갱신**해 같은 장바구니에서 충돌이 반복되지 않게 함(NEW-M2) | 같은 쇼핑몰의 다음 완전 추출이 성공하면 자동 해제. 쟁점 ⑤ 선택지에 따라 사용자의 명시 확인으로도 해제 |
+| 해결 방법 | 새 요청 `type:'identity-resolve'`: 새 품목마다 "기존 품목 X 와 같은 상품"(→ X 에 장바구니 값 반영, X 의 id·사용자 필드 유지, origin 갱신) 또는 "새 품목으로 추가"를 고르고, 짝이 없는 기존 후보마다 "유지"·"삭제(백업)"를 고름 | 기존 `resolve` 요청을 필드 단위로 확장: 필드마다 current/incoming 선택. **어느 쪽을 골라도 `extracted` 를 `observed`(이번에 관측한 장바구니 값)로 갱신**해 같은 장바구니에서 충돌이 반복되지 않게 함(NEW-M2). 배송비 행도 같다(M-SHIP-REPEAT 2026-12-05, §14-7-26 7절 — 관측 = 기준선이면 S2 없음) | 같은 쇼핑몰의 다음 완전 추출이 성공하면 자동 해제. 쟁점 ⑤ 선택지에 따라 사용자의 명시 확인으로도 해제 |
 | stale 판정 | 기록에 후보별 `currentRev` 를 담고, 해결 시 하나라도 다르면 적용하지 않고 기록을 최신 후보로 갱신(I6~I8 와 같은 방식) | 기존 `applyResolve` stale 판정 유지(필드 단위 current 재계산) | 해당 없음(다음 가져오기가 갱신) |
 | Excel 생성 | **차단**(Q1: 미해결이면 관련 품목의 제외 여부와 무관하게 전체 차단, §14-5). legacy 미대응 S1 도 차단(결정 ①) | **차단**(Q1, 결정 ②) | 미확인 S3(`incomplete`)는 **차단**, 1차 승인(`incomplete-confirmed`) 뒤에는 매 Excel 시도 재고지·1회 승인(Q3, §14-3-9) |
 | UI 문구(안) | "같은 상품인지 확인 필요 N건 — 장바구니 상품과 목록 품목의 대응을 확인하세요" | "장바구니 값과 직접 고친 값이 다름 N건 — 남길 값을 고르세요" | "<쇼핑몰> 장바구니 일부를 읽지 못했습니다(읽은 상품 a/표시 상품 b). 목록의 기존 품목은 지우지 않았습니다." |
@@ -435,7 +435,7 @@ result.coverage = {
 1. 편집기 저장 요청의 변경 항목에 **`baseItem`(편집기가 기준으로 본 품목)** 을 담는다. `createEditorSync` 는 이미 품목별 기준(`base.get(id).item`)을 갖고 있다.
 2. `baseRev` 가 현재 rev 와 같으면 지금처럼 그대로 적용(단, M8: 숨은 메타데이터는 현재 값 유지).
 3. 다르면 사용자 편집 가능 필드(name·option·quantity·quantityStatus·totalPrice, 배송비 행의 shipping 확인)별로 `baseItem` 대비 편집기 변경 여부와 현재 변경 여부를 본다. 편집기만 바꿈 → 적용. 현재만 바꿈 → 현재 유지. 같게 바꿈 → 그 값. 다르게 바꿈 → 필드 충돌 기록(기존 patch 충돌, 필드 단위). 다른 편집기끼리의 충돌이면 기존 충돌 체계, 장바구니 값과의 충돌이면 S2.
-4. 숨은 메타데이터(`origin`, `extracted`, `optionText`, `url`, `sellerKey`, `selected`)는 patch·resolve 로 **절대 되돌리지 않는다**(M8). 기존 `applyResolve` 의 incoming 선택도 이 필드는 현재 값으로 합친다.
+4. 숨은 메타데이터(`origin`, `extracted`, `optionText`, `url`, `sellerKey`, `selected`)는 patch·resolve 로 **절대 되돌리지 않는다**(M8). 배송비 행의 `extracted`(관측 기준선, M-SHIP-REPEAT 2026-12-05)도 같다 — stale 갱신의 기준선 재정렬은 양쪽이 배송비 행이고 배송 그룹(판매자·정렬 members)이 같으며 현재 행에 관측 provenance 가 있을 때만. 기존 `applyResolve` 의 incoming 선택도 이 필드는 현재 값으로 합친다.
 5. `baseItem` 이 없는 요청(P2-2d 이전 편집기가 남긴 요청 기록)은 필드별 판단이 불가하므로 rev 가 다르면 지금처럼 품목 단위 충돌로 보존하되, 4번 규칙은 적용한다.
 6. 관계: `seq/revs/born/baseSeq`, `draftConflict:*`·`draftBackup:*`·`openConflicts`·`done`·`doneWatermark`(I1~I8)는 그대로 쓴다. 새 상태 S1 은 `openConflicts` 와 같은 원리의 별도 열린 표식을 쓰며, I4·I6~I8 의 정리·격리 규칙을 같은 방식으로 적용한다(`draftIdentityReview:*` 에 대한 검토 격리 포함).
 7. **편집기 쪽 반영(`shared/store.js` `createEditorSync.adopt`):** 지금은 이 편집기가 보낸 품목의 결과를 받을 때 편집기 값(`mine`)을 그대로 둔다. background 가 rebase 한 품목(사용자 규격 + 최신 장바구니 값·메타데이터)을 받으면 보낸 뒤 다시 고치지 않은 품목은 **background 결과로 바꿔야** 한다. 그대로 두면 편집기의 옛 가격이 다음 저장에서 현재 rev 로 다시 적용되어 장바구니 값을 되돌린다(P2-2b-R `MISS-3/NEW-H3` 이 최종 저장값으로 검사). 또 다른 창의 변경을 받을 때 고친 품목도 품목 단위가 아니라 필드 단위로 합친다(같은 3자 규칙).
@@ -2526,6 +2526,9 @@ Q3에서 d3-1이 `popup.js`에 허용하는 변경:
   - 같은 쇼핑몰, seller가 양쪽에 있으면 같고, `shipping.group.members` **정렬 집합이 정확히 같으면** 유일 대응 → p의 id·사용자 값 승계.
     - q가 미확인이면 사용자 값을 유지한다.
     - q가 확정 금액·무료로 사용자 값과 다르면 **S2**(필드 `totalPrice`·`shipping`).
+    - **기준선(M-SHIP-REPEAT, 사용자 승인 2026-12-05):** 배송비 행도 기존 `extracted`(관측 기준선)를 쓴다(새 키 없음). q 가 확정일 때만 — b = p.`extracted.totalPrice`(p 에 `extracted` 가 있고 p·q 의 판매자·정렬 members 가 같을 때만, 그 밖 없음).
+      q 가 사용자 값과 같으면 S2 없음·기준선 ← q 관측. **b 가 있고 q 가 기준선과 같으면(사용자만 바꿈) S2 없음**(사용자 값·기준선 유지). 그 밖은 S2(base = b, 상태 base 는 b>0 이면 'paid' 아니면 'free', b 가 없으면 null — 결정 A), 해결 전 기준선 무변경.
+      q 가 미확인이면 기준선을 건드리지 않는다. S2 를 어느 쪽으로 해결하든 기준선 ← observed(§13-8, 배송비 행 포함 — 편집기 저장 S2 제외).
   - 그 밖(members 다름·seller 한쪽만 있음·후보 2개 이상)은 p 보존 + **S1 `shipping-group`**이다. 다른 그룹으로 옮기지 않는다(M14).
   - 사용자 확정이 없는 배송비 행만 새 관측으로 교체한다(M11).
 - **confirmedByUser 의미 일관성 테스트 계획**(d3-5에서 고정):
