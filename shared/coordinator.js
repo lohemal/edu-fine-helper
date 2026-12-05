@@ -242,7 +242,8 @@
     const mall = op.mall;
     const incomingAll = (op.items || []).map((raw, index) => U().normalizeItem({ ...raw, id: raw?.id || `item-${seq}-${index}` }));
     const incoming = incomingAll.filter(item => !U().isShipping(item));
-    const mallProducts = draft.items.filter(item => item.source === mall && !U().isShipping(item));
+    // v1.2.0 Fix 1: v1.1.2 배송비 행(isLegacyShippingRow)은 상품이 아니다 — 배송비 경로(reconcileShipping)에서 다룬다
+    const mallProducts = draft.items.filter(item => item.source === mall && !U().isShippingLike(item));
     const scope = mallProducts.filter(item => item.excluded === undefined);
     const excludedItems = mallProducts.filter(item => U().isExcludedRecord(item.excluded) && hasProduct(item)); // 손상 excluded 는 복원·대응·변경하지 않음(Codex M-D3P2-1)
     const legacy = scope.filter(item => !hasProduct(item));
@@ -331,7 +332,7 @@
     for (const [item, x] of restorations) { const entry = updateMatched(draft, item, x, seq, provenance, { restore: true }); if (entry) conflicts.push(entry); }
     for (const [item, x] of promotions) { const entry = updateMatched(draft, item, x, seq, provenance); if (entry) conflicts.push(entry); }
     // 배송비 행(결정 ④ B·§13-18·§14-7-26 7절, d3-5)
-    const shipping = reconcileShipping(draft, op, seq, provenance, incomingAll.filter(item => U().isShipping(item)));
+    const shipping = reconcileShipping(draft, op, seq, provenance, incomingAll.filter(item => U().isShipping(item)), keptIds);
     conflicts.push(...shipping.conflicts);
     groups.push(...shipping.groups);
     // 새 품목 추가(미대응 이전 버전 품목이 있으면 같은 S1 에만 — 목록에 넣지 않음) + 남은 새 배송비 행(같은 쇼핑몰 남은 배송비 행과 중복 제외)
@@ -365,7 +366,7 @@
   //  정확히 같고 서로 유일할 때만 승계(p 의 id·사용자 금액·상태 유지, 그룹 메타는 q). q 가 확정 금액·무료로 사용자 값과 다르면 S2(totalPrice·shipping, base:null).
   //  후보가 있지만 정확 대응이 아니면(members 다름·seller 한쪽만·후보 여럿) p 보존 + S1 shipping-group(q 는 기록에만). 후보가 없으면 p 보존 + S1 removal-unconfirmed(Q4).
   //  다른 판매자 그룹으로 금액을 옮기지 않는다(M14). 사용자 확정이 없는 행은 기존 규칙(읽은 시점에 있던 행 교체, 그 뒤 수정된 행은 import-replace 보존).
-  function reconcileShipping(draft, op, seq, provenance, incomingShipping) {
+  function reconcileShipping(draft, op, seq, provenance, incomingShipping, keptIds = new Set()) {
     const baseSeq = Number(op.baseSeq) || 0;
     const mall = op.mall;
     const conflicts = [];
@@ -414,6 +415,16 @@
       if (!rel.length) { groups.push({ groupKey: `shipping:${p.id}`, reason: 'removal-unconfirmed', incoming: [], candidates: [s1Candidate(draft, p)] }); continue; }
       rel.forEach(q => held.add(q));
       groups.push({ groupKey: `shipping:${p.id}`, reason: 'shipping-group', incoming: rel.filter(q => !consumed.has(q)), candidates: [s1Candidate(draft, p)] });
+    }
+    // v1.2.0 Fix 1(사용자 승인 2026-12-05): 같은 쇼핑몰의 v1.1.2 배송비 행(판매자·그룹 근거 없음)이 있으면 남은 새 배송비 행을 바로 추가하지 않고
+    //  하나의 shipping-group S1(incoming = 남은 새 배송비 행, candidates = 이전 배송비 행, 묶음 키 shipping:<첫 이전 행 id>)에 보류한다 — 자동 병합·삭제·중복 추가 없음.
+    //  남은 새 배송비 행이 없으면 removal-unconfirmed(삭제 없음). 같은 관측(oh)에서 사용자가 유지한(kept) 이전 행은 다시 묻지 않는다(없는 것으로 보고 기존 규칙).
+    //  승계는 S1 해결의 명시 짝 지정으로만(applyIdentityPairs → 정규화한 행으로 inheritShipping).
+    const legacyShips = draft.items.filter(item => item.source === mall && U().isLegacyShippingRow(item) && !keptIds.has(item.id));
+    if (legacyShips.length) {
+      const open = incomingShipping.filter(q => !consumed.has(q) && !held.has(q));
+      open.forEach(q => held.add(q));
+      groups.push({ groupKey: `shipping:${legacyShips[0].id}`, reason: open.length ? 'shipping-group' : 'removal-unconfirmed', incoming: open, candidates: legacyShips.map(p => s1Candidate(draft, p)) });
     }
     // 같은 q 를 여러 S1 묶음에 두지 않는다(첫 묶음에만 기록, 나머지 묶음에서는 빼고 남은 묶음만)
     const recorded = new Set();
@@ -1821,14 +1832,14 @@
         if (typeof target !== 'string' || !candidateIds.includes(target) || paired.has(target)) return invalid();
         if (!candidateGroups.get(target)?.has(incomingGroup[Number(index)])) return invalid(); // 다른 묶음의 후보(M-SI2-2)
         const current = draft.items.find(item => item.id === target);
-        if (current && U().isShipping(current) !== U().isShipping(incoming[Number(index)])) return invalid();
+        if (current && U().isShippingLike(current) !== U().isShipping(incoming[Number(index)])) return invalid(); // v1.2.0 Fix 1: v1.1.2 배송비 행도 배송비
         paired.add(target);
       }
       const rest = candidateIds.filter(itemId => !paired.has(itemId));
       if (Object.keys(leftovers).length !== rest.length || !rest.every(itemId => ['keep', 'exclude', 'delete'].includes(leftovers[itemId]))) return invalid();
       for (const itemId of rest) {
         const current = draft.items.find(item => item.id === itemId);
-        if (leftovers[itemId] === 'exclude' && current && U().isShipping(current)) return invalid();
+        if (leftovers[itemId] === 'exclude' && current && U().isShippingLike(current)) return invalid();
       }
       // stale: 후보 품목의 현재 rev(없으면 null)가 기록과 다르면 기록을 최신 후보로 새 세대 → stale-review(효과 0)
       const revNow = itemId => { const current = draft.items.find(item => item.id === itemId); return current ? revOf(draft, itemId) : null; };
@@ -1870,7 +1881,9 @@
         // M-UPGRADE-1(사용자 승인 2026-12-04): 관측 provenance 가 없는 이전 품목(v1.1.2 등)을 사용자가 명시로 짝 지으면 그 S1 을 만든 관측의 provenance 를 승계한다
         //  (추정 아님 — 그 관측의 품목과 같은 상품이라는 사용자 확인). 생성 관측 provenance 를 찾을 수 없으면 만들지 않는다. 이미 출처가 있으면 기존 것 유지.
         const prov = observationOnly(current.provenance) ?? (creatorProv ? U().observationOf(creatorProv) : null);
-        const entry = U().isShipping(current) ? inheritShipping(draft, current, x, seq, prov)
+        // v1.2.0 Fix 1: v1.1.2 배송비 행은 shipping 객체가 없어 정규화한 행(id·사용자 금액 유지, 상태는 금액 기준)으로 승계 — 금액이 다르면 S2
+        const shippingRow = U().isShipping(current) ? current : U().isLegacyShippingRow(current) ? { ...U().normalizeItem(current), provenance: current.provenance } : null;
+        const entry = shippingRow ? inheritShipping(draft, shippingRow, x, seq, prov)
           : updateMatched(draft, current, x, seq, prov, { restore: U().isExcludedRecord(current.excluded) });
         if (entry) conflicts.push(entry);
       }
@@ -1881,7 +1894,9 @@
         if (choice === 'keep') {
           const reason = candidates.find(c => c.itemId === itemId).reason;
           // M-UPGRADE-1: 대응되지 않은 이전 버전 품목(legacy-unmatched)의 유지도 같은 형식으로 기록 — 같은 oh 에서 다시 묻지 않고 출처 혼재 보류에서 뺀다(출처는 만들지 않음)
-          if ((reason === 'removal-unconfirmed' || reason === 'legacy-unmatched') && creatorProv && typeof creatorProv.oh === 'string' && creatorProv.oh) kept[itemId] = creatorProv.oh;
+          //  v1.2.0 Fix 1: v1.1.2 배송비 행의 shipping-group 유지도 같은 형식(같은 oh 에서 다시 묻지 않음)
+          const legacyShipKeep = reason === 'shipping-group' && U().isLegacyShippingRow(before.get(itemId));
+          if ((reason === 'removal-unconfirmed' || reason === 'legacy-unmatched' || legacyShipKeep) && creatorProv && typeof creatorProv.oh === 'string' && creatorProv.oh) kept[itemId] = creatorProv.oh;
           continue;
         }
         if (index < 0) continue; // 이미 없는 후보(삭제됨) — 바꿀 것이 없다

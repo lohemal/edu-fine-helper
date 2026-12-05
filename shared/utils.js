@@ -3,6 +3,27 @@
   const SHIPPING_NAME = '배송비';
   const SHIPPING_STATUSES = ['paid', 'free', 'unknown'];
   const isShipping = item => Boolean(item && item.shipping && typeof item.shipping === 'object');
+  // v1.2.0 Fix 1(사용자 승인 2026-12-05): v1.1.2 가 저장한 배송비 행 — 실제 v1.1.2 코드(태그 v1.1.2 shared/utils.js normalizeItem 9필드 고정,
+  //  content/extractors/elevenst.js·gmarket.js shippingItems)가 만든 형태 전체를 요구한다: 키가 정확히 9개(id·selected·name·option·quantity·totalPrice·
+  //  unitPrice·source·url — shipping·origin·provenance·excluded 등 그 밖 키 없음), name '배송비', option '', id = '11st-shipping-<시각>-<순번>'(11번가)
+  //  또는 'gm-shipping-<시각>-<순번>'(G마켓, source 와 짝), url = 같은 쇼핑몰 도메인의 페이지 주소(장바구니 location.href)이며 상품 주소가 아님.
+  //  이름만 '배송비'인 상품 행(v1.1.2 상품 id '11st-<시각>-<순번>'·상품 주소·origin)은 해당하지 않는다. 사용자가 고친 금액·수량은 허용(정수·0 이상).
+  const LEGACY_V112_KEYS = ['id', 'selected', 'name', 'option', 'quantity', 'totalPrice', 'unitPrice', 'source', 'url'];
+  const LEGACY_SHIPPING_MALLS = {
+    '11번가': { id: /^11st-shipping-\d+-\d+$/, url: /^https:\/\/([a-z0-9-]+\.)*11st\.co\.kr\//i },
+    'G마켓': { id: /^gm-shipping-\d+-\d+$/, url: /^https:\/\/([a-z0-9-]+\.)*gmarket\.(co\.kr|com)\//i }
+  };
+  const isLegacyShippingRow = item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const keys = Object.keys(item);
+    if (keys.length !== LEGACY_V112_KEYS.length || !LEGACY_V112_KEYS.every(key => Object.prototype.hasOwnProperty.call(item, key))) return false;
+    const mall = Object.prototype.hasOwnProperty.call(LEGACY_SHIPPING_MALLS, item.source) ? LEGACY_SHIPPING_MALLS[item.source] : null;
+    if (!mall || typeof item.id !== 'string' || !mall.id.test(item.id) || typeof item.url !== 'string' || !mall.url.test(item.url) || legacyProductOf(item.url) !== null) return false;
+    return item.name === SHIPPING_NAME && item.option === '' && typeof item.selected === 'boolean'
+      && Number.isInteger(item.quantity) && item.quantity >= 1 && Number.isFinite(item.totalPrice) && item.totalPrice >= 0 && Number.isFinite(item.unitPrice) && item.unitPrice >= 0;
+  };
+  // 배송비 행 종류 판별(신규 형식 shipping 객체 또는 v1.1.2 배송비 행) — 조정자 짝 종류 검사·편집기 짝 후보 공용
+  const isShippingLike = item => isShipping(item) || isLegacyShippingRow(item);
   // P2-2c: 추출기가 만든 식별 메타데이터(origin·extracted·shipping.group, 설계 §13-4·§13-18)는 사용자가 편집하지 않으며
   // 정규화에서 그대로 보존한다(값을 만들거나 고치지 않음). 객체가 아니면 버린다.
   const metaCopy = value => (value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : undefined);
@@ -1755,5 +1776,5 @@
   });
 
   // 페이지(window)와 background service worker(self) 양쪽에서 사용한다(P1-R3).
-  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, reconcilePlan, reconcileGroupKey, legacyProductOf, isImportUpdateEntry, isIdentityGroups, isExcludedRecord, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
+  (typeof window !== 'undefined' ? window : self).HelperUtils = { won, normalizeItem, validate, inspect, exportRows, dedupKey, importDedupKey, groupProducts, isShipping, isLegacyShippingRow, isShippingLike, mergeItems, finalizeMerge, canon, canonDigest, CanonError, OP_CONTENT_FIELDS, opContent, QUARANTINE_BUDGET, canonDigestSync, legacyOpHash, legacyCandidatesOf, legacyCandidateView, hasKey, isPlainObject, isRegularConflictRecord, sameCanonical, isRegularBackup, parseIdentityKey, isRegularIdentityDetail, IDENTITY_PREFIX, OH_VERSION, OH_COVERAGE_FIELDS, ohInputOf, ohOf, observedProjection, OBSERVATION_FIELDS, isObservationProvenance, observationOf, isCreationRecord, CREATION_FIELDS, isRestorationRecord, TOMBSTONE_SCHEMA, isTombstoneEntry, latestTombstoneOf, isCorruptTombstoneContainer, SEEN_FIELDS, seenOf, importFormOf, reconcilePlan, reconcileGroupKey, legacyProductOf, isImportUpdateEntry, isIdentityGroups, isExcludedRecord, TERMINAL_TEXT, strictDoneStatus, resultDetails, srv1, p0ids, a2, p8 };
 })();
