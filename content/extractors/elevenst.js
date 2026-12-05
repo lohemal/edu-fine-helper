@@ -1,97 +1,79 @@
 (function () {
   const B = window.CartExtractorBase;
   const PRODUCT_LINKS = '.prd_name > a[href*="11st.co.kr/products/"],a[data-log-body][name][href*="11st.co.kr/products/"]';
-  const QTY = 'input.input_count_modify,input[name^="qty_"],button.btn_count_modify';
-  const PRICE = '[id^="price_box_"][id$="_sale_price"] i.number,[id^="price_box_"][id$="_sale_price"] .number,.total_price i.number';
   const UNVERIFIED_KEY = '11st-unverified';
-  // P2C-C1: 장바구니 행을 상품 링크와 독립적으로 세는 근거(행마다 하나인 수량 입력란). 버튼만 있는 행은 셀 수 없다.
+  // 실제 11번가 호환(사용자 승인 설계, 2026-12-05 — G0-A DevTools 개수 확인):
+  //  수량 입력란 = 행마다 1개(type tel, display:none 이라 화면 크기 0 — 행이 보이면 입력란이 렌더되지 않아도 허용). button.btn_count_modify 는 수량 근거가 아니다.
   const ROW_CONTROLS = 'input.input_count_modify,input[name^="qty_"]';
-  // P2CR-C1: 장바구니 행 컨테이너. 상품 링크·수량 입력란이 없는 판독 실패 행도 세기 위해 행 자체를 독립 근거로 센다.
-  // G0 사용자 점검(2026-12-04): 실제 11번가 장바구니의 상품 한 줄 = li.s_cart_prd(7행 — 안에 상품 링크 7·금액 7, 중첩 0). '.prd_item' 은 실제 0개 —
-  //  합성 fixture 호환으로 함께 둔다(두 선택자 모두 같은 규칙으로 각 행을 검증). div.c_order_count3 는 수량 하위 영역이라 행이 아니다(G0 C·D=0).
+  // 행 금액 = 행 안의 금액 상자([id^=price_box_][id$=_sale_price]) 숫자만. 행 밖 판매자 합계(.total_price)는 쓰지 않는다.
+  const ROW_PRICE_BOX = '[id^="price_box_"][id$="_sale_price"]';
+  const PRICE_NUMBER = 'i.number,.number';
+  const CHECKBOX = 'input[type="checkbox"]';
+  const FEE = '[id^="delivery_fee_sum_"]';
+  const SELLER_TOTAL = '.total_price';
+  // P2CR-C1·G0(2026-12-04): 장바구니 행 컨테이너. 실제 = li.s_cart_prd(7행, 중첩 0), '.prd_item' 은 실제 0개 — 합성 fixture 호환으로 함께 둔다.
+  //  행 = 상품 링크의 가장 가까운 행 컨테이너(작은 조상 추정 방식은 쓰지 않음 — 결함 B: 체크박스 없는 하위 영역을 행으로 잡아 선택 기본값 true).
   const ROW_CONTAINER = '.prd_item,li.s_cart_prd';
   const OPTION = ['.option_txt', '.prd_option', '[class*="option"]', '[class*="selected"]', '[class*="variant"]', '[class*="choice"]'];
+  const all = (root, selector) => [...root.querySelectorAll(selector)];
 
   function logBody(element) {
     try { return JSON.parse(element?.getAttribute('data-log-body') || '{}'); }
     catch { return {}; }
   }
-  // 장바구니 줄 번호(basket_sequence). 상품 링크 → 같은 영역의 수량 요소 순으로 읽고, 없으면 null(추측하지 않음).
-  function basketSequence(link, root = inferredRoot(link)) {
-    const data = logBody(link);
-    if (data.basket_sequence) return String(data.basket_sequence);
-    const qtyData = logBody(root?.querySelector(QTY));
-    return qtyData.basket_sequence ? String(qtyData.basket_sequence) : null;
-  }
-  function inferredRoot(link) {
-    let node = link;
-    let fallback = link.parentElement;
-    for (let depth = 0; node && depth < 12; depth++, node = node.parentElement) {
-      const links = node.querySelectorAll?.(PRODUCT_LINKS).length || 0;
-      const hasQuantity = Boolean(node.querySelector?.(QTY));
-      const hasPrice = Boolean(node.querySelector?.(PRICE));
-      if (links === 1 && hasQuantity && hasPrice) return node;
-      if (links === 1) fallback = node;
+  const presentValue = value => value !== undefined && value !== null;
+  // 행 판독: 상품 링크·수량 입력란(type hidden 아님)·금액 상자·체크박스가 각각 정확히 1개여야 한다. 하나라도 어긋나면 issues(→ unread, complete:false).
+  //  수량 = 입력란 값(양의 정수). data-log-body.order_quantity 가 있으면 같아야 한다. 선택 = 행의 체크박스 하나의 checked(불명이면 판독 실패 — 기본값 true 없음).
+  function readRow(row, links) {
+    const issues = [];
+    if (links.length !== 1) issues.push('한 행에 상품 링크가 하나가 아님');
+    const inputs = all(row, ROW_CONTROLS);
+    let count = null;
+    if (inputs.length !== 1) issues.push('한 행에 수량 입력란이 하나가 아님');
+    else if (String(inputs[0].getAttribute('type') || '').trim().toLowerCase() === 'hidden') issues.push('수량 입력란이 숨은 입력(hidden)');
+    else {
+      const raw = String(inputs[0].value ?? '').trim();
+      count = /^[1-9]\d{0,4}$/.test(raw) ? Number(raw) : null;
+      const logged = logBody(inputs[0]).order_quantity;
+      if (count === null) issues.push('수량 값이 양의 정수가 아님');
+      else if (presentValue(logged) && !(/^\d{1,5}$/.test(String(logged).trim()) && Number(String(logged).trim()) === count)) {
+        issues.push('수량 값과 수량 기록이 다름');
+        count = null;
+      }
     }
-    return fallback;
-  }
-  // 장바구니 줄 단위로 고유화한다. 줄 번호가 있으면 줄 번호로, 없으면 링크가 속한 영역 요소로 구분한다
-  // (P2-2c: 같은 상품 링크 주소라도 다른 줄·다른 판매자 영역이면 합치지 않음).
-  function uniqueRoots() {
-    const byLine = new Map();
-    for (const link of document.querySelectorAll(PRODUCT_LINKS)) {
-      const root = inferredRoot(link);
-      const sequence = basketSequence(link, root);
-      const key = sequence ? `basket:${sequence}` : root;
-      if (!byLine.has(key)) byLine.set(key, { root, link, sequence });
-    }
-    const entries = [...byLine.values()];
-    // 같은 영역을 줄 번호 있는 링크와 없는 링크가 함께 가리키면 한 줄로 본다.
-    return entries.filter((entry, index) => B.visible(entry.root)
-      && !entries.some((other, j) => j < index && other.root === entry.root));
-  }
-  // 수량은 data-log-body.order_quantity → 입력란 값 순으로 사용하고, 확인되지 않으면 null.
-  function quantity(root) {
-    const control = root.querySelector(QTY);
-    const data = logBody(control);
-    return B.quantity(data.order_quantity) ?? B.quantity(control?.value) ?? B.quantity(control?.getAttribute?.('data-value')) ?? null;
-  }
-  function selected(root) {
-    const checkbox = root.querySelector('input[type="checkbox"]');
-    if (checkbox) return checkbox.checked;
-    const button = root.querySelector('[role="checkbox"],[aria-checked]');
-    return button ? button.getAttribute('aria-checked') === 'true' : true;
-  }
-  // price_box_<판매자키>_sale_price 에서 판매자 키 전체를 읽는다.
-  // 키에 밑줄이 포함되어도(seller_123) 잘리지 않도록 접두·접미사만 제거한다.
-  function sellerKeyFromId(id) {
-    const value = String(id || '');
-    return value.match(/^price_box_(.+)_sale_price$/)?.[1] || value.match(/^price_box_(.+)$/)?.[1] || '';
-  }
-  function sellerKey(root) {
-    const priceBox = root.querySelector('[id^="price_box_"]');
-    return sellerKeyFromId(priceBox?.id);
+    const boxes = all(row, CHECKBOX);
+    const selected = boxes.length === 1 ? boxes[0].checked === true : null;
+    if (selected === null) issues.push('선택 여부를 확인할 수 없음');
+    const priceBoxes = all(row, ROW_PRICE_BOX);
+    const totalPrice = priceBoxes.length === 1 ? B.money(priceBoxes[0].querySelector(PRICE_NUMBER)?.textContent) : 0;
+    if (priceBoxes.length !== 1) issues.push('한 행에 금액 영역이 하나가 아님');
+    // 장바구니 줄 번호(basket_sequence): 상품 링크 → 행의 수량 입력란 순. 없으면 null(추측하지 않음).
+    const link = links[0];
+    const linkSeq = logBody(link).basket_sequence;
+    const inputSeq = inputs.length === 1 ? logBody(inputs[0]).basket_sequence : undefined;
+    const sequence = linkSeq ? String(linkSeq) : inputSeq ? String(inputSeq) : null;
+    return { row, link, links, count, selected, totalPrice, sequence, issues, controls: inputs.length, validQuantity: count !== null };
   }
   // P2-2c 식별 정보(§13-4). DOM 에서 읽은 값만 쓰고, 없으면 null + evidence 'none'.
+  //  판매자: 검증된 판매자 식별값이 없으므로(행의 price_box 키는 행마다 다르고, 행 log 의 어떤 값도 배송비 요소 키와 맞지 않음 — G0-A) 항상 null.
+  //  상품 대응은 product + variant + line 으로 한다.
   function originOf(item, link, sequence) {
     const href = String(link.href || '');
     const number = href.match(/11st\.co\.kr\/products\/(\d+)/)?.[1];
     const product = number ? { product: `products:${number}`, productEvidence: 'products-path' }
       : href ? { product: `url:${href.split('#')[0]}`, productEvidence: 'url' } : { product: null, productEvidence: 'none' };
-    const seller = item.sellerKey && item.sellerKey !== UNVERIFIED_KEY ? { seller: `price_box:${item.sellerKey}`, sellerEvidence: 'price_box' } : { seller: null, sellerEvidence: 'none' };
     const line = sequence ? { line: `basket:${sequence}`, lineEvidence: 'basket_sequence' } : { line: null, lineEvidence: 'none' };
     const confidence = !product.product ? 'low' : line.line ? 'high' : 'medium';
-    return { v: 1, mall: '11번가', ...seller, ...product, variant: item.optionText || '', ...line, occ: 0, confidence };
+    return { v: 1, mall: '11번가', seller: null, sellerEvidence: 'none', ...product, variant: item.optionText || '', ...line, occ: 0, confidence };
   }
   function productItem(entry, index) {
-    const { root, link } = entry;
+    const { row, link, count } = entry;
     const name = (link.getAttribute('name') || logBody(link).content_name || link.textContent || '')
       .replace(/^\s*상품명\s*[:：]\s*/i, '').replace(/\s+/g, ' ').trim();
-    const count = quantity(root);
-    const totalPrice = B.money(root.querySelector(PRICE)?.textContent);
+    const totalPrice = entry.totalPrice;
     const item = {
       id: `11st-${Date.now()}-${index}`,
-      selected: selected(root),
+      selected: entry.selected === true,
       name,
       option: 'EA',
       quantity: count || 0,
@@ -99,11 +81,11 @@
       unitPrice: count ? Math.round(totalPrice / count) : 0,
       source: '11번가',
       url: link.href || location.href,
-      sellerKey: sellerKey(root) || UNVERIFIED_KEY
+      sellerKey: UNVERIFIED_KEY
     };
     if (!count) item.quantityStatus = 'unknown';
     // P2-1: 옵션으로 표시된 글자만 읽는다(실제 11번가 옵션 표시 구조는 미검증 — 확인되지 않으면 비워 둠).
-    const option = B.optionText(root, OPTION, { exclude: PRODUCT_LINKS });
+    const option = B.optionText(row, OPTION, { exclude: PRODUCT_LINKS });
     if (option) item.optionText = option;
     item.origin = originOf(item, link, entry.sequence);
     item.extracted = B.extractedOf(item);
@@ -124,88 +106,137 @@
       shipping: { status: parsed.status, sellerKey: key, evidence: parsed.evidence, group }
     };
   }
-  // 판매자별로 delivery_fee_sum_<판매자키> 요소를 찾아 상태를 판정한다.
-  //  - 요소가 없거나 해석할 수 없으면 unknown (무료로 간주하지 않음)
-  //  - 선택된 상품이 없는 판매자는 제외
-  //  - 전체 합계(delivery_fee_sum_total 등 상품과 연결되지 않는 키)는 사용하지 않음
-  function shippingItems(products) {
+  // 판매자(배송) 영역 판정 — 클래스 이름에 기대지 않고 구조로만(사용자 승인 설계 2026-12-05).
+  //  유료 영역: 배송비 요소 [id^=delivery_fee_sum_] 마다 '행 컨테이너를 가진 가장 가까운 조상'. 아래를 모두 만족할 때만 인정:
+  //   배송비 요소 정확히 1개(보임, 행 밖) · 행을 가진 ul 정확히 1개(영역의 모든 행의 가장 가까운 ul 이 그 하나) · 행 밖 판매자 합계(.total_price) 정확히 1개 ·
+  //   다른 후보와 행 겹침·중첩 없음 · 같은 배송비 키를 가진 다른 후보 없음 · 영역의 모든 행이 정상 판독.
+  //  무료 후보 영역: 인정된 유료 영역에 속하지 않는 행의 ul 에서 시작해, 그 ul 의 행만 가진 가장 큰 조상(부모는 행이 더 많음).
+  //   배송비 요소 0 · 판매자 합계 1 · 행을 가진 ul 1 · 모든 행 정상 · 모든 상품에 줄 번호 · 같은 구성의 다른 무료 후보 없음 → 'unknown' 1행(무료·0원 자동 판정 없음).
+  //  그 밖 행 = 판매자 미확인('unknown', 기존과 같음). 어느 영역도 다른 영역의 행·금액을 가져오지 않는다.
+  function sectionsOf(rowEntries) {
+    const validRows = new Set(rowEntries.filter(entry => entry.product && !entry.issues.length).map(entry => entry.row));
+    const productOfRow = new Map(rowEntries.filter(entry => entry.product).map(entry => [entry.row, entry.product]));
+    const rowsIn = node => all(node, ROW_CONTAINER);
+    const rowUls = node => all(node, 'ul').filter(ul => ul.querySelector(ROW_CONTAINER));
+    const sellerTotals = node => all(node, SELLER_TOTAL).filter(element => !element.closest(ROW_CONTAINER));
+    const sameUl = (node, rows) => {
+      const uls = rowUls(node);
+      if (uls.length !== 1 || !rows.length) return false;
+      return rows.every(row => row.parentElement?.closest('ul') === uls[0]) && node !== uls[0] && node.contains(uls[0]);
+    };
+    const candidates = [];
+    for (const fee of all(document, FEE)) {
+      let section = fee.parentElement;
+      while (section && !section.querySelector(ROW_CONTAINER)) section = section.parentElement;
+      if (!section) continue;
+      const rows = rowsIn(section);
+      const key = fee.id.slice('delivery_fee_sum_'.length);
+      // 키가 미확인·무료 후보 묶음 키와 겹치면(배송비 요소 id 가 우연히 같은 글자) 묶음이 섞일 수 있어 인정하지 않는다
+      const ok = Boolean(key) && key !== UNVERIFIED_KEY && !key.startsWith('section:') && B.visible(fee) && !fee.closest(ROW_CONTAINER) && all(section, FEE).length === 1
+        && sameUl(section, rows) && sellerTotals(section).length === 1 && rows.every(row => validRows.has(row));
+      if (ok) candidates.push({ fee, section, rows, key });
+    }
+    const conflicts = (a, b) => a.section.contains(b.section) || b.section.contains(a.section)
+      || a.rows.some(row => b.rows.includes(row)) || a.key === b.key;
+    const paid = candidates.filter(a => !candidates.some(b => b !== a && conflicts(a, b)));
+    const covered = new Set(paid.flatMap(section => section.rows));
+    const freeCandidates = [];
+    const seenUls = new Set();
+    for (const entry of rowEntries) {
+      if (covered.has(entry.row)) continue;
+      const ul = entry.row.parentElement?.closest('ul');
+      if (!ul || seenUls.has(ul)) continue;
+      seenUls.add(ul);
+      const ulRows = rowsIn(ul);
+      let section = ul;
+      while (section.parentElement && rowsIn(section.parentElement).length === ulRows.length) section = section.parentElement;
+      if (!section.parentElement || section === ul) continue;
+      const products = ulRows.map(row => productOfRow.get(row));
+      const ok = all(section, FEE).length === 0 && sellerTotals(section).length === 1 && sameUl(section, ulRows)
+        && ulRows.every(row => validRows.has(row) && !covered.has(row)) && products.every(item => item && item.origin.line);
+      if (!ok) continue;
+      const members = products.map(item => B.memberKey(item.origin)).sort();
+      const lines = products.map(item => item.origin.line).sort();
+      freeCandidates.push({ section, rows: ulRows, members, marker: JSON.stringify(members), key: `section:${lines.join(',')}` });
+    }
+    const free = freeCandidates.filter(a => !freeCandidates.some(b => b !== a
+      && (b.marker === a.marker || b.key === a.key || a.section.contains(b.section) || b.section.contains(a.section))));
+    return { paid, free };
+  }
+  // 배송 그룹별 배송비 행. 유료 영역 = 그 영역 배송비 요소 글자를 기존 parseShipping 으로(무료 표시면 행 없음), 무료 후보 = 'unknown',
+  //  판매자 미확인 = 'unknown'. 선택된 상품이 없는 그룹의 배송비 행은 선택 해제.
+  //  group.seller 는 배송 그룹 표지이며 판매자 식별값이 아니다: 유료 'delivery_fee_sum:<키>'(키가 영구 판매자 id 라고 가정하지 않음 — 바뀌면 조정자 규칙상 S1),
+  //  무료 후보 'section-members:<정렬 members JSON>'(구성이 바뀌면 다른 표지 → 자동 승계 없음).
+  function shippingItems(entries, sections) {
     const groups = [];
-    const keys = [...new Set(products.map(item => item.sellerKey))];
-    const feeElements = [...document.querySelectorAll('[id^="delivery_fee_sum_"]')].filter(B.visible);
-    keys.forEach((key, index) => {
-      const sellerSelected = products.some(item => item.sellerKey === key && item.selected);
-      // P2-2c 배송 그룹 식별 근거(§13-18): 판매자 키 + 그 판매자 상품 origin 키 + 근거 종류.
-      const hasFeeElement = key !== UNVERIFIED_KEY && feeElements.some(element => element.id === `delivery_fee_sum_${key}`);
-      const group = {
-        v: 1, mall: '11번가',
-        seller: key === UNVERIFIED_KEY ? null : `price_box:${key}`,
-        sellerEvidence: key === UNVERIFIED_KEY ? 'none' : hasFeeElement ? 'delivery_fee_sum' : 'price_box',
-        members: products.filter(item => item.sellerKey === key).map(item => B.memberKey(item.origin)).sort(),
-        memberEvidence: key === UNVERIFIED_KEY ? 'unverified' : hasFeeElement ? 'delivery_fee_sum' : 'no-fee-element'
-      };
+    const byKey = new Map();
+    const sectionOf = new Map();
+    for (const section of sections.paid) for (const row of section.rows) sectionOf.set(row, { kind: 'paid', section });
+    for (const section of sections.free) for (const row of section.rows) sectionOf.set(row, { kind: 'free', section });
+    for (const entry of entries) {
+      const found = sectionOf.get(entry.row);
+      const kind = found?.kind || 'unverified';
+      const key = found ? found.section.key : UNVERIFIED_KEY;
+      if (!byKey.has(key)) { byKey.set(key, { key, kind, section: found?.section, products: [] }); groups.push(byKey.get(key)); }
+      byKey.get(key).products.push(entry.product);
+    }
+    return groups.map((g, index) => {
+      for (const item of g.products) item.sellerKey = g.key;
+      const members = g.products.map(item => B.memberKey(item.origin)).sort();
+      let group;
       let parsed;
-      if (key === UNVERIFIED_KEY) {
-        parsed = { status: 'unknown', amount: 0, evidence: '판매자 영역을 찾지 못함' };
+      if (g.kind === 'paid') {
+        group = { v: 1, mall: '11번가', seller: `delivery_fee_sum:${g.key}`, sellerEvidence: 'delivery_fee_sum', members, memberEvidence: 'delivery_fee_sum' };
+        parsed = B.parseShipping(String(g.section.fee.textContent || '').replace(/\s+/g, ' ').trim());
+      } else if (g.kind === 'free') {
+        group = { v: 1, mall: '11번가', seller: `section-members:${g.section.marker}`, sellerEvidence: 'section-members', members, memberEvidence: 'section-members' };
+        parsed = { status: 'unknown', amount: 0, evidence: '배송비 표시 없음(무료 여부 미확인)' };
       } else {
-        const matched = feeElements.filter(element => element.id === `delivery_fee_sum_${key}`);
-        const texts = [...new Set(matched.map(element => String(element.textContent || '').replace(/\s+/g, ' ').trim()))];
-        if (!matched.length) parsed = { status: 'unknown', amount: 0, evidence: '배송비 영역 없음' };
-        else if (texts.length > 1) parsed = { status: 'unknown', amount: 0, evidence: `배송비 표시가 서로 다름: ${texts.join(' / ').slice(0, 60)}` };
-        else parsed = B.parseShipping(texts[0]);
+        group = { v: 1, mall: '11번가', seller: null, sellerEvidence: 'none', members, memberEvidence: 'unverified' };
+        parsed = { status: 'unknown', amount: 0, evidence: '판매자 영역을 찾지 못함' };
       }
-      groups.push({ sellerKey: key, status: parsed.status, amount: parsed.amount, selected: sellerSelected });
-      if (parsed.status === 'free') return;
-      groups[groups.length - 1].item = shippingItem(key, parsed, sellerSelected, index, group);
+      const selected = g.products.some(item => item.selected);
+      const out = { sellerKey: g.key, status: parsed.status, amount: parsed.amount, selected };
+      if (parsed.status !== 'free') out.item = shippingItem(g.key, parsed, selected, index, group);
+      return out;
     });
-    return groups;
   }
 
   // P2-2c 추출 완전성 근거(§13-5). 정책 판단은 하지 않는다.
-  //  P2C-C1: cards 는 품목 영역(roots)을 재사용하지 않고 화면의 수량 입력란 수로 독립 계수한다.
-  //   - 어느 품목 영역에도 속하지 않는 수량 입력란 = 추출기가 인식하지 못한 장바구니 행 → unread
-  //   - 수량 입력란이 없거나 수량 입력란 없는 품목 영역이 있으면 행 수 근거 부족(rowEvidence 'insufficient') → complete=false
-  //  mergedCards = 한 영역에 줄 번호 또는 수량 입력란이 둘 이상 섞인 경우의 수
-  //  P2CR-C1: cards 는 행 컨테이너(ROW_CONTAINER) 수. 품목 영역이 없는 행 컨테이너 → unread(인식하지 못한 행).
-  //   행 컨테이너가 없거나 행 컨테이너 밖에서 읽힌 품목 영역이 있으면 컨테이너 경계를 신뢰할 수 없어 rowEvidence 'insufficient'.
-  //  P2CR2-C1-NEST: 행 컨테이너 안에 다른 행 컨테이너가 있으면(중첩 행·행 클래스가 붙은 판매자 묶음 등) 어느 것이 실제 행인지
-  //   확인할 수 없으므로 rowEvidence 'insufficient'(unread 사유 기록) — 신뢰할 수 있는 행 경계 없이 완전 판독을 허용하지 않는다.
-  function coverageOf(roots, candidates, products) {
-    const links = [...document.querySelectorAll(PRODUCT_LINKS)].filter(B.visible);
-    const unread = candidates.filter(item => !(item.name && item.totalPrice > 0))
-      .map(item => ({ reason: item.name ? '가격을 읽지 못함' : '품명을 읽지 못함' }));
-    for (const link of links) if (!roots.some(entry => entry.root.contains(link))) unread.push({ reason: '품목 영역으로 읽지 못한 링크' });
+  //  행 = 상품 링크의 가장 가까운 행 컨테이너. 행 판독 실패(링크·수량·금액·체크박스 개수, 수량 값·기록 불일치)·행 밖 상품 링크·숨김 행·중첩 행·
+  //  링크 없는 행·행 밖의 보이는 수량 입력란·서로 다른 행의 줄 번호 중복 → unread(complete:false).
+  //  rowEvidence 'quantity-controls' = 보이는 행 컨테이너가 있고 중첩·행 밖 링크가 없으며 모든 행에 올바른 수량 입력란이 정확히 1개.
+  function coverageOf(rowEntries, outsideLinks, products) {
+    const links = all(document, PRODUCT_LINKS).filter(B.visible);
+    const unread = [];
+    for (const entry of rowEntries) {
+      if (!entry.product) unread.push({ reason: entry.candidate.name ? '가격을 읽지 못함' : '품명을 읽지 못함' });
+      for (const reason of entry.issues) unread.push({ reason });
+    }
+    for (const link of outsideLinks) if (link) unread.push({ reason: '품목 영역으로 읽지 못한 링크' });
     for (const item of products) if (!item.origin.product) unread.push({ reason: '상품 식별값(상품 링크)을 읽지 못함' });
-    const rowControls = [...document.querySelectorAll(ROW_CONTROLS)].filter(B.visible);
-    for (const control of rowControls) if (!roots.some(entry => entry.root.contains(control))) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
+    for (const control of all(document, ROW_CONTROLS)) if (!control.closest(ROW_CONTAINER) && B.visible(control)) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
     // 숨김 행(fail-closed): 화면에 보이지 않는 행 컨테이너 안에 상품 링크가 있으면 조용히 빼지 않고 완전 판독을 막는다.
-    for (const hidden of [...document.querySelectorAll(ROW_CONTAINER)].filter(container => !B.visible(container))) {
+    for (const hidden of all(document, ROW_CONTAINER).filter(container => !B.visible(container))) {
       if (hidden.querySelector(PRODUCT_LINKS)) unread.push({ reason: '화면에 보이지 않는 장바구니 행' });
     }
-    const allContainers = [...document.querySelectorAll(ROW_CONTAINER)].filter(B.visible);
+    const allContainers = all(document, ROW_CONTAINER).filter(B.visible);
     const containers = allContainers.filter(container => !allContainers.some(other => other !== container && container.contains(other)));
     const nestedContainers = allContainers.length - containers.length;
     if (nestedContainers) unread.push({ reason: '행 컨테이너가 중첩되어 행 경계를 확인할 수 없음' });
-    // 행 결속(2026-12-04): 행 컨테이너가 품목 영역(링크·수량·금액)을 감쌀 때만 그 행의 근거로 본다. 품목 영역이 컨테이너를 감싸는 경우
-    //  (예: 수량 칸만 감싼 요소)는 행 경계가 아니므로 근거로 보지 않는다 → 그 품목은 행 밖으로 판정되어 complete:false.
-    const overlaps = (container, entry) => container.contains(entry.root);
-    let containerMerged = 0;
-    for (const container of containers) {
-      const inside = roots.filter(entry => overlaps(container, entry)).length;
-      if (!inside) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
-      containerMerged += Math.max(0, inside - 1);
-    }
-    const containerEvidence = containers.length > 0 && nestedContainers === 0 && roots.every(entry => containers.some(container => overlaps(container, entry)));
-    const rowEvidence = containerEvidence && rowControls.length > 0 && roots.every(entry => entry.root.querySelector(ROW_CONTROLS)) ? 'quantity-controls' : 'insufficient';
-    const mergedCards = containerMerged + roots.reduce((sum, entry) => {
-      const sequences = new Set([...entry.root.querySelectorAll(PRODUCT_LINKS)].map(link => basketSequence(link, entry.root)).filter(Boolean));
-      const controls = entry.root.querySelectorAll(ROW_CONTROLS).length;
-      return sum + Math.max(0, sequences.size - 1, controls - 1);
-    }, 0);
+    for (const container of containers) if (!rowEntries.some(entry => entry.row === container)) unread.push({ reason: '추출기가 인식하지 못한 장바구니 행' });
+    const lines = rowEntries.map(entry => entry.sequence).filter(Boolean);
+    const duplicateLines = lines.length - new Set(lines).size;
+    if (duplicateLines) unread.push({ reason: '서로 다른 행의 줄 번호가 같음' });
+    const rowControls = rowEntries.filter(entry => entry.controls === 1 && entry.validQuantity).length;
+    const rowEvidence = containers.length > 0 && nestedContainers === 0 && outsideLinks.length === 0 && rowEntries.length > 0
+      && rowEntries.every(entry => entry.controls === 1 && entry.validQuantity) ? 'quantity-controls' : 'insufficient';
+    const mergedCards = duplicateLines + rowEntries.reduce((sum, entry) => sum + Math.max(0, entry.links.length - 1, entry.controls - 1), 0);
     const complete = links.length > 0 && unread.length === 0 && mergedCards === 0 && products.length > 0
       && rowEvidence === 'quantity-controls' && products.every(item => item.origin.confidence !== 'low');
     return {
-      links: links.length, cards: containers.length, roots: roots.length, items: products.length,
-      excluded: [], unread, mergedCards, rowEvidence, rowControls: rowControls.length, rowContainers: containers.length, nestedContainers, complete,
+      links: links.length, cards: containers.length, roots: rowEntries.length, items: products.length,
+      excluded: [], unread, mergedCards, rowEvidence, rowControls, rowContainers: containers.length, nestedContainers, complete,
       products: products.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
     };
   }
@@ -213,21 +244,34 @@
   window.ShopExtractors.elevenst = {
     matches: host => /(^|\.)11st\.co\.kr$/i.test(host),
     extract() {
-      const roots = uniqueRoots();
-      const candidates = roots.map(productItem);
-      const products = candidates.filter(item => item.name && item.totalPrice > 0);
+      // 행 = 상품 링크의 가장 가까운 행 컨테이너(보이는 행만 품목 — 숨김 행은 coverage 에서 차단). 행 밖 링크는 품목으로 만들지 않는다(차단).
+      const byRow = new Map();
+      const outsideLinks = [];
+      for (const link of all(document, PRODUCT_LINKS)) {
+        const row = link.closest(ROW_CONTAINER);
+        if (!row) { if (B.visible(link)) outsideLinks.push(link); continue; }
+        if (!byRow.has(row)) byRow.set(row, []);
+        byRow.get(row).push(link);
+      }
+      const rowEntries = [...byRow.entries()].filter(([row]) => B.visible(row)).map(([row, links]) => readRow(row, links));
+      rowEntries.forEach((entry, index) => {
+        entry.candidate = productItem(entry, index);
+        entry.product = entry.candidate.name && entry.candidate.totalPrice > 0 ? entry.candidate : null;
+      });
+      const productEntries = rowEntries.filter(entry => entry.product);
+      const products = productEntries.map(entry => entry.product);
       B.assignOcc(products);
-      const groups = shippingItems(products);
+      const groups = shippingItems(productEntries, sectionsOf(rowEntries));
       const delivery = groups.map(group => group.item).filter(Boolean);
       return {
         mall: '11번가', pageUrl: location.href, extractedAt: new Date().toISOString(),
-        items: [...products, ...delivery], detectedRoots: roots.length,
+        items: [...products, ...delivery], detectedRoots: rowEntries.length,
         detectedLinks: document.querySelectorAll(PRODUCT_LINKS).length,
         namedItems: products.filter(item => item.name).length,
         pricedItems: products.filter(item => item.totalPrice > 0).length,
         shippingItems: delivery.length,
         shippingGroups: groups.map(({ sellerKey, status, amount, selected }) => ({ sellerKey, status, amount, selected })),
-        coverage: coverageOf(roots, candidates, products)
+        coverage: coverageOf(rowEntries, outsideLinks, products)
       };
     }
   };

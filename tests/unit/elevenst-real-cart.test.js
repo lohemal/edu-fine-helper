@@ -193,6 +193,11 @@ test('REAL11-7 영역 위반(배송비 2·ul 2·판매자 합계 0/2·배송비 
   // 같은 배송비 키를 가진 영역 2개 → 둘 다 거부(같은 표지로 두 영역 결속 금지)
   const dupKey = e(standardCart({ B: { key: FEES.A } }));
   assert.equal(shipBySeller(dupKey, paidSeller(FEES.A)).length, 0, '같은 키 두 영역');
+  // 배송비 요소 키가 미확인 묶음 키와 같은 글자면 그 영역은 인정하지 않는다(묶음 섞임 방지)
+  const clash = e(standardCart({ A: { key: '11st-unverified' }, C: { totals: 2 } }));
+  assert.ok(!shippingOf(clash).some(s => s.shipping.status === 'paid' && s.shipping.group.members.includes(memberOf(R.p3))), '미확인 묶음에 유료 금액');
+  assert.equal(shippingOf(clash).filter(s => s.sellerKey === '11st-unverified').length, 1);
+  assert.equal(shippingOf(clash).find(s => s.sellerKey === '11st-unverified').shipping.status, 'unknown');
   // 영역 안 행 하나가 판독 실패 → 그 영역은 거부(완전 판독도 아님)
   const bad = e(standardCart(withRow('p4', { qtyValue: '' })));
   assert.equal(bad.coverage.complete, false);
