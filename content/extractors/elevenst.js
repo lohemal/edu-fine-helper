@@ -167,6 +167,29 @@
   //  판매자 미확인 = 'unknown'. 선택된 상품이 없는 그룹의 배송비 행은 선택 해제.
   //  group.seller 는 배송 그룹 표지이며 판매자 식별값이 아니다: 유료 'delivery_fee_sum:<키>'(키가 영구 판매자 id 라고 가정하지 않음 — 바뀌면 조정자 규칙상 S1),
   //  무료 후보 'section-members:<정렬 members JSON>'(구성이 바뀌면 다른 표지 → 자동 승계 없음).
+  // 유료 배송비 금액 판독(사용자 승인 최소 수정 2026-12-05, 실제 G0-A·진단 6): 실제 배송비 요소는 dd 안 i.number 로 자기 글자가 숫자만("3,000")이고
+  //  '원'은 바로 뒤 텍스트 노드다 — 요소 글자만 parseShipping 에 넘기면 '금액 없음'(unknown)이 된다. 아래를 모두 만족할 때만 원화 유료 배송비로 본다
+  //  (영역 검증·배송비 요소 1개·보임은 sectionsOf 가 이미 보장): 자식 요소 없음 · 자기 글자 = 콤마 묶음 양의 정수 · 다음 형제(공백 텍스트 건너뜀)가 정확히 '원' 텍스트 ·
+  //  부모 글자에 숫자 토큰 정확히 1개 · 무료·조건·할인·추가·정책 단어 없음(parseShipping 의 FREE·CONDITION·SURCHARGE·OTHER·NON_CHARGE 단어를 보수적으로 옮김) ·
+  //  부모 글자 모양 '[배송비] 금액원'. 하나라도 어긋나면 null → 기존 parseShipping(요소 글자) 그대로(불확실하면 unknown, 0 을 무료로 바꾸지 않음).
+  const FEE_DIGITS = /^(?:\d{1,3}(?:,\d{3})+|\d+)$/;
+  const FEE_PARENT_SHAPE = /^(?:배송비)?\s*\d[\d,]*\s*원$/;
+  const FEE_PARENT_WORDS = /무료|조건|이상|미만|초과|이하|부터|구매|결제|주문|남음|남았|까지|기준|추가|도서|산간|제주|반품|교환|할인|쿠폰|적립|합계|상품|금액|정책|예시|안내|예상|참고|만/;
+  function separatedWonFee(fee) {
+    if (!fee || fee.children.length) return null;
+    const own = String(fee.textContent || '').trim();
+    if (!FEE_DIGITS.test(own)) return null;
+    const amount = Number(own.replace(/,/g, ''));
+    if (!Number.isSafeInteger(amount) || amount <= 0) return null;
+    let next = fee.nextSibling;
+    while (next && next.nodeType === 3 && !String(next.nodeValue).trim()) next = next.nextSibling;
+    if (!next || next.nodeType !== 3 || String(next.nodeValue).trim() !== '원') return null;
+    const text = String(fee.parentElement?.textContent || '').replace(/\s+/g, ' ').trim();
+    const numbers = text.match(/\d[\d,.]*/g) || [];
+    if (numbers.length !== 1 || numbers[0] !== own) return null;
+    if (FEE_PARENT_WORDS.test(text.replace(/^배송비/, '')) || !FEE_PARENT_SHAPE.test(text)) return null;
+    return { status: 'paid', amount, evidence: 'delivery_fee_sum 숫자+원' };
+  }
   function shippingItems(entries, sections) {
     const groups = [];
     const byKey = new Map();
@@ -187,7 +210,7 @@
       let parsed;
       if (g.kind === 'paid') {
         group = { v: 1, mall: '11번가', seller: `delivery_fee_sum:${g.key}`, sellerEvidence: 'delivery_fee_sum', members, memberEvidence: 'delivery_fee_sum' };
-        parsed = B.parseShipping(String(g.section.fee.textContent || '').replace(/\s+/g, ' ').trim());
+        parsed = separatedWonFee(g.section.fee) || B.parseShipping(String(g.section.fee.textContent || '').replace(/\s+/g, ' ').trim());
       } else if (g.kind === 'free') {
         group = { v: 1, mall: '11번가', seller: `section-members:${g.section.marker}`, sellerEvidence: 'section-members', members, memberEvidence: 'section-members' };
         parsed = { status: 'unknown', amount: 0, evidence: '배송비 표시 없음(무료 여부 미확인)' };
