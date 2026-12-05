@@ -458,8 +458,11 @@
     const next = U().normalizeItem(raw);
     next.provenance = { ...(provenance ? clone(provenance) : {}), ...lifecycleOf(p.provenance) };
     const fields = {};
-    if (q.shipping.status !== 'unknown') { // 장바구니가 확정 금액·무료를 표시할 때만 비교(미확인이면 사용자 값·기준선 유지)
-      const sameGroup = shippingGroupKey(p) !== null && shippingGroupKey(p) === shippingGroupKey(q);
+    // M-SHIP-BASELINE-GROUP-1(사용자 승인 2026-12-05): 기준선은 같은 배송 그룹(판매자·정렬 members)의 관측일 때만 이어 쓴다. 그룹이 다르면 이전 그룹 기준선을
+    //  새 그룹 행에 남기지 않는다(미확인 관측이어도 지움 — 추정 없음). 새 그룹 기준선은 실제 관측으로만: 아래 관측 = 사용자 값, 또는 S2 해결(resolveImportUpdate).
+    const sameGroup = shippingGroupKey(p) !== null && shippingGroupKey(p) === shippingGroupKey(q);
+    if (!sameGroup) delete next.extracted;
+    if (q.shipping.status !== 'unknown') { // 장바구니가 확정 금액·무료를 표시할 때만 비교(미확인이면 사용자 값·같은 그룹 기준선 유지)
       const b = sameGroup && U().isPlainObject(p.extracted) && Number.isInteger(p.extracted.totalPrice) && p.extracted.totalPrice >= 0 ? p.extracted.totalPrice : null;
       const bStatus = b === null ? null : b > 0 ? 'paid' : 'free';
       if (q.totalPrice === p.totalPrice && q.shipping.status === p.shipping.status) next.extracted = shippingObserved(q);
