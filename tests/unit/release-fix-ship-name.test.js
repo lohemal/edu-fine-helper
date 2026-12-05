@@ -102,7 +102,7 @@ function popupOp(storage, ex, { k, tag, baseSeq, oh = 'oh-N' }) {
 }
 const FAKE_NAME = '배송비';
 const fakeItem = (price = '4,000') => eItem({ seq: 3, product: 9301, name: FAKE_NAME, price, seller: 's1' });
-const productRows = storage => (storage.data.draft.items || []).filter(item => item.source === MALL && item.name === FAKE_NAME && !item.shipping);
+const productRows = storage => (storage.data.draft.items || []).filter(item => item.source === MALL && item.name === FAKE_NAME && !item.shipping && item.origin); // 상품 식별이 있는 행만(v1.1.2 배송비 행 제외)
 
 test('SHIPNAME-NORMALIZE: 이름이 "배송비"여도 정상 상품 식별(origin.product)이 있으면 상품 — 이름만으로 배송비를 정하지 않음, origin 없는 행·v1.1.2 배송비 행은 그대로 배송비', async () => {
   const storage = createStorage();
@@ -157,4 +157,29 @@ test('SHIPNAME-DAMAGED: 이름이 "배송비"이고 origin 이 손상·불완전
   const result = await submit(storage, DS, op);
   assert.notEqual(resultOf(storage, op)?.importStatus, undefined, `fail-closed(S3) 아님: ${JSON.stringify(result).slice(0, 200)}`);
   assert.deepEqual(storage.data.draft.items, before, '손상 행이 있는데 목록이 바뀜');
+});
+
+// REPEAT·AMBIG 반영 뒤 회귀(사용자 승인 2026-12-05): 이름이 '배송비'인 상품은 v1.1.2 배송비 묶음의 새 배송비 개수에 들지 않는다 — 1:1 짝 지정 가능, 기준선 뒤 재발 없음
+test('SHIPNAME-REGRESSION: v1.1.2 배송비 행 + 이름이 "배송비"인 상품 — 배송비 묶음의 새 배송비는 추출기 배송비 1개뿐(1:1 짝 허용), 상품은 상품으로 적용, 같은 장바구니 다시 가져오기 S1·S2 없음', async () => {
+  const storage = createStorage(seedOf([PEN(), ship(0, 2800)]));
+  const DS = await client(storage);
+  const html = () => cartOf([[[penItem(), fakeItem()], 's1', '3,000원']]);
+  const op = popupOp(storage, cart(html()), { k: 0, tag: 'reg', baseSeq: 0, oh: 'oh-R1' });
+  assert.equal((await submit(storage, DS, op)).status, 'applied');
+  assert.equal(resultOf(storage, op)?.importStatus, undefined, '판독 모순');
+  const groups = s1Groups(storage).filter(g => g.reason === 'shipping-group');
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].incoming.map(i => [i.name, i.totalPrice, Boolean(i.shipping)]), [['배송비', 3000, true]], '상품을 새 배송비로 셈');
+  assert.equal(productRows(storage).length, 1, '이름이 배송비인 상품 미적용');
+  const [s1] = openS1(storage);
+  const r = await resolve(storage, DS, s1.id, { [shipIncomingIndexes(s1.detail)[0]]: ship(0).id }, {});
+  assert.equal(r.status, 'applied', JSON.stringify(r).slice(0, 200));
+  const [record] = conflictRecords(storage);
+  assert.ok(record, '금액이 다른데 S2 없음');
+  assert.equal((await submit(storage, DS, { type: 'resolve', source: 'editor', conflictId: record.id, choices: { [ship(0).id]: { totalPrice: 'current' } }, seenGen: record.gen })).status, 'applied');
+  await submit(storage, DS, popupOp(storage, cart(html()), { k: 4, tag: 'reg2', baseSeq: storage.data.draft.seq, oh: 'oh-R2' }));
+  assert.deepEqual(openS1(storage), []);
+  assert.deepEqual(Object.keys(storage.data.draft.openConflicts || {}), [], 'S2 재발');
+  assert.equal(itemOf(storage, ship(0).id).totalPrice, 2800);
+  assert.equal(productRows(storage).length, 1);
 });
