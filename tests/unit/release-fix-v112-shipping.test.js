@@ -164,7 +164,9 @@ test('V112SHIP-DIFF: v1.1.2 배송비 3,000 → 장바구니 3,500 — 짝 지�
   }
 });
 
-test('V112SHIP-SELLERS: 판매자가 다른 새 배송비 2개 + 이전 배송비 행 2개 — 자동 대응 없이 한 S1, 사용자가 고른 짝만 승계(금액이 다르면 S2), 다른 판매자 금액을 옮기지 않음', async () => {
+// M-SHIP-AMBIG(사용자 승인 2026-12-05)로 기대값 변경: 이전 배송비 2개·새 배송비 2개는 모호 — 엇갈린 짝을 포함해 모든 짝 지정이 거부되고(효과 없음),
+//  새 배송비 추가 + 이전 행 삭제(A)만 허용된다. 이전 기대값(엇갈린 짝 허용 → 두 행 S2)은 판매자 근거 없이 다른 판매자 금액·id 를 붙일 수 있어 출시 차단 Medium.
+test('V112SHIP-SELLERS: 판매자가 다른 새 배송비 2개 + 이전 배송비 행 2개 — 자동 대응 없이 한 S1, 짝 지정(엇갈린 짝 포함)은 거부·무변경, A(추가+삭제)만 허용', async () => {
   const { storage, DS } = await firstImport(seedOf([PEN(), NOTE(), ship(0, 3000), ship(1, 2500)]), cartOf([[[penItem()], 's1', '3,000원'], [[noteItem()], 's2', '2,500원']]));
   const groups = s1Groups(storage).filter(g => g.reason === 'shipping-group');
   assert.equal(groups.length, 1, '한 S1 묶음');
@@ -174,13 +176,16 @@ test('V112SHIP-SELLERS: 판매자가 다른 새 배송비 2개 + 이전 배송�
   const [s1] = openS1(storage);
   const flat = s1.detail.groups.flatMap(group => group.incoming);
   const idx = price => flat.findIndex(item => item.name === '배송비' && item.totalPrice === price);
-  // 사용자가 3,000 행을 2,500 판매자에, 2,500 행을 3,000 판매자에 엇갈려 지정 → 두 행 모두 S2(덮어쓰기 없음)
-  const r = await resolve(storage, DS, s1.id, { [idx(3000)]: ship(1).id, [idx(2500)]: ship(0).id }, {});
+  const before = clone(storage.data.draft.items);
+  for (const pairs of [{ [idx(3000)]: ship(1).id, [idx(2500)]: ship(0).id }, { [idx(3000)]: ship(0).id, [idx(2500)]: ship(1).id }]) {
+    const r = await resolve(storage, DS, s1.id, pairs, {});
+    assert.equal(r.status, 'invalid', `모호한 짝이 허용됨 ${JSON.stringify(r).slice(0, 200)}`);
+    assert.deepEqual(storage.data.draft.items, before, '거부인데 목록이 바뀜');
+  }
+  const r = await resolve(storage, DS, s1.id, { [idx(3000)]: 'new', [idx(2500)]: 'new' }, { [ship(0).id]: 'delete', [ship(1).id]: 'delete' });
   assert.equal(r.status, 'applied', JSON.stringify(r).slice(0, 300));
-  assert.deepEqual([itemOf(storage, ship(0).id).totalPrice, itemOf(storage, ship(1).id).totalPrice], [3000, 2500], '고르기 전에 금액이 옮겨짐');
-  const [record] = conflictRecords(storage);
-  assert.deepEqual(record.items.map(e => e.itemId).sort(), [ship(0).id, ship(1).id].sort(), '두 행 모두 S2');
-  assert.equal(shipRows(storage).length, 2);
+  assert.deepEqual(shipRows(storage).map(i => i.totalPrice).sort(), [2500, 3000]);
+  assert.deepEqual(conflictRecords(storage), []);
 });
 
 test('V112SHIP-PRODUCT-NAMED: 이름이 "배송비"인 v1.1.2 일반 상품 행(상품 주소)은 배송비로 다루지 않는다 — 이전 상품 확인(legacy-unmatched) 후보, 배송비 묶음 후보 아님, 값 무변경', async () => {
@@ -194,20 +199,27 @@ test('V112SHIP-PRODUCT-NAMED: 이름이 "배송비"인 v1.1.2 일반 상품 행(
   assert.ok(groups.some(g => g.reason === 'shipping-group' && g.candidates.some(c => c.itemId === ship(0).id)), '진짜 이전 배송비 행은 배송비 묶음');
 });
 
-test('V112SHIP-AMBIGUOUS: 이전 배송비 행 2개·새 배송비 1개 — 자동 병합·삭제·중복 추가 없음, 짝 지은 행만 승계, 나머지는 사용자가 유지/삭제', async () => {
+// M-SHIP-AMBIG(사용자 승인 2026-12-05)로 기대값 변경: 이전 배송비 2개·새 배송비 1개는 모호 — 짝 지정·유지는 거부, A(새 배송비 추가 + 이전 행 삭제)만 허용.
+//  이전 기대값(어느 한 행과 짝 + 나머지 유지/삭제 허용)은 판매자 근거 없이 행을 고르게 하고, 유지 + 새 행은 이중 청구가 된다.
+test('V112SHIP-AMBIGUOUS: 이전 배송비 행 2개·새 배송비 1개 — 자동 병합·삭제·중복 추가 없음, 짝 지정·유지 거부, A 만 허용', async () => {
+  const { storage, DS } = await firstImport(seedOf([PEN(), ship(0, 3000), ship(1, 3000)]), cartOf([[[penItem()], 's1', '3,000원']]));
+  const [group] = s1Groups(storage).filter(g => g.reason === 'shipping-group');
+  assert.deepEqual(group.candidates.map(c => c.itemId).sort(), [ship(0).id, ship(1).id].sort());
+  assert.equal(shipRows(storage).length, 2, '자동 변경');
+  const [s1] = openS1(storage);
+  const index = shipIncomingIndexes(s1.detail)[0];
+  const before = clone(storage.data.draft.items);
   for (const leftover of ['keep', 'delete']) {
-    const { storage, DS } = await firstImport(seedOf([PEN(), ship(0, 3000), ship(1, 3000)]), cartOf([[[penItem()], 's1', '3,000원']]));
-    const [group] = s1Groups(storage).filter(g => g.reason === 'shipping-group');
-    assert.deepEqual(group.candidates.map(c => c.itemId).sort(), [ship(0).id, ship(1).id].sort());
-    assert.equal(shipRows(storage).length, 2, '자동 변경');
-    const [s1] = openS1(storage);
-    const r = await resolve(storage, DS, s1.id, { [shipIncomingIndexes(s1.detail)[0]]: ship(1).id }, { [ship(0).id]: leftover });
-    assert.equal(r.status, 'applied', JSON.stringify(r).slice(0, 300));
-    assert.equal(itemOf(storage, ship(1).id).shipping?.confirmedByUser, true);
-    if (leftover === 'keep') assert.deepEqual(itemOf(storage, ship(0).id), ship(0), '유지한 행이 바뀜');
-    else assert.equal(itemOf(storage, ship(0).id), undefined, '삭제 선택인데 남음');
-    assert.equal(shipRows(storage).length, leftover === 'keep' ? 2 : 1);
+    const r = await resolve(storage, DS, s1.id, { [index]: ship(1).id }, { [ship(0).id]: leftover });
+    assert.equal(r.status, 'invalid', `${leftover}: 모호한 짝이 허용됨`);
+    assert.deepEqual(storage.data.draft.items, before);
   }
+  const keep = await resolve(storage, DS, s1.id, { [index]: 'new' }, { [ship(0).id]: 'keep', [ship(1).id]: 'keep' });
+  assert.equal(keep.status, 'invalid', '유지 + 새 행(이중 청구)이 허용됨');
+  const r = await resolve(storage, DS, s1.id, { [index]: 'new' }, { [ship(0).id]: 'delete', [ship(1).id]: 'delete' });
+  assert.equal(r.status, 'applied', JSON.stringify(r).slice(0, 300));
+  assert.equal(shipRows(storage).length, 1);
+  assert.equal(itemOf(storage, ship(0).id), undefined);
 });
 
 test('V112SHIP-INVALID: 배송비 행을 상품과 짝 지을 수 없고(상품을 배송비 행과도), 이전 배송비 행의 Excel 제외는 거부 — 효과 없음', async () => {
@@ -236,19 +248,28 @@ test('V112SHIP-INVALID: 배송비 행을 상품과 짝 지을 수 없고(상품�
   assert.deepEqual(storage.data.draft.items, before);
 });
 
-test('V112SHIP-KEEP: 이전 배송비 행 유지 → kept 기록, 같은 관측(oh) 다시 가져오기에서 다시 묻지 않음(값·id 유지), 다른 oh 면 다시 판정', async () => {
-  const { storage, DS } = await firstImport(seedOf([PEN(), ship(0)]), cartOf([[[penItem()], 's1', '3,000원']]));
+// M-SHIP-AMBIG(사용자 승인 2026-12-05)로 기대값 변경: 새 배송비가 있는 묶음에서 이전 배송비 유지 + 새 행 추가는 이중 청구라 거부된다.
+//  유지(kept)는 새 배송비가 없는 removal-unconfirmed 묶음에서 확인한다(같은 oh 재질문 없음·다른 oh 재판정 성질은 그대로).
+test('V112SHIP-KEEP: 이전 배송비 행 유지 → kept 기록, 같은 관측(oh) 다시 가져오기에서 다시 묻지 않음(값·id 유지), 다른 oh 면 다시 판정 — 새 배송비가 있으면 유지 + 추가는 거부', async () => {
+  {
+    const { storage, DS } = await firstImport(seedOf([PEN(), ship(0)]), cartOf([[[penItem()], 's1', '3,000원']]));
+    const [s1] = openS1(storage);
+    const r = await resolve(storage, DS, s1.id, { [shipIncomingIndexes(s1.detail)[0]]: 'new' }, { [ship(0).id]: 'keep' });
+    assert.equal(r.status, 'invalid', '유지 + 새 배송비 추가(이중 청구)가 허용됨');
+  }
+  const storage = createStorage(seedOf([PEN(), ship(0)]));
+  const DS = await client(storage);
+  const noShip = (k, tag, oh, price) => { const op = importOp(cart(cartOf([[[penItem(price)], 's1', null]])), { k, tag, baseSeq: storage.data.draft.seq, oh }); op.items = op.items.filter(item => item.name !== '배송비'); return op; };
+  assert.equal((await submit(storage, DS, noShip(0, 'first', 'oh-A'))).status, 'applied');
   const [s1] = openS1(storage);
-  const r = await resolve(storage, DS, s1.id, { [shipIncomingIndexes(s1.detail)[0]]: 'new' }, { [ship(0).id]: 'keep' });
+  const r = await resolve(storage, DS, s1.id, {}, { [ship(0).id]: 'keep' });
   assert.equal(r.status, 'applied', JSON.stringify(r).slice(0, 300));
   assert.equal(storage.data.draft.identityResolved[s1.id]?.kept?.[ship(0).id], 'oh-A', 'kept 기록 없음');
   assert.deepEqual(itemOf(storage, ship(0).id), ship(0));
-  const same = importOp(cart(cartOf([[[penItem()], 's1', '3,000원']])), { k: 2, tag: 'same', baseSeq: storage.data.draft.seq, oh: 'oh-A' });
-  await submit(storage, DS, same);
+  await submit(storage, DS, noShip(2, 'same', 'oh-A'));
   assert.deepEqual(openS1(storage), [], '같은 oh 에서 다시 물음');
   assert.deepEqual(itemOf(storage, ship(0).id), ship(0), '유지한 행이 바뀜');
-  const other = importOp(cart(cartOf([[[penItem('1,200')], 's1', '3,000원']])), { k: 4, tag: 'other', baseSeq: storage.data.draft.seq, oh: 'oh-B' });
-  await submit(storage, DS, other);
+  await submit(storage, DS, noShip(4, 'other', 'oh-B', '1,200'));
   assert.ok(s1Groups(storage).some(g => g.candidates.some(c => c.itemId === ship(0).id)), '다른 oh 인데 다시 판정하지 않음');
 });
 
