@@ -478,6 +478,54 @@ test('GMR-7d 단위 결속(L-GM-P03-1): 원 단위는 가격 strong 의 바로 �
   assert.equal(okRow(g5({ priceHtml: AMT(`${VAL()}\n  ${WON()}`) }), '사이에 공백 글자만').totalPrice, 9890);
 });
 
+// ---- P0-5(Codex P0-4 재검증 M-GM-P04-1, 사용자 고정 허용 범위): 가격 전용 판정에 clip-path·filter·transform·scale 추가 ----
+//  clip-path·filter 는 none(빈 값) 이외 거부, transform 은 matrix/matrix3d 행렬식 0·scale 인자 0·해석 불가 함수 거부(translate 허용),
+//  scale 속성은 0 포함·해석 불가 거부. 실제 Chrome 은 transform 을 matrix()/matrix3d() 로 계산하므로 그 문자열을 직접 넣어 같은 경로를 고정한다
+//  (jsdom 은 원문 함수 목록을 그대로 돌려준다).
+test('GMR-7e 가격 전용 clip-path·filter·transform·scale 판정(M-GM-P04-1): 완전 비표시와 해석 불가 값은 unread, translate·확대·단위 행렬은 통과, 체크박스·수량칸에는 미적용', () => {
+  const styles = [
+    'clip-path:inset(50% 50%)', 'clip-path:inset(50% 0 50% 0)', 'clip-path:polygon(0 0,0 0,0 0)', 'clip-path:inset(50%)',
+    'filter:opacity(0)', 'filter:blur(0px)',
+    'transform:scale(0)', 'transform:translateX(5px) scale(0)', 'transform:scale(1,0)', 'transform:scaleY(0)', 'transform:scale3d(1,0,1)', 'transform:scale(0%)',
+    'transform:matrix(0,0,0,0,0,0)', 'transform:matrix(0, 0, 0, 0, 0, 0)', 'transform:matrix(1, 0, 0, 0, 0, 0)', 'transform:matrix(1, 2, 2, 4, 0, 0)',
+    'transform:matrix3d(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)', 'transform:matrix(1, 0, 0, abc, 0, 0)',
+    'transform:rotate(45deg)', 'transform:skewX(10deg)', 'transform:scale(abc)', 'transform:translateX(5px) rotate(1deg)',
+    'scale:0', 'scale:1 0'
+  ];
+  for (const style of styles) {
+    for (const [where, priceHtml] of [
+      ['후보', AMT(VAL(style) + WON())],
+      ['단위', AMT(VAL() + WON(style))],
+      ['금액 상자', AMT(VAL() + WON(), { box: style })],
+      ['가격 영역', AMT(VAL() + WON(), { sec: style })],
+      ['할인가 상자', PRICE(`<span class="box__sale-amount" role="insertion" style="${style}">${VAL()}${WON()}</span>`)]
+    ]) badRow(g5({ priceHtml }), `${where} ${style}`);
+  }
+  // 통과: 정상 정가·할인가, 이동·확대·단위 행렬(Chrome 계산 형식 포함), none
+  okRow(g5({}), '정상 할인가');
+  for (const style of [
+    'transform:translate(2px,3px)', 'transform:translateY(-1px)', 'transform:scale(1.1)', 'transform:matrix(1,0,0,1,5,5)',
+    'transform:matrix(1, 0, 0, 1, 5, 5)', 'transform:matrix(1.1, 0, 0, 1.1, 0, 0)', 'transform:matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)',
+    'transform:none', 'filter:none', 'clip-path:none', 'scale:1.1', 'scale:none'
+  ]) {
+    assert.equal(okRow(g5({ priceHtml: AMT(VAL(style) + WON(), { box: style }) }), style).totalPrice, 9890);
+    assert.equal(okRow(g5({ priceHtml: PRICE(`<span class="box__sale-amount" role="insertion" style="${style}">${VAL()}${WON()}</span>`) }), `할인가 ${style}`).totalPrice, 9890);
+  }
+  // 체크박스·수량칸에는 가격 전용 판정을 적용하지 않는다
+  const html = standardCart();
+  const lastBox = /(<input type="checkbox" class="input__checkbox")( checked>)(?![\s\S]*<input type="checkbox" class="input__checkbox")/;
+  const heavy = 'filter:opacity(0);clip-path:inset(50%);transform:scale(0);scale:0';
+  for (const [label, changed] of [
+    ['체크박스 filter·clip-path·transform·scale', html.replace(lastBox, `$1 style="${heavy}"$2`)],
+    ['수량칸 filter·clip-path·transform·scale', html.replace('value="5">', `value="5" style="${heavy}">`)]
+  ]) {
+    assert.notEqual(changed, html, `${label}: 변형 실패`);
+    const item = okRow(e(changed), label);
+    assert.equal(item.selected, true);
+    assert.equal(item.quantity, 5);
+  }
+});
+
 test('GMR-9 C-1 Excel 분할: G마켓 상품의 총금액이 수량으로 나누어떨어지지 않을 때만 2행 [(q−r)개×u]+[r개×(u+1)] — 수량합·금액합 정확, 5열 불변; 11번가·직접 추가·배송비·나누어떨어지는 G마켓은 그대로', () => {
   const U = loadUtils();
   const base = { selected: true, name: '[합성] 물풀', option: 'EA', url: '' };
