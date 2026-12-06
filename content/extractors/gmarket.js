@@ -848,6 +848,27 @@
     }
     return true;
   };
+  // P0-4(M-GM-P03-1): 가격 전용 엄격 표시 판정 — 가격 strong·'원' 단위·그 조상(stop 직전까지)에만 쓴다(체크박스·수량칸은 rcShown 그대로).
+  //  rcShown 조건 + 계산 스타일 opacity ≤ 0, content-visibility:hidden, 명확한 0×0 clipping
+  //  (width·height 0px 이면서 overflow hidden/clip, clip-path inset(50% 이상)·circle(0), clip rect 0 크기). 판정 가능한 스타일 범위만 —
+  //  실제 레이아웃 geometry(getClientRects·0×0 rect)는 쓰지 않는다(레이아웃 없는 환경과 구분할 확실한 근거가 없어 미적용).
+  const RC_ZERO_CLIP = /^rect\(\s*(0(px)?\s*,?\s*){4}\)$/;
+  const RC_ZERO_CLIP_PATH = /^inset\(\s*([5-9]\d|100)(\.\d+)?%\s*\)$|^circle\(\s*0(px|%)?(\s|\))/;
+  const rcPriceShown = (element, stop) => {
+    if (!rcShown(element, stop)) return false;
+    for (let node = element; node && node.nodeType === 1 && node !== stop; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      const opacity = String(style.opacity ?? '').trim();
+      if (opacity !== '' && Number.isFinite(Number.parseFloat(opacity)) && Number.parseFloat(opacity) <= 0) return false;
+      if (gcContentVisibility(style).trim() === 'hidden') return false;
+      const overflow = String(style.overflow || '').trim().split(/\s+/);
+      if (style.width === '0px' && style.height === '0px' && overflow.length && overflow.every(value => value === 'hidden' || value === 'clip')) return false;
+      const clipPath = String((typeof style.getPropertyValue === 'function' ? style.getPropertyValue('clip-path') : '') || style.clipPath || '').trim();
+      if (RC_ZERO_CLIP_PATH.test(clipPath)) return false;
+      if (RC_ZERO_CLIP.test(String(style.clip || '').trim())) return false;
+    }
+    return true;
+  };
   // P0-3(M-GM-P0-1): 상품 가격은 정확한 가격 영역에서만. div.section.item_price(줄에 정확히 1) 안
   //  할인가 상자(.box__sale-amount[role="insertion"]) 또는 정가 상자(.box__format-amount) 의 strong.text__value, 할인 전(deletion)·쿠폰 영역 제외.
   //  후보와 그 조상(가격 영역 포함)이 모두 보이고, 같은 금액 상자 안 span.text__unit 이 정확히 1개·'원'·보임이어야 한다.
@@ -866,15 +887,16 @@
     const insertion = live.filter(strong => within(strong, '.box__sale-amount[role="insertion"]'));
     const regular = live.filter(strong => !insertion.includes(strong) && within(strong, '.box__format-amount'));
     if (live.some(strong => !insertion.includes(strong) && !regular.includes(strong))) return { reason: 'price' };
-    if (live.some(strong => !rcShown(strong, dl))) return { reason: 'price' };
+    if (live.some(strong => !rcPriceShown(strong, dl))) return { reason: 'price' };
     let chosen = null;
     if (insertion.length === 1 && regular.length === 0) chosen = insertion[0];
     else if (insertion.length === 0 && regular.length === 1) chosen = regular[0];
     if (!chosen) return { reason: 'price' };
     const box = insertion.length ? within(chosen, '.box__sale-amount[role="insertion"]') : within(chosen, '.box__format-amount');
     const units = [...box.querySelectorAll('span.text__unit')];
-    if (units.length !== 1 || gcNorm(units[0].textContent) !== '원' || !rcShown(units[0], dl)) return { reason: 'price' };
-    if (chosen.nextElementSibling !== units[0] && !box.contains(units[0])) return { reason: 'price' };
+    if (units.length !== 1 || gcNorm(units[0].textContent) !== '원' || !rcPriceShown(units[0], dl)) return { reason: 'price' };
+    // P0-4(L-GM-P03-1): '원' 단위는 가격 strong 의 바로 다음 요소 형제여야 한다(앞·사이 요소·하위 wrapper 안이면 unread).
+    if (chosen.nextElementSibling !== units[0]) return { reason: 'price' };
     const value = gcPrice(chosen.textContent);
     return value === null ? { reason: 'price' } : { value };
   }
