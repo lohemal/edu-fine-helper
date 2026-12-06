@@ -821,12 +821,236 @@
     }
   }
 
+  // ==== 실제 장바구니 판독(G마켓 가져오기 재개, 사용자 승인 규칙 2026-12-06) =====================================================
+  // 근거: 사용자 실제 장바구니 읽기 전용 진단 2회(gm-diag-1·2, https://cart.gmarket.co.kr/ko/pc/cart/). 확인된 경로만 성공 경로로 쓰고
+  //  그 밖은 판독 불가(unread → coverage.complete false → 앱이 아무것도 적용하지 않음). extract() 는 동기 함수 그대로다.
+  //  경로: #cart_list ol.basket_list_group(정확히 1) > li.cart--basket(판매자 묶음) > div.cart--basket_body > (배송 wrapper) > ul.order--list
+  //   > li.order--idx > div.item > div.item_check(체크박스 1, 항목 단위) + div.item_info > dl.unit--item(옵션 줄마다 1 — 줄마다 품목 1).
+  //  줄 금액 = 그 줄의 합계(수량 × 단가) 그대로. 할인가(insertion) 우선, 없으면 정가(box__format-amount). 할인 전 가격(deletion)·쿠폰 영역 금액은 쓰지 않는다.
+  //  배송비 = 묶음 footer div.cart--basket--total 의 배송비 블록만. 본문 div.shipping--info 는 금액 대조에만 쓴다(이중 계산 없음).
+  const RC_MARKERS = 'ol.basket_list_group,li.cart--basket,div.cart--basket_body,ul.order--list,li.order--idx,dl.unit--item,input.item_qty_count';
+  // buybox 안에 이것이 있으면 장바구니 제어가 든 영역 → 그 주문 항목 unread(규칙 4). 없으면 무시(상품으로 읽지 않음).
+  const RC_BUYBOX_CONTROLS = 'input.item_qty_count,input[type="checkbox"],[role="checkbox"],dl.unit--item,dd.unit--item_desc,div.item_check,a[href*="goodscode" i]';
+  const RC_FEE_LABELS = new Set(['배송비', '묶음배송비']);
+  const RC_REASONS = {
+    ...GC_REASONS,
+    basket: '판매자 묶음 구조(본문)를 확인하지 못함',
+    buybox: '장바구니 제어가 든 buybox 영역이 있는 주문 항목',
+    quantity: '수량을 읽지 못함(양의 정수 입력란 1개가 아님)',
+    price: '가격을 읽지 못함(후보 가격이 없거나 여러 개)'
+  };
+  // 줄 판독(규칙 1·2·5): 품명·상품 코드·옵션·수량·가격을 모두 같은 dl 에서 읽는다. 반환 { fields } 또는 { reason }.
+  function rcReadRow(dl) {
+    if (dl.querySelector('input[type="checkbox"],[role="checkbox"]')) return { reason: 'selection-control' };
+    const stateText = [...dl.querySelectorAll('*')]
+      .filter(node => node.children.length === 0 && !node.closest('span.item_name') && !node.closest('.item_option'))
+      .map(node => node.textContent).join(' ');
+    if (GC_STATE_WORDS.test(stateText)) return { reason: 'unknown-row-state' };
+    const names = [...dl.querySelectorAll('span.item_name')];
+    if (names.length !== 1 || !gcNorm(names[0].textContent) || !names[0].closest(GC.link)) return { reason: 'name' };
+    const links = [...dl.querySelectorAll(GC.link)];
+    const codes = [...new Set(links.map(link => gcGoodscode(link.getAttribute('href'))))];
+    if (!links.length || codes.length !== 1 || !codes[0]) return { reason: 'product' };
+    const option = gcOptions(dl);
+    if (option.reason) return option;
+    const qtys = [...dl.querySelectorAll(GC.qty)];
+    if (qtys.length !== 1 || String(qtys[0].getAttribute('type') || '').trim().toLowerCase() === 'hidden') return { reason: 'quantity' };
+    const raw = String(qtys[0].value ?? '').trim();
+    if (!/^[1-9]\d{0,4}$/.test(raw)) return { reason: 'quantity' };
+    const price = gcPriceOf(dl);
+    if (price.reason) return price;
+    return { fields: { name: gcNorm(names[0].textContent), code: codes[0], href: links[0].href, optionText: option.text, quantity: Number(raw), totalPrice: price.value } };
+  }
+  // 배송비 블록 하나(footer div.delivery): 라벨 '배송비'·'묶음배송비' 정확히 1 + (무료 strong.price.free '무료' 하나) 또는
+  //  (span.format-price > span.box__format-amount > strong.text__value 숫자 + 바로 뒤 span.text__unit '원', 블록 글자 = 라벨+금액+원 뿐). 그 밖 unknown.
+  const rcUnknown = evidence => ({ status: 'unknown', amount: 0, evidence });
+  function rcFeeBlock(block) {
+    const labels = gcKids(block, 'span.label');
+    if (labels.length !== 1 || !RC_FEE_LABELS.has(gcNorm(labels[0].textContent).replace(/\s/g, ''))) return rcUnknown('배송비 라벨을 확인하지 못함');
+    const frees = [...block.querySelectorAll('strong.price.free')];
+    const values = [...block.querySelectorAll('strong.text__value')];
+    if (frees.length === 1 && values.length === 0 && gcNorm(frees[0].textContent) === '무료') return { status: 'free', amount: 0, evidence: `${gcNorm(labels[0].textContent)} 무료` };
+    if (frees.length || values.length !== 1) return rcUnknown('배송비 금액 표시가 없거나 여러 개');
+    const strong = values[0];
+    const amountBox = strong.parentElement;
+    const formatPrice = amountBox?.parentElement;
+    if (strong.closest('[role="deletion"],del,s') || !amountBox?.matches('span.box__format-amount') || !formatPrice?.matches('span.format-price') || formatPrice.parentElement !== block) return rcUnknown('배송비 금액 위치를 확인하지 못함');
+    const unit = strong.nextElementSibling;
+    if (!unit?.matches('span.text__unit') || gcNorm(unit.textContent) !== '원') return rcUnknown('배송비 금액 단위(원)를 확인하지 못함');
+    const amount = gcPrice(strong.textContent);
+    if (amount === null) return rcUnknown('배송비 금액이 양의 정수가 아님');
+    const compact = value => String(value ?? '').replace(/\s+/g, '');
+    if (compact(block.textContent) !== `${compact(labels[0].textContent)}${compact(strong.textContent)}원`) return rcUnknown('배송비 블록에 다른 글자가 있음');
+    return { status: 'paid', amount, evidence: `${gcNorm(labels[0].textContent)} ${amount.toLocaleString('ko-KR')}원` };
+  }
+  // 묶음 하나의 배송비(규칙 3): footer 배송비 블록만 금액 근거. 블록 없음·여러 개·모호, 본문 배송 그룹 여러 개(shipping--info·shipping--group·ul.order--list 2개 이상),
+  //  본문 shipping--info 금액이 footer 와 다름 → unknown(0원을 무료로 확정하지 않음). 무료(strong.price.free) → free(품목 없음).
+  function rcBasketFee(entry) {
+    if (entry.footers.length !== 1) return rcUnknown('묶음 합계 영역을 하나로 확인하지 못함');
+    const totals = [...entry.footers[0].querySelectorAll('div.cart--basket--total')];
+    if (totals.length !== 1) return rcUnknown('묶음 합계 영역을 하나로 확인하지 못함');
+    const blocks = [...totals[0].querySelectorAll('.delivery')];
+    if (blocks.length !== 1 || !blocks[0].matches('div') || blocks[0].parentElement !== totals[0]) return rcUnknown('묶음 합계의 배송비 블록이 없거나 여러 개');
+    const footer = rcFeeBlock(blocks[0]);
+    if (footer.status === 'unknown') return footer;
+    const infos = [...entry.body.querySelectorAll('div.shipping--info')];
+    if (infos.length > 1 || entry.body.querySelectorAll('div.shipping--group').length > 1 || entry.lists > 1) return rcUnknown('묶음 안에 배송 그룹이 여러 개');
+    if (infos.length === 1) {
+      const shown = [...infos[0].querySelectorAll('strong.text__value')].filter(strong => !strong.closest('[role="deletion"],del,s'));
+      const amount = shown.length === 1 ? gcPrice(shown[0].textContent) : shown.length === 0 ? 0 : null;
+      if (amount === null || amount !== footer.amount) return rcUnknown('배송비 안내 금액과 묶음 합계 배송비가 다름');
+    }
+    return footer;
+  }
+  // 페이지 주문 요약 배송비(선택 안전장치): li.list-item__delivery span.amount 정확히 1, 'N원'·'무료'만 읽는다(그 밖 null = 대조 생략).
+  function rcSummaryFee() {
+    const nodes = [...document.querySelectorAll('li.list-item__delivery span.amount')];
+    if (nodes.length !== 1) return null;
+    const text = gcNorm(nodes[0].textContent).replace(/\s/g, '');
+    if (text === '무료') return 0;
+    const match = text.match(/^(\d{1,3}(?:,\d{3})*|\d+)원$/);
+    return match ? Number(match[1].replace(/,/g, '')) : null;
+  }
+  function extractReal() {
+    const unread = [];
+    const excluded = [];
+    const rows = [];
+    const entries = [];
+    const allowed = { rows: new Set(), checkboxes: new Set(), orders: new Set(), items: new Set(), lists: new Set() };
+    const ignored = [];
+    const scopes = [...document.querySelectorAll(GC.scope)];
+    const scope = scopes.length === 1 && scopes[0].closest('#cart_list') ? scopes[0] : null;
+    const hasControls = node => gcHasAny(node, GC.link) || gcHasAny(node, GC.anyControl) || gcHasAny(node, GC.cartControls) || gcHasAny(node, GC.structure);
+    if (!scope) unread.push('scope');
+    for (const child of scope ? scope.children : []) {
+      if (child.matches('li.cart--basket')) { entries.push({ node: child }); continue; }
+      ignored.push(child);
+      if (hasControls(child)) unread.push('unknown-scope-child');
+    }
+    for (const entry of entries) {
+      const bodies = gcKids(entry.node, 'div.cart--basket_body');
+      Object.assign(entry, { body: bodies[0] || null, footers: gcKids(entry.node, 'div.cart--basket_footer'), lists: 0, products: [], failed: bodies.length !== 1 });
+      if (bodies.length !== 1) { unread.push('basket'); ignored.push(entry.node); continue; }
+      const lists = [...entry.body.querySelectorAll('ul.order--list')].filter(list => !list.parentElement?.closest('ul.order--list'));
+      entry.lists = lists.length;
+      for (const list of lists) {
+        allowed.lists.add(list);
+        for (const order of gcKids(list, 'li.order--idx')) {
+          allowed.orders.add(order);
+          const items = gcKids(order, 'div.item');
+          const buyboxes = [...order.querySelectorAll('.box__buybox')];
+          ignored.push(...buyboxes);
+          const inBuybox = node => buyboxes.some(box => box.contains(node));
+          const others = [...order.children].filter(child => !items.includes(child) && !buyboxes.includes(child));
+          // 규칙 4: buybox 존재만으로 거부하지 않는다 — 장바구니 제어가 든 buybox 만 그 주문 항목 unread
+          const orderReason = buyboxes.some(box => box.querySelector(RC_BUYBOX_CONTROLS)) ? 'buybox'
+            : items.length !== 1 ? 'order-item' : others.some(hasControls) ? 'unknown-order-child' : null;
+          if (orderReason) { unread.push(orderReason); entry.failed = true; }
+          for (const item of items) {
+            allowed.items.add(item);
+            const infos = gcKids(item, 'div.item_info');
+            const dls = infos.flatMap(info => gcKids(info, 'dl.unit--item')).filter(dl => !inBuybox(dl));
+            dls.forEach(dl => allowed.rows.add(dl));
+            const checks = gcKids(item, 'div.item_check');
+            const boxes = checks.length === 1 ? [...checks[0].querySelectorAll('input[type="checkbox"]')] : [];
+            boxes.forEach(box => allowed.checkboxes.add(box));
+            if (orderReason) continue;
+            if (infos.length !== 1 || !dls.length) { unread.push('order-item'); entry.failed = true; continue; }
+            let selectReason = null;
+            if (boxes.length !== 1 || boxes[0].disabled) selectReason = 'checkbox';
+            else if ([...item.querySelectorAll(GC.selectLike)].some(node => node !== boxes[0] && !gcExactCoupon(node) && !inBuybox(node))) selectReason = 'selection-control';
+            for (const dl of dls) rows.push({ dl, entry, selectReason, checked: boxes.length === 1 ? boxes[0].checked === true : null });
+          }
+        }
+      }
+    }
+    // 허용 경로 밖 상품 구조(규칙 5): 줄·수량 입력란은 문서 전체, 상품 링크·체크박스·주문 구조는 장바구니 범위 안. 무시한 영역(안내·buybox) 안은 각자 규칙으로 판정했다.
+    const inIgnored = node => ignored.some(area => area.contains(node));
+    const inRow = node => Boolean(node.closest('dl.unit--item')) && allowed.rows.has(node.closest('dl.unit--item'));
+    const outside = (root, selector, ok) => [...root.querySelectorAll(selector)].some(node => !inIgnored(node) && !ok(node));
+    if (outside(document, 'dl.unit--item', node => allowed.rows.has(node))
+      || outside(document, GC.qty, inRow)
+      || (scope && (outside(scope, GC.link, inRow)
+        || outside(scope, 'div.item', node => allowed.items.has(node))
+        || outside(scope, 'li.order--idx', node => allowed.orders.has(node))
+        || outside(scope, 'ul.order--list', node => allowed.lists.has(node))
+        || outside(scope, 'div.item_check input[type="checkbox"]', node => allowed.checkboxes.has(node))))) unread.push('outside-path');
+    const now = Date.now();
+    const products = [];
+    for (const row of rows) {
+      let reason = null;
+      if (gcHidden(row.dl, scope.parentElement)) reason = 'hidden-row';
+      else if ([...row.dl.classList].some(token => /^case_/.test(token) && !GC_KNOWN_CASE.has(token))) reason = 'unknown-row-state';
+      else if (row.dl.classList.contains('case_soldout') || row.dl.querySelector('div.section.item_soldout')) { excluded.push({ reason: 'soldout' }); continue; }
+      else if (row.selectReason) reason = row.selectReason;
+      const read = reason ? null : rcReadRow(row.dl);
+      if (read?.reason) reason = read.reason;
+      if (reason) { unread.push(reason); row.entry.failed = true; continue; }
+      const f = read.fields;
+      const item = {
+        id: `gm-${now}-${products.length}`, selected: row.checked === true, name: f.name, option: 'EA',
+        quantity: f.quantity, totalPrice: f.totalPrice, unitPrice: Math.round(f.totalPrice / f.quantity), source: 'G마켓', url: f.href,
+        sellerKey: UNVERIFIED_KEY
+      };
+      if (f.optionText) item.optionText = f.optionText;
+      // origin.line 은 null(줄 보조 id dd.unit--item_desc 는 저장·회차 간 동일성 근거가 아님). 같은 상품·같은 옵션 줄은 occ 로 구분.
+      item.origin = { v: 1, mall: 'G마켓', seller: null, sellerEvidence: 'none', product: `goodscode:${f.code}`, productEvidence: 'goodscode', variant: f.optionText, line: null, lineEvidence: 'none', occ: 0, confidence: 'high' };
+      item.extracted = B.extractedOf(item);
+      products.push(item);
+      row.entry.products.push(item);
+    }
+    B.assignOcc(products);
+    // 배송 그룹 = 판매자 묶음(li.cart--basket) 하나. 묶음 표지(group.seller) = 'basket-members:<정렬 members JSON>' — 판매자 식별값이 아니라
+    //  같은 장바구니 구성을 다시 가져오면 같은 값이 되는 표지(조정자 exact 승계: seller·members 동일). 구성이 바뀌면 다른 표지 → 자동 승계 없음(S1).
+    const groups = entries.filter(entry => entry.products.length).map(entry => {
+      const members = entry.products.map(item => B.memberKey(item.origin)).sort();
+      const marker = JSON.stringify(members);
+      const key = `basket:${marker}`;
+      entry.products.forEach(item => { item.sellerKey = key; });
+      const parsed = entry.failed ? rcUnknown('묶음 안에 읽지 못한 줄이 있음') : rcBasketFee(entry);
+      return { key, members, parsed, selected: entry.products.some(item => item.selected) };
+    });
+    // 선택 안전장치: 모든 상품이 선택되고 모든 묶음 배송비가 확인된 경우에만 페이지 요약 배송비와 유료 합계를 대조 — 다르면 G마켓 배송비 전부 unknown.
+    const summary = rcSummaryFee();
+    if (summary !== null && products.length && products.every(item => item.selected) && groups.every(g => g.parsed.status !== 'unknown')) {
+      const paid = groups.reduce((sum, g) => sum + (g.parsed.status === 'paid' ? g.parsed.amount : 0), 0);
+      if (paid !== summary) groups.forEach(g => { g.parsed = rcUnknown('주문 요약 배송비 합계와 묶음 배송비 합계가 다름'); });
+    }
+    const delivery = groups.filter(g => g.parsed.status !== 'free').map((g, index) => ({
+      id: `gm-shipping-${now}-${index}`, selected: g.selected, name: '배송비', option: '', quantity: 1,
+      totalPrice: g.parsed.status === 'paid' ? g.parsed.amount : 0, unitPrice: g.parsed.status === 'paid' ? g.parsed.amount : 0,
+      source: 'G마켓', url: location.href, sellerKey: g.key,
+      shipping: {
+        status: g.parsed.status, sellerKey: g.key, evidence: g.parsed.evidence,
+        group: { v: 1, mall: 'G마켓', seller: `basket-members:${JSON.stringify(g.members)}`, sellerEvidence: 'basket-members', members: g.members, memberEvidence: 'basket' }
+      }
+    }));
+    const rowControls = products.length;
+    const complete = unread.length === 0 && products.length > 0 && products.every(item => item.origin.confidence === 'high');
+    return {
+      mall: 'G마켓', pageUrl: location.href, extractedAt: new Date().toISOString(),
+      items: [...products, ...delivery], detectedRoots: rows.length,
+      detectedLinks: scope ? scope.querySelectorAll(GC.link).length : 0,
+      namedItems: products.length, pricedItems: products.length, shippingItems: delivery.length,
+      shippingGroups: groups.map(g => ({ sellerKey: g.key, status: g.parsed.status, amount: g.parsed.amount, selected: g.selected, products: g.members.length })),
+      coverage: {
+        links: products.length, cards: allowed.items.size, roots: rows.length, items: products.length, excluded,
+        unread: unread.map(reason => ({ reason: RC_REASONS[reason] || reason })), mergedCards: 0,
+        rowEvidence: rows.length > 0 && rowControls + excluded.length === rows.length ? 'quantity-controls' : 'insufficient',
+        rowControls, nestedCards: 0, complete,
+        products: products.map(item => ({ key: B.originKey(item.origin), selected: item.selected }))
+      }
+    };
+  }
+
   window.ShopExtractors = window.ShopExtractors || {};
   window.ShopExtractors.gmarket = {
     matches: host => /(^|\.)gmarket\.(co\.kr|com)$/i.test(host),
     // 계약 v3.5 첫 구현(가상 DOM 검증 전용). content.js·저장 경로에 연결하지 않는다.
     extractContract,
     extract() {
+      // 실제 장바구니 구조 표지가 하나라도 있으면 실제 장바구니 판독(어긋나면 fail-closed). 표지가 전혀 없는 이전 합성 구조만 기존 경로.
+      if (document.querySelector(RC_MARKERS)) return extractReal();
       const roots = uniqueRoots();
       const candidates = roots.flatMap(extractRoot);
       const productItems = candidates.filter(isRealProduct);
