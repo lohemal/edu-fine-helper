@@ -1,6 +1,8 @@
-# G0 최종 점검표 — 실제 11번가 장바구니 (후보 `integ/p0-final-candidate` = f8e7aeb · v1.2.0, 2026-12-06)
+# G0 최종 점검표 — 실제 11번가 장바구니 (제품 코드 f8e7aeb · v1.2.0, 2026-12-06)
 
-> **대상 빌드:** `integ/p0-final-candidate` = `f8e7aeb` (f8e7aebc67d34a2bb5168bd8ce878cb007693649, manifest `1.2.0`). 이전 후보는 백업 브랜치 `integ/p0-final-candidate-a5bb570`·`-aacb45c`·`-d8774be`·`-5d9b2df` 에 남아 있다. 5d9b2df 대비 제품 코드 차이(`2026-12-05-release-scope.md` 4절):
+> **대상 빌드(실제 검증한 제품 코드):** `f8e7aeb` (f8e7aebc67d34a2bb5168bd8ce878cb007693649, manifest `1.2.0`). 이 문서의 G0-A·G0-B 결과는 모두 이 빌드로 얻었다.
+> **최종 후보 ref 와의 관계:** `integ/p0-final-candidate` 는 f8e7aeb 위에 문서 커밋만 더한 커밋을 가리킨다(`docs/` 밖 차이 0). 2026-12-06 f8e7aeb → 19fcf68 로 옮겼고, 그 뒤 문서 정정 커밋으로의 이동은 별도 승인 사항이다. f8e7aeb 자체는 백업 브랜치 `integ/p0-final-candidate-f8e7aeb` 로 보존한다. 기준은 `2026-12-05-release-scope.md` 1절.
+> 이전 후보는 백업 브랜치 `integ/p0-final-candidate-a5bb570`·`-aacb45c`·`-d8774be`·`-5d9b2df` 에 남아 있다. 5d9b2df 대비 제품 코드 차이(`2026-12-05-release-scope.md` 4절):
 > - manifest 버전 1.2.0·description(Low-3)
 > - Fix-1(v1.1.2 배송비 행 판별)·Fix-2(다시 로드 ↻ 대기 안내)
 > - 배송비 수정 L-SHIP-NAME·M-SHIP-REPEAT·M-SHIP-AMBIG·M-SHIP-BASELINE-GROUP-1

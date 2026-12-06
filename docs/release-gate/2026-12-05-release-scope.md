@@ -1,4 +1,4 @@
-# 출시 범위 결정 — v1.2.0 후보 integ/p0-final-candidate = f8e7aeb (2026-12-06)
+# 출시 범위 결정 — v1.2.0 최종 후보 `integ/p0-final-candidate`(제품 코드 기준 f8e7aeb) (2026-12-06)
 
 이 문서는 출시 게이트 문서다. 범위·검증 결과·출시 제외 기능·남은 Low·남은 출시 조건을 한곳에 모은다.
 처음 판(`integ/p0-release-fix` 4bd6959)은 후보 5d9b2df 기준이었다. 그 뒤 배포 v1.1.2 와 핫픽스 C안을 병합하고 버전을 1.2.0 으로 올린 `integ/v120-merge` 기준(d8774be)으로 고쳤다. 실제 11번가 G0-A 가 d8774be·aacb45c·a5bb570 에서 차례로 FAIL 하고 원인을 하나씩 고친 뒤, `integ/v120-11st-fix` 의 f8e7aeb 에서 사용자 흐름 기준 PASS 했다. 이 판은 그 기준이다.
@@ -7,8 +7,10 @@
 
 | 항목 | 값 |
 |---|---|
-| 출시 후보 | **`integ/p0-final-candidate` = `f8e7aeb`** (f8e7aebc67d34a2bb5168bd8ce878cb007693649, `integ/v120-11st-fix`). Codex 코드 PASS·Chrome R9 693/0·Codex R9 증거 PASS·실제 G0-A PASS(사용자 흐름 기준)·**실제 G0-B PASS(사용자 판정, 2026-12-06)**·**합성 업데이트 경로 사용자 확인 R8 PASS(2026-12-06)**(2절·5절). **사용자 push·병합·출시 승인 대기** |
-| 보존 백업 브랜치 | `integ/p0-final-candidate-a5bb570`, `-aacb45c`, `-d8774be`, `-5d9b2df`, `-483341b`, `-cac3b96`(모두 `integ/p0-final-candidate-` 접두) — 움직이지 않는다 |
+| 제품 코드 기준 | **`f8e7aeb`** (f8e7aebc67d34a2bb5168bd8ce878cb007693649) — 모든 시험·격리 Chrome·실제 G0·R8 검증을 이 빌드로 실행했다. 백업 ref `integ/p0-final-candidate-f8e7aeb` |
+| 최종 후보 ref | **`integ/p0-final-candidate` 가 가리키는 문서 포함 커밋**(브랜치 `integ/v120-11st-fix`). f8e7aeb 위에 문서 커밋만 더한 것이며 `docs/` 밖 차이는 0 이어야 한다. 이 문서는 자기 자신을 담은 커밋의 SHA 를 적지 않는다(구조상 불가). 출시 시점의 정확한 SHA 는 `git rev-parse integ/p0-final-candidate` 와 Release Gate 재확인 기록으로 정한다. 이동 이력: f8e7aeb → 19fcf68(문서 커밋 4ab4154·19fcf68, 2026-12-06 완료). 그 뒤 문서 정정 커밋(M-RG-DOC-1·L-RG-DOC-2)으로의 이동은 **별도 승인 대기** |
+| 검증 상태 | Codex 코드 PASS·Chrome R9 693/0·Codex R9 증거 PASS·실제 G0-A PASS(사용자 흐름 기준)·**실제 G0-B PASS(사용자 판정, 2026-12-06)**·**합성 업데이트 경로 사용자 확인 R8 PASS(2026-12-06)**(2절·5절). Codex 최종 Release Gate 독립 검증 CONDITIONAL PASS(제품 신규 High·Medium 0, 문서 M-RG-DOC-1·L-RG-DOC-2 → 정정, 2절). **사용자 push·병합·출시 승인 대기** |
+| 보존 백업 브랜치 | `integ/p0-final-candidate-f8e7aeb`, `-a5bb570`, `-aacb45c`, `-d8774be`, `-5d9b2df`, `-483341b`, `-cac3b96`(모두 `integ/p0-final-candidate-` 접두) — 움직이지 않는다 |
 | 이전 후보 | `a5bb570`(G0-A FAIL — 중첩 묶음 목록), `aacb45c`(G0-A FAIL — 유료 배송비 금액 unknown), `d8774be`(G0-A FAIL — 숨은 수량 입력란, 행 범위 밖 체크박스, 잘못된 판매자 키), 그 전 `5d9b2df` — 각각 백업 브랜치에 남아 있다 |
 | aacb45c → f8e7aeb 제품 변경 | `content/extractors/elevenst.js` 만: a5bb570 숫자·'원' 분리형 유료 배송비 금액(`separatedWonFee`, 엄격 조건 8개), f8e7aeb 묶음 배송 중첩 목록(`sameUl`). 근거 `2026-12-05-11st-real-dom-test-premise.md` 9·10절 |
 | d8774be → aacb45c 제품 변경 | `content/extractors/elevenst.js`(실제 구조: 행 `li.s_cart_prd`, 숨은 tel 수량 입력란, 행 체크박스, 유료 판매자 영역 `div.c_order_cart_list` — 배송비 요소·목록·판매자 합계 각 1개, 무료 후보는 배송비 `unknown`, `origin.seller` null), `shared/coordinator.js`(H-SHIP-REKEY-DUP-1 보류·'유지' 거부·잔여 경로 (가)), `editor/editor.js`(겹치는 유료 배송비 Excel 차단). 근거 `2026-12-05-11st-real-dom-test-premise.md` |
@@ -45,6 +47,7 @@
 | **격리 합성 Chrome R9 — 후보 f8e7aeb** | **PASS — ok 693 / false 0**(중첩 3상품 배송비 1행, 행별 배송비·판매자 합계 비혼입, 무료 후보 unknown, Excel 유료 4행·중복 없음, 반복 가져오기 수렴, 중첩 음성, a5bb570→f8e7aeb 같은 ID 갱신) | `chrome-v120-r9\`, tar SHA-256 `b3774658…51cfa`(`git archive f8e7aeb` 와 일치, 199 파일 불변). **Codex R9 증거 PASS** |
 | **실제 11번가 G0-A(f8e7aeb)** | **PASS(사용자 흐름 기준, 내부 S1/S2 미판독)** | 확장 ID 유지·1.2.0·오류 없음·기존 데이터 유지, 상품 7·배송비 5(유료 4 합계 13,000원 + 무료 후보 unknown 1), 12개·192,750원, 상품 3개 묶음 배송비 1회·배송 그룹에 상품 3개, Excel 상품 7 + 유료 배송비 4(unknown 은 경고 뒤 제외), 같은 장바구니 재가져오기 "변경 사항이 없습니다(확인 시각만 갱신)"·12개/192,750원 유지. "S1/S2 없음"은 UI 기준 확인 항목 미표시·Excel 생성 가능 범위의 관찰이다. 지금 체크 상태만 사용(체크 해제 경로 미시험), 키 안정성은 짧은 재가져오기만 관찰. 실제 사이트 미시험: 무료↔유료 전환, 장바구니 변경 S2, 실제 REKEY, v1.1.2 업그레이드(G0-B) |
 | **실제 11번가 G0-B(v1.1.2 → f8e7aeb)** | **PASS(사용자 판정, 2026-12-06)** | 별도 Profile 3·고정 폴더 `C:\eduf-g0\b-fixed`, 공식 v1.1.2 배포 ZIP. **업데이트:** 확장 ID `njan` 유지·오류 없음, 업데이트 전 11개(상품 7 + v1.1.2 배송비 행 4)·192,950원과 사용자 수정 2건(1행 품명·2행 총금액) 보존, 가져오기 전 Excel 이 업데이트 전과 동일. **첫 가져오기:** S1 에서 상품 5개 연결, 이전 배송비 4행 삭제(백업 보관) + 새 배송비 5행 추가(결정 A) → 12개, 유료 배송비 4행 13,000원, 미확인 배송비 1행 0원(의도된 보류). **S2:** 1행 품명·2행 총금액을 "현재 목록 값"으로 해결해 사용자 값 유지. **Excel:** 미확인 1건 제외 경고 뒤 데이터 11행(상품 7 + 유료 배송비 4)·192,950원. **재가져오기:** "변경 사항이 없습니다(확인 시각만 갱신)", 12개·192,950원 유지, S1·S2 재발 없음. NOT TESTED: 1:1 배송비 짝, 열린 S2 재가져오기, Low-1, ↻ 전 대기 안내, 배송 그룹 상세. 상세: 점검표 "G0-B 결과" |
+| **Codex 최종 Release Gate 독립 검증(후보 19fcf68, 제품 f8e7aeb)** | **CONDITIONAL PASS** — 회귀 독립 재실행 2308/2306/2(출시 제외 D5·P2DE-Q3-EXCEL), D5·Q3 배포 경로 도달 불가 확인, 데이터 보호 PASS, 제품 신규 High·Medium 0 | 조건: **M-RG-DOC-1**(Medium, 프로세스·추적성 — 문서가 최종 후보를 f8e7aeb 로 적고, 백업 목록에 `-f8e7aeb` 가 없고, 끝난 문서 커밋·ref 이동을 대기로 적음), **L-RG-DOC-2**(Low — 출시 노트가 A8 실제 PASS 를 미확인으로 적음). 둘 다 다음 문서 정정 커밋에서 고쳤다. 정정 뒤 새 후보의 ref·docs-only diff·clean·manifest·백업 ref 재확인이 남는다. 답신 `%TEMP%\p2-2d3\next\round15-n1\integ\codex-reply-final.txt` |
 
 **실제 사이트 검증 범위:** 실제 11번가에서 새 설치(G0-A, R1-A)와 v1.1.2 → 1.2.0 실제 업데이트(G0-B, R1-B)를 사용자가 직접 확인했다. G0-B 에서 이전 버전 배송비 승계의 **모호 경로(결정 A)**도 실제 데이터로 확인했다. 사람이 일반 Chrome 에서 합성 데이터로 교체·다시 로드(↻)하는 업데이트 확인(R8)도 2026-12-06 PASS 했다(5절 R8). 저장소 내부 직접 확인과 ↻ 없이 재시작(방법 b)은 NOT TESTED 다. 1:1 배송비 짝 경로와 장바구니 변경이 필요한 경로는 합성 시험·CDP 제어 격리 Chrome 결과로만 뒷받침된다(6절).
 
@@ -220,7 +223,7 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 | R5 | **G마켓 가져오기 비활성 유지.** `popup/popup.js:8-15` `MALL_IMPORT_POLICY` 'G마켓' = `blocked`. 해제는 별도 승인 사항이다. | 유지 중(시험 `v120-integration` D·`p2-safety-gmarket-block`, Chrome R6 팝업). **실제 G마켓 페이지(G0-A Profile 1, f8e7aeb, 2026-12-06): 일시 중단 안내·가져오기 차단 안내·품목 12개/192,750원 유지 — PASS(UI·표시 데이터 기준).** 저장소 내부 불변은 확인하지 않았다 |
 | R6 | **대응표 3절의 시험 9건 제외에 대한 사용자 확인** | 사용자 조건부 승인(2026-12-05) — 대응표 5절 감사. Codex(9bb1b08 판정) CONDITIONAL PASS: 신규 High/Medium 공백 없음, D2 검출력 Low(4-1 #3) |
 
-**남은 출시 조건(f8e7aeb):** R4(push·병합·출시 각각 사용자 승인), R5(G마켓 가져오기 비활성 유지). R6 은 사용자 조건부 승인 상태.
+**남은 출시 조건(최종 후보, 제품 코드 f8e7aeb):** 문서 정정 커밋으로 후보 ref 이동(별도 승인)과 그 뒤 ref·docs-only diff·clean·manifest·백업 ref 재확인, R4(push·병합·출시 각각 사용자 승인), R5(G마켓 가져오기 비활성 유지). R6 은 사용자 조건부 승인 상태.
 
 **계속 제외:** D5(일부만 읽힌 장바구니 제한 적용)와 Q3 1차 승인은 이번 출시에 넣지 않는다(3절). 해당 시험 2건은 실패로 남긴다.
 
@@ -282,8 +285,8 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 
 - **기술 조건:** R1-A·R1-B·R2·R3·R7·R8 완료, R5 유지 중, R6 사용자 조건부 승인. 출시 차단 항목 없음. → **진입 가능.**
 - **진입 전 남은 결정(사용자):**
-  1. 위 NOT TESTED·잔여 위험을 출시 노트의 "실제 사이트 미검증 범위"로 두고 받아들일지
-  2. 문서 커밋 처리 — 4ab4154 와 미커밋 문서 변경을 커밋할지, 후보 ref 를 문서 포함 커밋으로 옮길지(제품 코드는 f8e7aeb 와 같게 유지)
+  1. 위 NOT TESTED·잔여 위험을 출시 노트의 "실제 사이트 미검증 범위"로 두고 받아들일지 → **사용자 결정(2026-12-06): 실제 사이트 미검증 범위로 명시하고 조건부 수용**
+  2. ~~문서 커밋 처리~~ → **완료(2026-12-06):** 문서 커밋 19fcf68 을 만들고 후보 ref 를 f8e7aeb → 19fcf68 로 옮겼다(백업 `integ/p0-final-candidate-f8e7aeb`). 그 뒤 Codex 최종 독립 검증 지적(M-RG-DOC-1·L-RG-DOC-2)을 고친 문서 커밋으로 후보 ref 를 다시 옮기는 일은 **별도 승인 대기**
   3. R4: push·main 병합·Release·배포 ZIP 구성을 각각 승인(배포 ZIP 은 v1.1.2 와 같은 형식 — `edu-fine-helper\` 폴더, 확장 파일만 — 으로 만들지 포함)
 
 ## 6. 버전·확장 정체성·저장 데이터·업데이트 경로
@@ -332,9 +335,10 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 | `c6090c7`·`c0aa5d9`·`aacb45c` | 잔여 경로 (가) 시험·수정·계약 문구. aacb45c = 백업 `integ/p0-final-candidate-aacb45c` |
 | (이 문서 커밋) | 후보 aacb45c 기준 갱신: G0 점검표 재대상(G0-A 재실행 준비·기대 구조·반복 가져오기·REKEY, G0-B v1.1.2 관찰), 출시 범위 R 표·Low L1~L4·합성 전용 검증 한계 |
 | `90dd2ef`·`a5bb570` | 분리형 유료 배송비 금액 시험 선행(수정 전 4 실패)·수정(`separatedWonFee`) |
-| `1942c11`·`f8e7aeb` | 묶음 배송 중첩 목록 시험 선행·수정(`sameUl`). **f8e7aeb = 출시 후보 `integ/p0-final-candidate`** |
+| `1942c11`·`f8e7aeb` | 묶음 배송 중첩 목록 시험 선행·수정(`sameUl`). f8e7aeb = 제품 코드 기준(당시 출시 후보, 현재 백업 ref `integ/p0-final-candidate-f8e7aeb`) |
 | (이 문서 커밋) | 후보 f8e7aeb 기준 갱신: G0-A 실행 이력(d8774be·aacb45c·a5bb570 FAIL, f8e7aeb PASS 사용자 흐름 기준)과 결과 기록, R1-A PASS, 검증 요약(R8·R9·회귀 2308), L-FEE-1~3, 전제 문서 9·10절, 출시 노트 |
 | (이 문서 커밋) | G0-B 실제 업데이트 결과(PASS, 사용자 판정 2026-12-06): 점검표 "G0-B 결과", R1-B PASS, 이전 버전 배송비 승계 한계 정정(모호 경로 실제 확인·1:1 합성만), 출시 노트 확인 범위. G0-A 보완 A7 G마켓 차단 PASS(UI·표시 데이터 기준, 저장소 내부 불변 미확인). R8 합성 업데이트 PASS(보존·v1.2.0 규격 편집, v1.1.2 규격 보존 검증 불가, 방법 b·저장소 내부 NOT TESTED) — 업데이트 경로 계획 대상 f8e7aeb 로 정정·9절 결과 |
+| (이 문서 커밋) | Codex 최종 Release Gate 지적 정정: M-RG-DOC-1(제품 코드 기준 f8e7aeb 와 최종 후보 ref 구분, 백업 `-f8e7aeb` 추가, 문서 커밋·ref 이동 완료 반영, 이 정정 커밋으로의 ref 이동은 대기), L-RG-DOC-2(출시 노트에 A8 실제 확인 반영). 출시 범위·NOT TESTED·D5/Q3 제외는 바꾸지 않음 |
 
 ## 8. 관련 문서
 

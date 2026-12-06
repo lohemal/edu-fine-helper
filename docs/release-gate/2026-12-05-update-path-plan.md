@@ -3,7 +3,7 @@
 > **상태: 실행 완료 — R8 PASS(사용자 판정, 2026-12-06).** 결과는 9절 "R8 실제 결과". 출시 게이트 R8(`2026-12-05-release-scope.md` 5절)의 절차다.
 > **대상(사용자 확정 2026-12-06):**
 > - v1.1.2: G0-B 와 같은 공식 배포 ZIP. 고정 사본 `C:\eduf-g0\r8-v112-official.zip`(SHA-256 `561841d16eeb98a33dd5873c3ef2dfe1e82329df02f67b903b8829fb6d6268e1`, 배포 SHA256SUMS 와 일치)
-> - v1.2.0: 후보 `integ/p0-final-candidate` = `f8e7aeb`(f8e7aebc67d34a2bb5168bd8ce878cb007693649, manifest `1.2.0`). ZIP `C:\eduf-g0\v120-f8e7aeb.zip`(SHA-256 `c5dff5dea6d63a4c1bfb9e71c9da78f9077e9f003483df1efaf2cf777096dcee`)
+> - v1.2.0: 제품 코드 `f8e7aeb`(f8e7aebc67d34a2bb5168bd8ce878cb007693649, manifest `1.2.0`. R8 실행 당시의 후보 ref. 이후 후보 ref 는 f8e7aeb 위 문서 커밋으로 옮겨졌고 제품 코드는 같다 — `2026-12-05-release-scope.md` 1절). ZIP `C:\eduf-g0\v120-f8e7aeb.zip`(SHA-256 `c5dff5dea6d63a4c1bfb9e71c9da78f9077e9f003483df1efaf2cf777096dcee`)
 > - 확장 고정 폴더 X = `C:\eduf-g0\r8-fixed`
 > - Chrome 프로필: 새 R8 전용 프로필(로그인·동기화 없음)
 > - 9단계(방법 b, ↻ 없이 재시작)는 **이번 R8 범위에서 제외한다 → NOT TESTED**
