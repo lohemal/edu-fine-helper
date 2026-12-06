@@ -857,28 +857,49 @@
   const rcNone = value => value === '' || value === 'none';
   const rcNum = text => (/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?%?$/i.test(text) ? Number.parseFloat(text) : Number.NaN);
   const rcScaleArgsOk = args => args.length > 0 && args.every(arg => { const n = rcNum(arg); return Number.isFinite(n) && n !== 0; });
-  // transform: none·빈 값 허용. matrix(6)·matrix3d(16)(Chrome 계산 형식)는 행렬식(matrix3d 는 전체 4×4)이 유한하고 0 이 아닐 때만 허용.
+  // transform: none·빈 값 허용. matrix(6)·matrix3d(16)(Chrome 계산 형식)는 행렬식(matrix3d 는 전체 4×4)이 정확 연산으로 0 이 아닐 때만 허용.
   //  원문 함수 목록(jsdom)은 함수 단위로 — translate 계열은 인자 개수(translate 1~2, X/Y/Z 1, 3d 3)·문법(유한 숫자+CSS 길이 단위 또는 0) 확인 후 허용,
   //  scale 계열은 인자 개수(scale 1~2, X/Y/Z 1, 3d 3) 확인·0(0%)·파싱 실패 거부, 그 밖(rotate·skew 등)·파싱 실패는 해석 불가로 거부. 하나라도 거부면 거부.
   //  P0-5 보완(M-GM-P05-1): 원문 scale3d(1,1,0) 과 계산형 matrix3d(…, m33 0, …) 이 같은 판정(거부)이 되게 한다.
   const RC_LENGTH = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?(px|%|em|rem|ex|ch|cap|ic|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|cm|mm|q|in|pt|pc)$/i;
   const rcLengthOk = arg => arg === '0' || (RC_LENGTH.test(arg) && Number.isFinite(Number.parseFloat(arg)));
   const RC_ARITY = { translate: [1, 2], translatex: [1, 1], translatey: [1, 1], translatez: [1, 1], translate3d: [3, 3], scale: [1, 2], scalex: [1, 1], scaley: [1, 1], scalez: [1, 1], scale3d: [3, 3] };
-  const rcDet4 = m => { // 4×4 행렬식(가우스 소거, 부분 피벗). 전치와 무관하므로 CSS 열 우선 순서 그대로 쓴다.
-    const a = [0, 1, 2, 3].map(r => [0, 1, 2, 3].map(c => m[r * 4 + c]));
-    let det = 1;
-    for (let col = 0; col < 4; col++) {
-      let pivot = col;
-      for (let r = col + 1; r < 4; r++) if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
-      if (a[pivot][col] === 0) return 0;
-      if (pivot !== col) { [a[pivot], a[col]] = [a[col], a[pivot]]; det = -det; }
-      det *= a[col][col];
-      for (let r = col + 1; r < 4; r++) {
-        const k = a[r][col] / a[col][col];
-        for (let c = col; c < 4; c++) a[r][c] -= k * a[col][c];
+  // P0-5 마지막 보완(M-GM-P05S-1): matrix/matrix3d 행렬식은 정확 연산. 인자를 엄격한 십진 문법(부호·정수부/소수부·선택적 e 지수, |지수| ≤ 308)으로
+  //  파싱해 공통 10^k 스케일의 BigInt 정수로 바꾸고 Bareiss(분수 없는 정확 소거, 피벗 0 이면 행 교환, 열 전부 0 이면 0)로 계산한다.
+  //  형식 불일치·지수 상한 초과는 해석 불가(null). 행렬식은 전치와 무관하므로 CSS 열 우선 순서 그대로 쓴다.
+  const RC_DECIMAL = /^([+-]?)(\d*)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
+  const RC_EXP_MAX = 308;
+  const rcDecimal = text => {
+    const m = RC_DECIMAL.exec(text);
+    if (!m || (!m[2] && !m[3])) return null;
+    const exp = m[4] === undefined ? 0 : Number(m[4]);
+    if (!Number.isSafeInteger(exp) || Math.abs(exp) > RC_EXP_MAX) return null;
+    const frac = m[3] || '';
+    const mant = BigInt((m[2] || '0') + frac);
+    return { mant: m[1] === '-' ? -mant : mant, exp: exp - frac.length };
+  };
+  const rcExactDet = (args, n) => {
+    const decs = args.map(rcDecimal);
+    if (decs.some(dec => dec === null)) return null;
+    const minExp = Math.min(...decs.map(dec => dec.exp));
+    const ints = decs.map(dec => dec.mant * 10n ** BigInt(dec.exp - minExp));
+    // matrix(a,b,c,d,e,f) 는 2×2 [a b; c d], matrix3d 는 4×4(16개 전체).
+    const a = n === 2 ? [[ints[0], ints[1]], [ints[2], ints[3]]] : [0, 1, 2, 3].map(r => [0, 1, 2, 3].map(c => ints[r * 4 + c]));
+    let sign = 1n;
+    let prev = 1n;
+    for (let k = 0; k < n - 1; k++) {
+      if (a[k][k] === 0n) {
+        const r = a.findIndex((row, i) => i > k && row[k] !== 0n);
+        if (r < 0) return 0n;
+        [a[k], a[r]] = [a[r], a[k]];
+        sign = -sign;
       }
+      for (let i = k + 1; i < n; i++) {
+        for (let j = k + 1; j < n; j++) a[i][j] = (a[i][j] * a[k][k] - a[i][k] * a[k][j]) / prev;
+      }
+      prev = a[k][k];
     }
-    return det;
+    return sign * a[n - 1][n - 1];
   };
   const rcTransformOk = value => {
     if (rcNone(value)) return true;
@@ -894,10 +915,9 @@
       const name = m[1].toLowerCase();
       const args = m[2].split(/[\s,]+/).filter(Boolean);
       if (name === 'matrix' || name === 'matrix3d') {
-        const nums = args.map(rcNum);
-        if (nums.length !== (name === 'matrix' ? 6 : 16) || nums.some(n => !Number.isFinite(n)) || args.some(arg => arg.endsWith('%'))) return false;
-        const det = name === 'matrix' ? nums[0] * nums[3] - nums[1] * nums[2] : rcDet4(nums);
-        if (!Number.isFinite(det) || det === 0) return false;
+        if (args.length !== (name === 'matrix' ? 6 : 16)) return false;
+        const det = rcExactDet(args, name === 'matrix' ? 2 : 4); // e·f(이동) 인자도 rcExactDet 의 문법·지수 검사를 받는다
+        if (det === null || det === 0n) return false;
       } else if (RC_ARITY[name]) {
         const [min, max] = RC_ARITY[name];
         if (args.length < min || args.length > max || m[2].split(',').length !== args.length) return false;
