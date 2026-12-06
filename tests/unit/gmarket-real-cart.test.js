@@ -549,6 +549,30 @@ test('GMR-7f transform 동치·유한성(M-GM-P05-1): singular matrix3d·비유�
   for (const style of good) assert.equal(okRow(g5({ priceHtml: AMT(VAL(style) + WON(), { box: style }) }), style).totalPrice, 9890);
 });
 
+// ---- P0-5 마지막 보완(Codex M-GM-P05S-1): matrix/matrix3d 행렬식을 십진 문자열 → BigInt 정확 연산(Bareiss)으로 판정 ----
+//  부동소수점 잔차로 특이 행렬이 통과하지 않게 한다. 지수 절댓값 상한 308(초과·형식 불일치 → 해석 불가 거부).
+test('GMR-7g 행렬식 정확 연산(M-GM-P05S-1): 선형종속 matrix3d·-0 특이·지수 상한 초과·형식 불일치 → unread, 피벗 교환 필요 비특이·극소 배율·음수 행렬식은 통과', () => {
+  const bad = [
+    'transform:matrix3d(1,1,-3,2, 1,3,1,-2, 2,3,2,3, 2,4,-2,0)', // 4행 = 1행 + 2행(Codex 재현)
+    'transform:matrix3d(0.1,0.2,0.3,0, 0.4,0.5,0.6,0, 0.5,0.7,0.9,0, 0,0,0,1)', // 3행 = 1행 + 2행(소수 — 부동소수점 잔차 유발)
+    'transform:matrix(0.1, 0.2, 0.3, 0.6, 0, 0)', // 0.1×0.6 − 0.2×0.3 = 0(부동소수점으로는 비영)
+    'transform:matrix(-0, 0, 0, 1, 0, 0)', 'transform:matrix(1, -0, 2, -0, 0, 0)',
+    'transform:matrix(1e309, 0, 0, 1, 0, 0)', 'transform:matrix(1e-309, 0, 0, 1, 0, 0)',
+    'transform:matrix(1, 0, 0, 1, 0, 1e400)', 'transform:matrix(1, 0, 0, 1, 0x10, 0)', 'transform:matrix(1., 0, 0, 1, 0, 0) x',
+    'transform:matrix(+-1, 0, 0, 1, 0, 0)', 'transform:matrix(1e, 0, 0, 1, 0, 0)', 'transform:matrix(., 0, 0, 1, 0, 0)'
+  ];
+  for (const style of bad) badRow(g5({ priceHtml: AMT(VAL() + WON(), { box: style }) }), style);
+  const good = [
+    'transform:matrix3d(0,1,0,0, 1,0,0,0, 0,0,0,1, 0,0,1,0)', // 피벗 0 → 행 교환 필요, det 1
+    'transform:matrix3d(0,0,0,2, 0,0,3,0, 0,5,0,0, 7,0,0,0)', // 반대각, det 210
+    'transform:matrix(0, 1, 1, 0, 0, 0)', // 음수 행렬식(-1)
+    'transform:matrix(1e-7,0,0,1e-7,0,0)', 'transform:matrix3d(1e-7,0,0,0, 0,1e-7,0,0, 0,0,1,0, 0,0,0,1)',
+    'transform:matrix(-1, -0, 0, -1, 0, 0)', 'transform:matrix(1.0E2, 0, 0, .5, -3.25, +4)',
+    'transform:matrix(1e308, 0, 0, 1e-308, 0, 0)', 'transform:matrix(0.1, 0.2, 0.3, 0.7, 0, 0)'
+  ];
+  for (const style of good) assert.equal(okRow(g5({ priceHtml: AMT(VAL(style) + WON(), { box: style }) }), style).totalPrice, 9890);
+});
+
 test('GMR-9 C-1 Excel 분할: G마켓 상품의 총금액이 수량으로 나누어떨어지지 않을 때만 2행 [(q−r)개×u]+[r개×(u+1)] — 수량합·금액합 정확, 5열 불변; 11번가·직접 추가·배송비·나누어떨어지는 G마켓은 그대로', () => {
   const U = loadUtils();
   const base = { selected: true, name: '[합성] 물풀', option: 'EA', url: '' };
