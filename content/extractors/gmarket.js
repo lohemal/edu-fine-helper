@@ -857,8 +857,29 @@
   const rcNone = value => value === '' || value === 'none';
   const rcNum = text => (/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?%?$/i.test(text) ? Number.parseFloat(text) : Number.NaN);
   const rcScaleArgsOk = args => args.length > 0 && args.every(arg => { const n = rcNum(arg); return Number.isFinite(n) && n !== 0; });
-  // transform: none·빈 값 허용. matrix(6)·matrix3d(16) 는 2D 부분 행렬식 0 이면 거부(Chrome 계산 형식). 원문 함수 목록(jsdom)은 함수 단위로 —
-  //  translate 계열 허용, scale 계열은 0(0%)·파싱 실패 거부, 그 밖(rotate·skew 등)·파싱 실패는 해석 불가로 거부. 하나라도 거부면 거부.
+  // transform: none·빈 값 허용. matrix(6)·matrix3d(16)(Chrome 계산 형식)는 행렬식(matrix3d 는 전체 4×4)이 유한하고 0 이 아닐 때만 허용.
+  //  원문 함수 목록(jsdom)은 함수 단위로 — translate 계열은 인자 개수(translate 1~2, X/Y/Z 1, 3d 3)·문법(유한 숫자+CSS 길이 단위 또는 0) 확인 후 허용,
+  //  scale 계열은 인자 개수(scale 1~2, X/Y/Z 1, 3d 3) 확인·0(0%)·파싱 실패 거부, 그 밖(rotate·skew 등)·파싱 실패는 해석 불가로 거부. 하나라도 거부면 거부.
+  //  P0-5 보완(M-GM-P05-1): 원문 scale3d(1,1,0) 과 계산형 matrix3d(…, m33 0, …) 이 같은 판정(거부)이 되게 한다.
+  const RC_LENGTH = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?(px|%|em|rem|ex|ch|cap|ic|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|cm|mm|q|in|pt|pc)$/i;
+  const rcLengthOk = arg => arg === '0' || (RC_LENGTH.test(arg) && Number.isFinite(Number.parseFloat(arg)));
+  const RC_ARITY = { translate: [1, 2], translatex: [1, 1], translatey: [1, 1], translatez: [1, 1], translate3d: [3, 3], scale: [1, 2], scalex: [1, 1], scaley: [1, 1], scalez: [1, 1], scale3d: [3, 3] };
+  const rcDet4 = m => { // 4×4 행렬식(가우스 소거, 부분 피벗). 전치와 무관하므로 CSS 열 우선 순서 그대로 쓴다.
+    const a = [0, 1, 2, 3].map(r => [0, 1, 2, 3].map(c => m[r * 4 + c]));
+    let det = 1;
+    for (let col = 0; col < 4; col++) {
+      let pivot = col;
+      for (let r = col + 1; r < 4; r++) if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+      if (a[pivot][col] === 0) return 0;
+      if (pivot !== col) { [a[pivot], a[col]] = [a[col], a[pivot]]; det = -det; }
+      det *= a[col][col];
+      for (let r = col + 1; r < 4; r++) {
+        const k = a[r][col] / a[col][col];
+        for (let c = col; c < 4; c++) a[r][c] -= k * a[col][c];
+      }
+    }
+    return det;
+  };
   const rcTransformOk = value => {
     if (rcNone(value)) return true;
     const re = /\s*([a-zA-Z0-9]+)\(([^()]*)\)\s*/y;
@@ -875,12 +896,12 @@
       if (name === 'matrix' || name === 'matrix3d') {
         const nums = args.map(rcNum);
         if (nums.length !== (name === 'matrix' ? 6 : 16) || nums.some(n => !Number.isFinite(n)) || args.some(arg => arg.endsWith('%'))) return false;
-        const [a, b, c, d] = name === 'matrix' ? nums : [nums[0], nums[1], nums[4], nums[5]];
-        if (a * d - b * c === 0) return false;
-      } else if (/^translate(x|y|z|3d)?$/.test(name)) {
-        if (!args.length) return false;
-      } else if (/^scale(x|y|3d)?$/.test(name)) {
-        if (!rcScaleArgsOk(args)) return false;
+        const det = name === 'matrix' ? nums[0] * nums[3] - nums[1] * nums[2] : rcDet4(nums);
+        if (!Number.isFinite(det) || det === 0) return false;
+      } else if (RC_ARITY[name]) {
+        const [min, max] = RC_ARITY[name];
+        if (args.length < min || args.length > max || m[2].split(',').length !== args.length) return false;
+        if (name.startsWith('translate') ? !args.every(rcLengthOk) : !rcScaleArgsOk(args)) return false;
       } else return false;
     }
     return count > 0;
