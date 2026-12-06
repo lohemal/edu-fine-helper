@@ -59,16 +59,23 @@ test('v1.2.0: manifest 버전은 1.2.0 이고 Chrome 버전 규칙으로 배포�
 
 // v1.2.0 description(사용자 승인 2026-12-05, Low-3): 확장 관리 화면 설명이 G마켓 가져오기를 안내하지 않도록 바꾼다.
 //  description 은 확장 ID·권한·저장소와 무관한 표시 문구이므로 정체성 비교에서는 이 한 필드만 새 문구로 기대한다.
-const V120_DESCRIPTION = '11번가 장바구니 상품을 읽어 품의용 엑셀 파일을 만듭니다. (G마켓 가져오기 일시 중단)';
+// P0-3 E(G마켓 가져오기 재개, L-GM-P0-1): description 을 실제 활성 상태(11번가·G마켓 가져오기)에 맞춘다 — version 불변.
+const V120_DESCRIPTION = '11번가·G마켓 장바구니 상품을 읽어 품의용 엑셀 파일을 만듭니다.';
 
-test('v1.2.0: manifest description 은 11번가 기준이며 G마켓 가져오기 일시 중단을 알린다(Low-3)', () => {
+test('G마켓 재개(구 v1.2.0 일시 중단 안내, Low-3): manifest description 은 11번가·G마켓 가져오기를 알리고 일시 중단 문구가 없다; 팝업 안내·README 에도 G마켓 일시 중단·읽지 않음 문구가 없다', () => {
   const { description, host_permissions } = manifest();
   assert.equal(description, V120_DESCRIPTION);
-  assert.ok(!/G마켓·11번가 장바구니 상품을 읽어/.test(description), '이전 문구(G마켓 가져오기 안내)가 남아 있음');
+  assert.doesNotMatch(description, /일시 중단/);
+  for (const file of ['popup/popup.html', 'README.md']) {
+    const text = read(file);
+    assert.doesNotMatch(text, /G마켓[^\n]*일시 중단|일시 중단[^\n]*G마켓/, `${file} 에 G마켓 일시 중단 문구`);
+    assert.doesNotMatch(text, /장바구니를 읽지 않고/, `${file} 에 G마켓 읽지 않음 문구`);
+    assert.match(text, /G마켓/, `${file} 에 G마켓 가져오기 안내 없음`);
+  }
   assert.ok(description.length <= 132, 'Chrome 확장 description 최대 132자');
   // 문구만 바꾸고 권한은 그대로(G마켓 호스트 권한 유지 — 기존 G마켓 행 경고·차단 안내 경로가 쓰는 권한)
   assert.deepEqual(host_permissions, V112_IDENTITY.host_permissions);
-  // 출시 노트 초안이 같은 설명(11번가 가져오기, G마켓 일시 중단)을 담는다
+  // v1.2.0 출시 노트 초안(이미 출시된 v1.2.0 기록 — 이번 변경 대상 아님)은 당시 설명(11번가 가져오기, G마켓 일시 중단)을 그대로 담는다
   const notes = read('docs/release-notes/v1.2.0-draft.md');
   assert.match(notes, /G마켓[^\n]*일시 중단|일시 중단[^\n]*G마켓/);
 });

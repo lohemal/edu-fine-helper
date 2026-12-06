@@ -44,11 +44,25 @@ function loadPage(html, { url = 'https://cart.gmarket.co.kr/ko/cart', scripts = 
 // jsdom window 안에서 만들어진 배열/객체는 Node 쪽 Array/Object 와 프로토타입이 달라
 // assert.deepEqual(strict) 이 실패한다. 결과를 순수 데이터로 바꿔 돌려준다.
 const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-function extract(html, opts) {
-  const window = loadPage(html, opts);
+// G마켓 실제 장바구니 구조 표지(content/extractors/gmarket.js RC_MARKERS 와 같은 목록).
+//  P0-3(H-GM-P0-1, 사용자 승인): 제품 extract() 는 항상 실제 구조 판독만 한다(표지 없음 → items 0·complete:false).
+//  이전 합성 구조(표지 없음) fixture 로 과거 휴리스틱 판독 규칙을 검증하는 기존 시험만, 이 공용 도우미가 시험 전용 extractLegacyForTests 를 부른다
+//  (제품 content.js·팝업에서는 도달하지 않음). 실제 구조 DOM 과 제품 경로 확인은 extractProduct(항상 제품 extract()).
+const GMARKET_REAL_MARKERS = 'ol.basket_list_group,li.cart--basket,div.cart--basket_body,ul.order--list,li.order--idx,dl.unit--item,input.item_qty_count';
+function extractorOf(window) {
   const extractor = Object.values(window.ShopExtractors).find(item => item.matches(window.location.hostname));
   if (!extractor) throw new Error(`추출기를 찾지 못함: ${window.location.hostname}`);
-  return plain(extractor.extract());
+  return extractor;
+}
+function extract(html, opts) {
+  const window = loadPage(html, opts);
+  const extractor = extractorOf(window);
+  const legacy = typeof extractor.extractLegacyForTests === 'function' && !window.document.querySelector(GMARKET_REAL_MARKERS);
+  return plain(legacy ? extractor.extractLegacyForTests() : extractor.extract());
+}
+function extractProduct(html, opts) {
+  const window = loadPage(html, opts);
+  return plain(extractorOf(window).extract());
 }
 function readFixture(name) {
   return fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', name), 'utf8');
@@ -68,4 +82,4 @@ const ELEVENST = { url: 'https://cart.11st.co.kr/cart/cart.tmall' };
 const shippingOf = result => result.items.filter(item => item.name === '배송비');
 const productsOf = result => result.items.filter(item => item.name !== '배송비');
 
-module.exports = { loadPage, plain, extract, readFixture, extractFixture, loadUtils, loadBase, ELEVENST, shippingOf, productsOf, ROOT };
+module.exports = { loadPage, plain, extract, extractProduct, readFixture, extractFixture, loadUtils, loadBase, ELEVENST, shippingOf, productsOf, ROOT };

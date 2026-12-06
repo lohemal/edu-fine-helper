@@ -7,7 +7,7 @@
 //  상품명·코드·가격은 합성값. 실제 팝업(popup.js) → background 조정자 → 편집기·Excel 경로는 E2E 시험(GMR-E*)에서 함께 확인한다.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { extract, shippingOf, productsOf } = require('./helpers/dom');
+const { extract, extractProduct, shippingOf, productsOf, readFixture, loadUtils, ROOT } = require('./helpers/dom');
 const { createStorage, openPopup, openEditor, waitFor } = require('./helpers/editor-page');
 const { standardCart, standardBaskets, page, P, GM_URL, row } = require('./helpers/gmarket-real-cart');
 
@@ -42,6 +42,8 @@ test('GMR-1 정상: 묶음 5·상품 5·줄 8 → 품목 8(옵션 줄 별도), �
     assert.equal(item.origin.occ, 1);
     assert.deepEqual(item.extracted, { name: item.name, quantity: item.quantity, quantityStatus: '', totalPrice: item.totalPrice });
     assert.equal(item.optionText || '', item.origin.variant);
+    // P0-3 D(사용자 결정): 규격(option) = 옵션 글자(variant 와 같은 결합), 옵션 없음 = 'EA'
+    assert.equal(item.option, item.origin.variant || 'EA', `${item.origin.product} 규격`);
   }
   // 할인 전 가격·쿠폰 금액·묶음 합계 금액은 어떤 품목에도 들어가지 않는다
   for (const amount of [18180, 10750, 1000, 14300, 23200, 17800, 26700, 18460, 13190]) assert.ok(!products.some(item => item.totalPrice === amount), `${amount} 혼입`);
@@ -193,7 +195,7 @@ test('GMR-7 판독 불가 → complete:false: 알 수 없는 case_·수량 글�
   assert.equal(e(standardCart()).coverage.complete, true);
 });
 
-test('GMR-8 extract() 는 동기 함수, matches 유지, 이전 합성 구조(장바구니 범위 표지 없음)는 기존 판독 경로 그대로', () => {
+test('GMR-8 제품 extract() 는 동기·matches 유지, 실제 구조 표지가 없으면(이전 합성 구조·빈 페이지) 과거 판독으로 돌아가지 않고 items 0·complete:false (H-GM-P0-1)', () => {
   const { loadPage } = require('./helpers/dom');
   const window = loadPage(standardCart(), { url: GM_URL });
   const extractor = window.ShopExtractors.gmarket;
@@ -203,6 +205,32 @@ test('GMR-8 extract() 는 동기 함수, matches 유지, 이전 합성 구조(�
   const out = extractor.extract();
   assert.equal(typeof out?.then, 'undefined');
   assert.equal(out.mall, 'G마켓');
+  // Codex 재현: 커밋된 이전 합성 fixture 를 제품 extract() 로 → 이전에는 complete:true·품목 5
+  for (const [label, html] of [['gmarket-P21-options.html', readFixture('gmarket-P21-options.html')], ['gmarket-G02-mixed-sellers.html', readFixture('gmarket-G02-mixed-sellers.html')],
+    ['빈 페이지', '<!doctype html><html><body><p>[합성] 빈 페이지</p></body></html>']]) {
+    const result = extractProduct(html, { url: GM_URL });
+    assert.equal(result.coverage.complete, false, `${label}: 완전 판독`);
+    assert.deepEqual(result.items, [], `${label}: 품목이 나옴`);
+    assert.ok(result.coverage.unread.length > 0, `${label}: unread 사유 없음`);
+  }
+});
+
+test('GMR-8b 과거 휴리스틱 판독은 시험 전용 이름으로만 남고 제품 경로(content.js·팝업)에서 부르지 않는다', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const { loadPage } = require('./helpers/dom');
+  const window = loadPage(readFixture('gmarket-P21-options.html'), { url: GM_URL });
+  const extractor = window.ShopExtractors.gmarket;
+  assert.equal(typeof extractor.extractLegacyForTests, 'function', '시험 전용 이전 판독 함수');
+  assert.notEqual(extractor.extract, extractor.extractLegacyForTests);
+  const content = fs.readFileSync(path.join(ROOT, 'content/content.js'), 'utf8');
+  assert.match(content, /extractor.extract()/, 'content.js 는 extract() 만 부른다');
+  for (const file of ['content/content.js', 'popup/popup.js', 'background.js', 'shared/coordinator.js', 'shared/utils.js', 'editor/editor.js']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, file), 'utf8'), /extractLegacyForTests|uniqueRoots|extractRoot/, `${file} 가 이전 판독을 참조`);
+  }
+  const src = fs.readFileSync(path.join(ROOT, 'content/extractors/gmarket.js'), 'utf8');
+  const body = src.slice(src.indexOf('    extract() {'), src.indexOf('    extractLegacyForTests'));
+  assert.ok(body.length > 0 && !/uniqueRoots|extractRoot/.test(body), '제품 extract() 본문이 이전 판독을 부름');
 });
 
 // ---------------------------------------------------------------- 5. 실제 팝업 → 조정자 → 편집기·Excel
@@ -279,12 +307,15 @@ test('GMR-E1 실제 팝업 가져오기: 상품 8 + 배송비 4 저장, 같은 �
   const { files, grandTotal, dialog, banner } = await excel(storage);
   assert.equal(files.length, 1, 'Excel 생성 안 됨');
   assert.equal(grandTotal, '122,350원', '편집기 합계');
-  assert.match(dialog, /반올림/, '반올림 경고(15,460 ÷ 3)');
+  assert.match(dialog, /2행으로 나눠/, 'G마켓 나누어떨어지지 않는 품목 안내(15,460 ÷ 3)');
+  assert.doesNotMatch(dialog, /반올림 단가가 기록됩니다/, 'G마켓 분할 대상인데 반올림 기록 안내');
   assert.equal(banner, true, '편집기의 기존 G마켓 값 재확인 표시는 그대로(변경 없음)');
   const rows = files[0].rows.slice(1);
-  assert.equal(rows.length, 12, 'Excel 행: 상품 8 + 유료 배송비 4');
+  assert.equal(rows.length, 13, 'Excel 행: 상품 8(15,460 ÷ 3 품목은 2행) + 유료 배송비 4');
   const excelTotal = rows.reduce((sum, r) => sum + r[3] * r[4], 0);
-  assert.equal(excelTotal, 122350 - 1, 'Excel 합계 = 편집기 합계 − 반올림 1원(5,153 × 3 = 15,459)');
+  assert.equal(excelTotal, 122350, 'Excel 합계 = 편집기 합계(정확)');
+  assert.deepEqual(rows.filter(r => r[0] === '[합성] 물풀'), [['[합성] 물풀', 'EA', '', 2, 5153], ['[합성] 물풀', 'EA', '', 1, 5154]], 'C-1 분할 행');
+  assert.deepEqual(rows.filter(r => r[0] === '[합성] 색연필 세트').map(r => [r[1], r[3], r[4]]), [['색상: 빨강', 1, 3500], ['색상: 파랑', 1, 5000], ['색상: 초록', 1, 5800]], 'Excel 규격 열 = 옵션');
   assert.deepEqual(rows.filter(r => r[0] === '배송비').map(r => r[4]).sort((a, b) => a - b), [3000, 3300, 3500, 3500]);
 });
 
@@ -337,4 +368,119 @@ test('GMR-E3 체크 해제 재가져오기 → 그 품목 Excel 제외(삭제 �
   const { text } = await popupImport(storage, standardCart({ 4: { orders: [{ rows: [{ ...P.g5, qtyValue: 'abc' }] }] } }));
   assert.match(text, /일부를 읽지 못해 적용하지 않았습니다/, text);
   assert.deepEqual(snapshot(storage), before, '불완전 판독인데 목록 변경');
+});
+
+// ---------------------------------------------------------------- 6. P0-3(Codex P0-2 지적·사용자 결정 반영)
+const PRICE = (inner, attrs = '') => `<div class="section item_price"${attrs}>${inner}</div>`;
+const FMT = (value, { unit = true, style = '', aria = '' } = {}) => `<span class="format-price"><span class="box__format-amount"${style ? ` style="${style}"` : ''}${aria ? ` aria-hidden="${aria}"` : ''}><strong class="text__value">${value}</strong>${unit ? '<span class="text__unit">원</span>' : ''}</span></span>`;
+const SALE = (value, { unit = true, style = '' } = {}) => `<span class="box__sale-amount" role="insertion"${style ? ` style="${style}"` : ''}><strong class="text__value">${value}</strong>${unit ? '<span class="text__unit">원</span>' : ''}</span>`;
+test('GMR-7b 상품 가격·수량·체크박스 표시 검증(M-GM-P0-1): 단위 누락·숨김 후보·구조 불명확·숨은/비활성 수량칸·숨은 체크박스 → 그 줄 unread(complete:false)', () => {
+  const rowCases = [
+    ['정가 단위(원) 누락', { priceHtml: PRICE(FMT('9,890', { unit: false })) }],
+    ['할인가 단위(원) 누락', { priceHtml: PRICE(`<span class="format-price" role="deletion"><span class="box__format-amount"><strong class="text__value">10,750</strong><span class="text__unit">원</span></span></span>${SALE('9,890', { unit: false })}`) }],
+    ['유일 가격 후보가 숨김(display:none)', { priceHtml: PRICE(FMT('9,890', { style: 'display:none' })) }],
+    ['유일 가격 후보가 aria-hidden', { priceHtml: PRICE(FMT('9,890', { aria: 'true' })) }],
+    ['가격 영역 자체가 숨김(hidden)', { priceHtml: PRICE(FMT('9,890'), ' hidden') }],
+    ['숨김 할인가 + 별도 표시 정가', { priceHtml: PRICE(`${SALE('8,000', { style: 'display:none' })}${FMT('9,890')}`) }],
+    ['숨김 정가 + 별도 표시 할인가', { priceHtml: PRICE(`${FMT('10,750', { style: 'display:none' })}${SALE('9,890')}`) }],
+    ['가격이 금액 상자 밖(구조 불명확)', { priceHtml: PRICE('<strong class="text__value">9,890</strong><span class="text__unit">원</span>') }],
+    ['할인가 상자에 role 없음(구조 불명확)', { priceHtml: PRICE('<span class="box__sale-amount"><strong class="text__value">9,890</strong><span class="text__unit">원</span></span>') }],
+    ['단위가 원이 아님', { priceHtml: PRICE(FMT('9,890').replace('>원<', '>점<')) }]
+  ];
+  for (const [label, patch] of rowCases) {
+    const result = e(standardCart({ 4: { orders: [{ rows: [{ ...P.g5, ...patch }] }] } }));
+    assert.equal(result.coverage.complete, false, `${label}: 완전 판독 허용`);
+    assert.ok(!productsOf(result).some(item => item.origin.product === 'goodscode:1005'), `${label}: 판독 실패 줄이 품목이 됨`);
+  }
+  const html = standardCart();
+  const controlCases = [
+    ['숨은 수량칸(display:none)', html.replace('value="5">', 'value="5" style="display:none">')],
+    ['비활성 수량칸(disabled)', html.replace('value="5">', 'value="5" disabled>')],
+    ['수량칸 hidden 속성', html.replace('value="5">', 'value="5" hidden>')],
+    ['숨은 체크박스(display:none)', html.replace(/(<input type="checkbox" class="input__checkbox")( checked>)(?![\s\S]*<input type="checkbox" class="input__checkbox")/, '$1 style="display:none"$2')],
+    ['체크박스 aria-hidden', html.replace(/(<input type="checkbox" class="input__checkbox")( checked>)(?![\s\S]*<input type="checkbox" class="input__checkbox")/, '$1 aria-hidden="true"$2')]
+  ];
+  for (const [label, changed] of controlCases) {
+    assert.notEqual(changed, html, `${label}: 변형 실패`);
+    const result = e(changed);
+    assert.equal(result.coverage.complete, false, `${label}: 완전 판독 허용`);
+    assert.ok(!productsOf(result).some(item => item.origin.product === 'goodscode:1005'), `${label}: 판독 실패 줄이 품목이 됨`);
+  }
+  // 대조: 정상 할인가·정가 구조는 그대로 판독
+  assert.equal(e(standardCart()).coverage.complete, true);
+});
+
+test('GMR-9 C-1 Excel 분할: G마켓 상품의 총금액이 수량으로 나누어떨어지지 않을 때만 2행 [(q−r)개×u]+[r개×(u+1)] — 수량합·금액합 정확, 5열 불변; 11번가·직접 추가·배송비·나누어떨어지는 G마켓은 그대로', () => {
+  const U = loadUtils();
+  const base = { selected: true, name: '[합성] 물풀', option: 'EA', url: '' };
+  const rows = items => U.exportRows(items).slice(1);
+  assert.deepEqual(rows([{ ...base, id: 'a', source: 'G마켓', quantity: 3, totalPrice: 15460 }]), [['[합성] 물풀', 'EA', '', 2, 5153], ['[합성] 물풀', 'EA', '', 1, 5154]]);
+  assert.deepEqual(U.exportRows([])[0], ['내용', '규격', '단위', '수량', '예상단가'], '머리행 5열 불변');
+  // 불변 대상: 11번가·직접 추가(같은 금액), 배송비, 나누어떨어지는 G마켓
+  assert.deepEqual(rows([{ ...base, id: 'b', source: '11번가', quantity: 3, totalPrice: 15460 }]), [['[합성] 물풀', 'EA', '', 3, 5153]]);
+  assert.deepEqual(rows([{ ...base, id: 'c', source: '직접 추가', quantity: 3, totalPrice: 15460 }]), [['[합성] 물풀', 'EA', '', 3, 5153]]);
+  assert.deepEqual(rows([{ ...base, id: 'd', source: 'G마켓', quantity: 2, totalPrice: 11600, option: '규격: A4' }]), [['[합성] 물풀', '규격: A4', '', 2, 5800]]);
+  assert.deepEqual(rows([{ id: 's', selected: true, name: '배송비', option: '', quantity: 1, totalPrice: 3300, source: 'G마켓', url: '', sellerKey: 'k', shipping: { status: 'paid', sellerKey: 'k' } }]), [['배송비', '', '', 1, 3300]]);
+  // 속성 시험: 결정적 의사난수 total/q 600쌍
+  let seed = 20261206;
+  const rand = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  for (let i = 0; i < 600; i++) {
+    const q = 1 + rand(40);
+    const total = 1 + rand(500000);
+    const out = rows([{ ...base, id: `p${i}`, source: 'G마켓', quantity: q, totalPrice: total, option: '색상: 빨강' }]);
+    const r = total % q;
+    assert.equal(out.length, r ? 2 : 1, `${total}/${q} 행 수`);
+    assert.equal(out.reduce((sum, row) => sum + row[3], 0), q, `${total}/${q} 수량합`);
+    assert.equal(out.reduce((sum, row) => sum + row[3] * row[4], 0), total, `${total}/${q} 금액합`);
+    for (const row of out) {
+      assert.equal(row.length, 5);
+      assert.deepEqual([row[0], row[1], row[2]], ['[합성] 물풀', '색상: 빨강', '']);
+      assert.ok(Number.isInteger(row[3]) && row[3] >= 1 && Number.isInteger(row[4]) && row[4] >= 0, `${total}/${q} 행 값`);
+    }
+    if (r) assert.deepEqual(out.map(row => [row[3], row[4]]), [[q - r, Math.floor(total / q)], [r, Math.floor(total / q) + 1]]);
+  }
+  // 검사(inspect): G마켓 분할 대상은 오류 없이 2행 분할 안내(경고), 11번가 문구는 그대로
+  const gm = U.inspect([{ ...base, id: 'a', source: 'G마켓', quantity: 3, totalPrice: 15460 }]);
+  assert.deepEqual(gm.errors, []);
+  assert.match(gm.issues.find(issue => issue.type === 'rounding').message, /Excel에서 2행으로 나눠/);
+  const st = U.inspect([{ ...base, id: 'b', source: '11번가', quantity: 3, totalPrice: 15460 }]);
+  assert.equal(st.issues.find(issue => issue.type === 'rounding').message, '총금액 15,460원 ÷ 3개가 나누어떨어지지 않습니다. 반올림 단가 5,153원 × 3 = 15,459원 (1원 차이). 금액 또는 수량을 확인하세요.');
+});
+
+test('GMR-E4 옵션 규격: 사용자가 고친 규격·품명은 재가져오기에서 보존(S1·S2 없음), 체크 해제→재체크 복원에서도 보존, Excel 규격 열에 반영', async () => {
+  const { storage, DS } = await fresh();
+  const red = productsIn(storage).find(item => item.origin.variant === '색상: 빨강');
+  const glue = productsIn(storage).find(item => item.origin.product === 'goodscode:1004');
+  assert.deepEqual([red.option, glue.option], ['색상: 빨강', 'EA'], '전제: 규격 = 옵션 / 옵션 없음 EA');
+  await edit(storage, DS, red.id, { option: '12색 1세트' });
+  await edit(storage, DS, glue.id, { option: '50g' });
+  for (const tag of ['again1', 'again2']) {
+    await popupImport(storage, standardCart());
+    assert.deepEqual([s1Groups(storage), openConflictIds(storage)], [[], []], `${tag}: S1·S2`);
+    assert.deepEqual([itemOf(storage, red.id).option, itemOf(storage, glue.id).option], ['12색 1세트', '50g'], `${tag}: 사용자 규격 덮어씀`);
+    assert.equal(productsIn(storage).length, 8, `${tag}: 중복`);
+  }
+  await popupImport(storage, standardCart({ 0: { orders: [{ rows: [P.g1r, P.g1b, P.g1g], checked: false }] } }));
+  assert.equal(itemOf(storage, red.id).excluded?.reason, 'unchecked');
+  await popupImport(storage, standardCart());
+  assert.equal(itemOf(storage, red.id).excluded, undefined, '복원 실패');
+  assert.equal(itemOf(storage, red.id).option, '12색 1세트', '복원 뒤 사용자 규격');
+  assert.deepEqual([s1Groups(storage), openConflictIds(storage)], [[], []]);
+  const { files } = await excel(storage);
+  const rows = files[0].rows.slice(1);
+  assert.deepEqual(rows.filter(r => r[0] === '[합성] 색연필 세트').map(r => r[1]), ['12색 1세트', '색상: 파랑', '색상: 초록']);
+  assert.deepEqual(rows.filter(r => r[0] === '[합성] 물풀').map(r => [r[1], r[3], r[4]]), [['50g', 2, 5153], ['50g', 1, 5154]]);
+});
+
+test('GMR-E5 실제 구조 표지가 없는 G마켓 페이지(이전 합성 구조)를 팝업으로 가져오면 저장하지 않는다(H-GM-P0-1 — 과거 판독 미사용)', async () => {
+  const storage = createStorage({ draft: { items: [], updatedAt: '2026-12-06T00:00:00.000Z' } });
+  const before = JSON.stringify(storage.data);
+  const ex = extractProduct(readFixture('gmarket-P21-options.html'), { url: GM_URL });
+  const popup = await openPopup(storage, { ok: true, ...ex }, { url: GM_URL });
+  const text = await popup.importCart(8000);
+  popup.close();
+  await settle(storage);
+  assert.doesNotMatch(text, /저장했습니다/, text);
+  assert.deepEqual(storage.data.draft.items, [], '품목 저장');
+  assert.equal(JSON.stringify(storage.data), before, '저장소 변경');
 });
