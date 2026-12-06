@@ -537,7 +537,7 @@ function decorateRow(tr, index) {
   if (item.quantityStatus === 'unknown') badges.push('<span class="badge error">수량 확인 필요</span>');
   if (isGmarketRow(item)) badges.push('<span class="badge warn" title="할인 적용 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 대조해 주세요">G마켓 값 재확인</span>');
   const rounding = issues.find(issue => issue.type === 'rounding');
-  if (rounding) badges.push(`<span class="badge warn" title="${escapeHtml(rounding.message)}">단가 반올림 ${rounding.diff}원 차이</span>`);
+  if (rounding) badges.push(`<span class="badge warn" title="${escapeHtml(rounding.message)}">${rounding.split ? 'Excel에서 2행으로 나눠 금액을 맞춤' : `단가 반올림 ${rounding.diff}원 차이`}</span>`);
   tr.querySelector('.badges').innerHTML = badges.join(' ');
   for (const button of tr.querySelectorAll('button[data-repair]')) button.addEventListener('click', () => repairExcluded(item.id, button.dataset.repair));
   tr.classList.toggle('needs-review', issues.length > 0);
@@ -742,10 +742,17 @@ function openExportDialog(report, items, q3 = null) {
     parts.push(list('warnings', shipping.map(issue => `${issue.index + 1}행 · ${groupLabel(items[issue.index], items)}`)));
     parts.push(`<p class="note">미확인 배송비 ${shipping.length}건은 금액이 없어 Excel에 포함되지 않습니다. 배송비가 있다면 돌아가서 금액을 입력하세요.</p>`);
   }
-  if (rounding.length) {
+  const rounded = rounding.filter(issue => !issue.split); // C-1: G마켓 2행 분할 항목은 금액 차이가 없다
+  const split = rounding.filter(issue => issue.split);
+  if (rounded.length) {
     parts.push('<p class="lead">단가 반올림으로 총금액과 차이가 나는 항목이 있습니다.</p>');
-    parts.push(list('warnings', rounding.map(issue => `${issue.index + 1}행 · ${issue.message}`)));
+    parts.push(list('warnings', rounded.map(issue => `${issue.index + 1}행 · ${issue.message}`)));
     parts.push('<p class="note">Excel에는 반올림 단가가 기록됩니다. 장바구니 금액과 다르면 돌아가서 금액 또는 수량을 조정하세요.</p>');
+  }
+  if (split.length) {
+    parts.push('<p class="lead">총금액이 수량으로 나누어떨어지지 않는 G마켓 항목이 있습니다.</p>');
+    parts.push(list('warnings', split.map(issue => `${issue.index + 1}행 · ${issue.message}`)));
+    parts.push('<p class="note">Excel에서 2행으로 나눠 금액을 맞춥니다(수량 합계·금액 합계는 장바구니와 같음).</p>');
   }
   $('exportBody').innerHTML = parts.join('');
   $('exportDialog').returnValue = '';

@@ -130,7 +130,13 @@
         errors.push(`${row}: 수량은 1 이상이어야 합니다.`);
       }
       if (item.totalPrice < 1) errors.push(`${row}: 총금액을 입력하세요.`);
-      if (item.quantity >= 1 && item.totalPrice >= 1 && item.totalPrice % item.quantity !== 0) {
+      if (isSplitRow(item)) {
+        // C-1(P0-3 사용자 승인): G마켓 상품은 Excel 에서 2행으로 나눠 금액을 맞춘다(수량합·금액합 = 장바구니). 확인용 경고만 남긴다.
+        const [[q1, u1], [q2, u2]] = splitParts(item);
+        const message = `총금액 ${won(item.totalPrice)} ÷ ${item.quantity}개가 나누어떨어지지 않습니다. Excel에서 2행으로 나눠 금액을 맞춤: ${won(u1)} × ${q1} + ${won(u2)} × ${q2} = ${won(item.totalPrice)}.`;
+        warnings.push(`${row}: ${message}`);
+        issues.push({ index, type: 'rounding', message, diff: 0, split: true });
+      } else if (item.quantity >= 1 && item.totalPrice >= 1 && item.totalPrice % item.quantity !== 0) {
         const computed = item.unitPrice * item.quantity;
         const diff = Math.abs(item.totalPrice - computed);
         const message = `총금액 ${won(item.totalPrice)} ÷ ${item.quantity}개가 나누어떨어지지 않습니다. 반올림 단가 ${won(item.unitPrice)} × ${item.quantity} = ${won(computed)} (${won(diff)} 차이). 금액 또는 수량을 확인하세요.`;
@@ -142,13 +148,25 @@
   };
   const validate = draft => inspect(draft.items).errors;
 
+  // C-1(P0-3 사용자 승인): G마켓 상품의 총금액이 수량으로 나누어떨어지지 않을 때만 Excel 에서 같은 품명·규격 2행으로 나눈다.
+  //  u = floor(총금액/수량), r = 총금액 % 수량 → [(수량−r)개 × u] + [r개 × (u+1)] — 수량합·금액합이 정확히 같다.
+  //  저장 품목·편집기 행은 나누지 않는다. 11번가·직접 추가·배송비 행은 그대로(1행, 반올림 단가).
+  const isSplitRow = item => item.source === 'G마켓' && !isShipping(item) && Number.isInteger(item.quantity) && item.quantity >= 1
+    && Number.isInteger(item.totalPrice) && item.totalPrice >= 1 && item.totalPrice % item.quantity !== 0;
+  const splitParts = item => {
+    const u = Math.floor(item.totalPrice / item.quantity);
+    const r = item.totalPrice % item.quantity;
+    return [[item.quantity - r, u], [r, u + 1]];
+  };
   // 에듀파인 업로드 행 (열 순서·형식은 v1.1.1 그대로: 내용 / 규격 / 단위 / 수량 / 예상단가)
   //  - 미확인(unknown)·무료(free) 배송비는 금액이 없으므로 행을 만들지 않는다 (0원으로 확정하지 않음).
   const exportRows = rawItems => {
     const items = (rawItems || []).map(normalizeItem).filter(item => !isExcludedRecord(item.excluded) && (!isShipping(item) || item.shipping.status === 'paid')); // §13-17: 제외 품목은 Excel 행에서 뺀다(5열 불변)
     return [
       ['내용', '규격', '단위', '수량', '예상단가'],
-      ...items.map(item => [cleanName(item.name), item.option, '', item.quantity, item.unitPrice])
+      ...items.flatMap(item => isSplitRow(item)
+        ? splitParts(item).map(([quantity, unitPrice]) => [cleanName(item.name), item.option, '', quantity, unitPrice])
+        : [[cleanName(item.name), item.option, '', item.quantity, item.unitPrice]])
     ];
   };
 
