@@ -839,6 +839,45 @@
     quantity: '수량을 읽지 못함(양의 정수 입력란 1개가 아님)',
     price: '가격을 읽지 못함(후보 가격이 없거나 여러 개)'
   };
+  // P0-3(M-GM-P0-1): 요소와 stop 직전까지의 조상이 hidden 속성·aria-hidden="true"·display:none·visibility:hidden 이 아니어야 '보임'.
+  const rcShown = (element, stop) => {
+    for (let node = element; node && node.nodeType === 1 && node !== stop; node = node.parentElement) {
+      if (node.hidden || node.getAttribute('aria-hidden') === 'true') return false;
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    }
+    return true;
+  };
+  // P0-3(M-GM-P0-1): 상품 가격은 정확한 가격 영역에서만. div.section.item_price(줄에 정확히 1) 안
+  //  할인가 상자(.box__sale-amount[role="insertion"]) 또는 정가 상자(.box__format-amount) 의 strong.text__value, 할인 전(deletion)·쿠폰 영역 제외.
+  //  후보와 그 조상(가격 영역 포함)이 모두 보이고, 같은 금액 상자 안 span.text__unit 이 정확히 1개·'원'·보임이어야 한다.
+  //  숨은 후보가 하나라도 있거나(숨김 + 별도 표시 가격), 상자 밖·역할 없는 금액이 있으면 unread.
+  function rcPriceOf(dl) {
+    const sections = [...dl.querySelectorAll('div.section.item_price')];
+    if (sections.length !== 1) return { reason: 'price' };
+    const section = sections[0];
+    if (section.closest('div.section.item_coupon') || section.querySelector('div.section.item_coupon')) return { reason: 'price' };
+    const inCoupon = strong => { const area = strong.closest('div.section.item_coupon'); return Boolean(area) && dl.contains(area); };
+    const strongs = [...dl.querySelectorAll('strong.text__value')].filter(strong => !inCoupon(strong));
+    if (strongs.some(strong => !section.contains(strong))) return { reason: 'price' };
+    const deleted = strong => { const del = strong.closest('[role="deletion"]'); return Boolean(del) && section.contains(del); };
+    const within = (strong, selector) => { const box = strong.closest(selector); return box && section.contains(box) ? box : null; };
+    const live = strongs.filter(strong => !deleted(strong));
+    const insertion = live.filter(strong => within(strong, '.box__sale-amount[role="insertion"]'));
+    const regular = live.filter(strong => !insertion.includes(strong) && within(strong, '.box__format-amount'));
+    if (live.some(strong => !insertion.includes(strong) && !regular.includes(strong))) return { reason: 'price' };
+    if (live.some(strong => !rcShown(strong, dl))) return { reason: 'price' };
+    let chosen = null;
+    if (insertion.length === 1 && regular.length === 0) chosen = insertion[0];
+    else if (insertion.length === 0 && regular.length === 1) chosen = regular[0];
+    if (!chosen) return { reason: 'price' };
+    const box = insertion.length ? within(chosen, '.box__sale-amount[role="insertion"]') : within(chosen, '.box__format-amount');
+    const units = [...box.querySelectorAll('span.text__unit')];
+    if (units.length !== 1 || gcNorm(units[0].textContent) !== '원' || !rcShown(units[0], dl)) return { reason: 'price' };
+    if (chosen.nextElementSibling !== units[0] && !box.contains(units[0])) return { reason: 'price' };
+    const value = gcPrice(chosen.textContent);
+    return value === null ? { reason: 'price' } : { value };
+  }
   // 줄 판독(규칙 1·2·5): 품명·상품 코드·옵션·수량·가격을 모두 같은 dl 에서 읽는다. 반환 { fields } 또는 { reason }.
   function rcReadRow(dl) {
     if (dl.querySelector('input[type="checkbox"],[role="checkbox"]')) return { reason: 'selection-control' };
@@ -855,9 +894,10 @@
     if (option.reason) return option;
     const qtys = [...dl.querySelectorAll(GC.qty)];
     if (qtys.length !== 1 || String(qtys[0].getAttribute('type') || '').trim().toLowerCase() === 'hidden') return { reason: 'quantity' };
+    if (qtys[0].disabled || !rcShown(qtys[0], dl)) return { reason: 'quantity' };
     const raw = String(qtys[0].value ?? '').trim();
     if (!/^[1-9]\d{0,4}$/.test(raw)) return { reason: 'quantity' };
-    const price = gcPriceOf(dl);
+    const price = rcPriceOf(dl);
     if (price.reason) return price;
     return { fields: { name: gcNorm(names[0].textContent), code: codes[0], href: links[0].href, optionText: option.text, quantity: Number(raw), totalPrice: price.value } };
   }
@@ -957,7 +997,7 @@
             if (orderReason) continue;
             if (infos.length !== 1 || !dls.length) { unread.push('order-item'); entry.failed = true; continue; }
             let selectReason = null;
-            if (boxes.length !== 1 || boxes[0].disabled) selectReason = 'checkbox';
+            if (boxes.length !== 1 || boxes[0].disabled || !rcShown(boxes[0], item)) selectReason = 'checkbox';
             else if ([...item.querySelectorAll(GC.selectLike)].some(node => node !== boxes[0] && !gcExactCoupon(node) && !inBuybox(node))) selectReason = 'selection-control';
             for (const dl of dls) rows.push({ dl, entry, selectReason, checked: boxes.length === 1 ? boxes[0].checked === true : null });
           }
@@ -988,7 +1028,7 @@
       if (reason) { unread.push(reason); row.entry.failed = true; continue; }
       const f = read.fields;
       const item = {
-        id: `gm-${now}-${products.length}`, selected: row.checked === true, name: f.name, option: 'EA',
+        id: `gm-${now}-${products.length}`, selected: row.checked === true, name: f.name, option: f.optionText || 'EA',
         quantity: f.quantity, totalPrice: f.totalPrice, unitPrice: Math.round(f.totalPrice / f.quantity), source: 'G마켓', url: f.href,
         sellerKey: UNVERIFIED_KEY
       };
@@ -1048,9 +1088,13 @@
     matches: host => /(^|\.)gmarket\.(co\.kr|com)$/i.test(host),
     // 계약 v3.5 첫 구현(가상 DOM 검증 전용). content.js·저장 경로에 연결하지 않는다.
     extractContract,
+    // P0-3(H-GM-P0-1): 제품 extract() 는 항상 실제 장바구니 구조 판독만 한다. 표지 없음·구조 불명 → items 0·complete:false(unread 사유 기록).
     extract() {
-      // 실제 장바구니 구조 표지가 하나라도 있으면 실제 장바구니 판독(어긋나면 fail-closed). 표지가 전혀 없는 이전 합성 구조만 기존 경로.
-      if (document.querySelector(RC_MARKERS)) return extractReal();
+      return extractReal();
+    },
+    // 시험 전용: 이전 합성 구조 fixture 로 과거 휴리스틱 판독 규칙을 검증하는 기존 시험만 tests/unit/helpers/dom.js 가 부른다.
+    //  content.js·팝업 등 제품 경로는 extract() 만 부르며 이 함수에 도달하지 않는다(GMR-8b 고정).
+    extractLegacyForTests() {
       const roots = uniqueRoots();
       const candidates = roots.flatMap(extractRoot);
       const productItems = candidates.filter(isRealProduct);
