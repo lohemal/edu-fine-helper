@@ -218,9 +218,13 @@ const shipsOf = storage => (storage.data.draft.items || []).filter(item => item.
 const productsIn = storage => (storage.data.draft.items || []).filter(item => item.source === MALL && !item.shipping);
 const shipOfSeller = (storage, seller) => shipsOf(storage).filter(item => item.shipping?.group?.seller === seller);
 const snapshot = storage => (storage.data.draft.items || []).map(({ provenance, ...item }) => item).sort((a, b) => a.id.localeCompare(b.id));
+// 관측 시각: 실제 사용처럼 회차 사이 간격을 2초로 둔다(조정자 동률 판정 tieMs 1초 — 같은 순간의 두 관측은 순서 판정 불가로 보류). REAL11 시험과 같은 방식.
+const T0 = Date.now() - 5 * 60000;
+let kSeq = 1;
 // 실제 팝업 화면(popup.html + popup.js)에서 가져오기 버튼을 눌러 저장까지 — 쇼핑몰 정책·요청 생성·조정자 경로 그대로
 async function popupImport(storage, html) {
   const ex = e(html);
+  ex.extractedAt = new Date(T0 + (kSeq++) * 2000).toISOString();
   const popup = await openPopup(storage, { ok: true, ...ex }, { url: GM_URL });
   const text = await popup.importCart(8000);
   popup.close();

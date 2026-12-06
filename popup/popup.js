@@ -3,13 +3,10 @@ let currentTab;
 let currentMall = '';
 let importReady = false; // 탭·쇼핑몰 확인과 저장 목록 요약 불러오기가 모두 끝나야 true
 // P2 안전 정책(사용자 승인 2026-11-23): 쇼핑몰별 팝업 가져오기 정책의 단일 표. import 가 'enabled' 인 쇼핑몰만 가져온다.
-//  G마켓은 할인 가격·옵션 구분 정상화가 검증·승인될 때까지 'blocked' — 장바구니 읽기·추출기 주입·저장소 읽기·쓰기·요청 제출 전에
-//  고정 안내만 표시한다(빈 성공 없음, 기존 품목 그대로). 차단 해제는 별도 승인 사항.
+//  G마켓은 실제 장바구니 구조 판독(content/extractors/gmarket.js extractReal — 할인가·옵션 줄 별도·묶음 배송비, 사용자 승인 규칙 2026-12-06)으로 재개.
+//  차단이 필요하면 import: 'blocked' + notice 로 되돌린다(차단 분기·안내 문구 처리는 그대로 둔다).
 const MALL_IMPORT_POLICY = Object.freeze({
-  'G마켓': Object.freeze({
-    import: 'blocked',
-    notice: 'G마켓 장바구니 가져오기는 오류 점검을 위해 일시 중단되었습니다. 할인 가격이나 옵션 구분이 잘못 저장될 수 있어 장바구니를 읽지 않았습니다. 기존에 저장된 품목은 그대로 두었습니다. 필요한 품목은 편집기에서 직접 추가해 주세요(11번가 가져오기는 계속 사용할 수 있습니다).'
-  }),
+  'G마켓': Object.freeze({ import: 'enabled' }),
   '11번가': Object.freeze({ import: 'enabled' })
 });
 const importEnabled = mall => MALL_IMPORT_POLICY[mall]?.import === 'enabled';

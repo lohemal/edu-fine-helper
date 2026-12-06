@@ -3,7 +3,7 @@
 //  - 편집기: 출처(source)가 'G마켓' 인 기존 행에만 재확인 경고를 표시한다. 저장·편집·Excel 동작은 바꾸지 않는다.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createStorage, openEditor, openPopup, extraction, product, seedDraft, sleep } = require('./helpers/editor-page');
+const { createStorage, openEditor, openPopup, extraction, product, seedDraft, sleep, waitFor } = require('./helpers/editor-page');
 
 const ELEVENST_URL = { url: 'https://cart.11st.co.kr/cart/cart.tmall' };
 const GMARKET_URLS = ['https://cart.gmarket.co.kr/ko/cart', 'https://cart.gmarket.com/ko/cart', 'https://gmarket.co.kr/'];
@@ -42,69 +42,60 @@ function spy(popup) {
   return calls;
 }
 
-// ---- 팝업: G마켓 차단 ----------------------------------------------------------------
+// ---- 팝업: G마켓 가져오기 재개(2026-12-06 사용자 승인 규칙 — 실제 장바구니 판독) ----------------------------------
+//  v1.1.2 C안의 차단 단언(추출 요청·저장소 접근 0, 일시 중단 안내)은 G마켓 재개로 바뀌었다. 차단 자체에 대한 단언만 재개 기대값으로 바꾸고,
+//  안전 성질(빈 추출은 빈 성공 없음·기존 G마켓 상품 행 보존·반복 클릭에 요청이 쌓이지 않음)은 그대로 확인한다.
+const settleOps = storage => waitFor(() => storage.keys('draftOp:').length === 0, 8000);
 for (const url of GMARKET_URLS) {
-  test(`C안: G마켓 탭(${url})에서 가져오기를 누르면 추출기 요청·주입 없이 안내만 표시하고 저장소는 바이트 단위로 그대로다`, async () => {
+  test(`G마켓 재개(구 C안 차단): G마켓 탭(${url})에서 가져오기를 누르면 일시 중단 안내 없이 장바구니를 읽어 요청을 제출하고, 기존 G마켓 상품 행은 조용히 바꾸지 않는다`, async () => {
     const storage = createStorage(seedDraft(SAVED_ITEMS()));
-    const before = bytes(storage);
+    const g1Before = JSON.stringify(storage.data.draft.items.find(item => item.id === 'g1'));
     const popup = await openPopup(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]), { url });
     const calls = spy(popup);
     const text = await popup.importCart();
-    await sleep(100);
-    assert.equal(calls.tabsSendMessage, 0, '장바구니 추출 요청(requestCart)이 호출됨');
-    assert.equal(calls.executeScript, 0, '추출기 주입(executeScript)이 호출됨');
-    assert.equal(calls.runtimeSendMessage, 0, 'background 제출(DraftStore.submit)이 호출됨');
-    assert.equal(calls.readRaw, 0, '차단 전에 저장소 읽기(DraftStore.readRaw)가 호출됨');
-    assert.equal(calls.storageGet, 0, '차단 경로에서 chrome.storage 읽기가 호출됨');
-    assert.match(text, /G마켓/);
-    assert.match(text, /일시 중단/);
-    assert.match(text, /기존에 저장된 품목/);
-    assert.match(text, /11번가/);
-    assert.doesNotMatch(text, SUCCESS);
-    assert.equal(popup.$('message').className, 'error', '안내는 성공 문구가 아닌 경고 형식');
-    assert.equal(bytes(storage), before, 'chrome.storage 내용이 바뀜');
-    assert.equal(storage.writes.length, 0, '저장소 쓰기 발생');
-    assert.deepEqual(storage.keys('draftOp:'), [], 'import 요청 키 생성');
-    assert.equal(storage.workerStarts, 0, 'background 가 기동됨(가져오기 경로 진입)');
+    await settleOps(storage);
+    assert.equal(calls.tabsSendMessage, 1, '장바구니 추출 요청(requestCart)');
+    assert.equal(calls.executeScript, 0, '추출기 주입(연결된 content script 응답이면 주입 없음)');
+    assert.ok(calls.runtimeSendMessage >= 1, 'background 제출(DraftStore.submit)');
+    assert.doesNotMatch(text, /일시 중단/);
+    assert.equal(JSON.stringify(storage.data.draft.items.find(item => item.id === 'g1')), g1Before, '기존 G마켓 상품 행이 조용히 바뀌거나 삭제됨');
     popup.close();
   });
 }
 
-test('C안: G마켓 페이지를 열면 가져오기 전에 일시 중단 안내를 먼저 보여 준다', async () => {
+test('G마켓 재개(구 C안 차단): G마켓 페이지를 열면 일시 중단 안내 없이 G마켓 페이지 확인을 보여 준다', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS()));
   const popup = await openPopup(storage, extraction('G마켓', []));
-  assert.match(popup.$('siteStatus').textContent, /G마켓/);
-  assert.match(popup.$('siteStatus').textContent, /일시 중단/);
+  assert.match(popup.$('siteStatus').textContent, /G마켓 페이지가 확인되었습니다/);
+  assert.doesNotMatch(popup.$('siteStatus').textContent, /일시 중단/);
   popup.close();
 });
 
-test('C안: G마켓 추출 결과가 빈 목록이어도 빈 성공을 만들지 않고 기존 G마켓 품목을 지우지 않는다', async () => {
+test('G마켓 재개(구 C안 차단): G마켓 추출 결과가 빈 목록이어도 빈 성공을 만들지 않고(요청 제출 없음) 기존 G마켓 품목을 지우지 않는다', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS()));
   const before = bytes(storage);
   const popup = await openPopup(storage, extraction('G마켓', []));
   const calls = spy(popup);
   const text = await popup.importCart();
   await sleep(100);
-  assert.equal(calls.tabsSendMessage + calls.executeScript + calls.runtimeSendMessage, 0);
-  assert.equal(calls.readRaw + calls.storageGet, 0, '차단 경로에서 저장소 읽기 발생');
+  assert.equal(calls.tabsSendMessage, 1, '장바구니 추출 요청');
+  assert.equal(calls.executeScript + calls.runtimeSendMessage, 0, '빈 추출인데 요청 제출');
   assert.doesNotMatch(text, SUCCESS);
   assert.doesNotMatch(text, /0개 품목/);
-  assert.doesNotMatch(text, /상품을 찾지 못했습니다/, '추출을 시도한 결과가 아니라 차단 안내여야 함');
+  assert.match(text, /상품을 찾지 못했습니다/, '빈 추출은 상품 없음 안내');
   assert.equal(bytes(storage), before);
   assert.deepEqual(storage.data.draft.items.filter(item => item.source === 'G마켓').map(item => item.id), ['g1', 'gs']);
   popup.close();
 });
 
-test('C안: 같은 G마켓 팝업에서 여러 번 눌러도 매번 차단되고 요청이 쌓이지 않는다', async () => {
+test('G마켓 재개(구 C안 차단): 같은 G마켓 팝업에서 여러 번 눌러도 일시 중단 안내 없이 매번 장바구니를 읽고, 요청이 쌓이거나 새 품목이 중복 저장되지 않는다', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS()));
-  const before = bytes(storage);
   const popup = await openPopup(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]));
   const calls = spy(popup);
-  for (let i = 0; i < 3; i++) assert.match(await popup.importCart(), /일시 중단/);
-  await sleep(100);
-  assert.equal(calls.tabsSendMessage + calls.executeScript + calls.runtimeSendMessage, 0);
-  assert.equal(calls.readRaw + calls.storageGet, 0, '차단 경로에서 저장소 읽기 발생');
-  assert.equal(bytes(storage), before);
+  for (let i = 0; i < 3; i++) { assert.doesNotMatch(await popup.importCart(), /일시 중단/); await settleOps(storage); }
+  assert.equal(calls.tabsSendMessage, 3);
+  assert.deepEqual(storage.keys('draftOp:'), [], '요청 키가 쌓임');
+  assert.ok(storage.data.draft.items.filter(item => item.name === '새 G마켓 상품').length <= 1, '새 품목 중복 저장');
   popup.close();
 });
 
@@ -321,18 +312,16 @@ for (const [label, url] of [['G마켓', GMARKET_URLS[0]], ['11번가', ELEVENST_
   });
 }
 
-test('보완: 탭 확인이 끝난 뒤 G마켓은 차단 안내, 11번가는 정상 가져오기 (초기화 방어가 기존 동작을 바꾸지 않음)', async () => {
+test('보완: 탭 확인이 끝난 뒤 G마켓(재개 — 구 차단 안내)·11번가 모두 가져오기 경로로 진행 (초기화 방어가 기존 동작을 바꾸지 않음)', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS_D3())); // v1.2.0 통합 C 조정: SAVED_ITEMS_D3 설명 참고
   const gm = await openPopupPending(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]));
   gm.query.resolve([{ id: 1, url: GMARKET_URLS[0] }]);
   await sleep(30);
-  assert.equal(gm.$('extractBtn').disabled, false, 'G마켓은 차단 안내를 보여 주도록 버튼 활성');
-  const readsAfterInit = gm.calls.storageGet;
+  assert.equal(gm.$('extractBtn').disabled, false, 'G마켓 버튼 활성');
   gm.$('extractBtn').dispatchEvent(new gm.window.MouseEvent('click', { bubbles: true }));
-  await sleep(60);
-  assert.match(gm.$('message').textContent, /일시 중단/);
-  assert.equal(importCalls(gm.calls), 0);
-  assert.equal(gm.calls.storageGet, readsAfterInit, '차단 클릭에서 저장소 읽기');
+  assert.doesNotMatch(await gm.settle(), /일시 중단/);
+  assert.equal(gm.calls.tabsSendMessage, 1, 'G마켓 장바구니 읽기');
+  await waitFor(() => storage.keys('draftOp:').length === 0, 8000);
   gm.close();
 
   const st = await openPopupPending(storage, extraction('11번가', [product('en', '새 11번가 상품', '11번가', { sellerKey: 's1' })]));
@@ -392,7 +381,7 @@ for (const [label, url] of [['11번가', ELEVENST_URL.url], ['G마켓', GMARKET_
   });
 }
 
-test('보완: 저장소 초기화가 끝난 뒤에는 11번가 가져오기가 정상 동작하고 G마켓은 차단 안내를 보인다', async () => {
+test('보완: 저장소 초기화가 끝난 뒤에는 11번가 가져오기가 정상 동작하고 G마켓도(재개 — 구 차단 안내) 장바구니를 읽는다', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS_D3())); // v1.2.0 통합 C 조정: SAVED_ITEMS_D3 설명 참고
   const gate = deferred();
   const st = await openPopupPending(storage, extraction('11번가', [product('en', '새 11번가 상품', '11번가', { sellerKey: 's1' })]), { storageGate: gate });
@@ -411,9 +400,11 @@ test('보완: 저장소 초기화가 끝난 뒤에는 11번가 가져오기가 �
   gate2.resolve();
   await sleep(40);
   gm.$('extractBtn').dispatchEvent(new gm.window.MouseEvent('click', { bubbles: true }));
-  await sleep(60);
-  assert.match(gm.$('message').textContent, /일시 중단/);
-  assert.equal(importCalls(gm.calls), 0);
+  const text = await gm.settle();
+  assert.doesNotMatch(text, /일시 중단/);
+  assert.match(text, /상품을 찾지 못했습니다/, '빈 추출은 상품 없음 안내(빈 성공 없음)');
+  assert.equal(gm.calls.tabsSendMessage, 1, 'G마켓 장바구니 읽기');
+  assert.equal(gm.calls.runtimeSendMessage, 0, '빈 추출인데 요청 제출');
   gm.close();
 });
 

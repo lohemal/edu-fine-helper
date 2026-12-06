@@ -20,52 +20,43 @@ const work = tree('work');
 const SUCCESS = /저장했습니다|가져온 품목|0개 품목/;
 const noImport = calls => calls.tabsSendMessage + calls.executeScript + calls.runtimeSendMessage;
 
-// ===== A. G마켓 가져오기 차단 =========================================================
+// ===== A. G마켓 가져오기 재개(2026-12-06 사용자 승인 규칙 — 구 차단) =================================
+//  이 하네스는 background 를 구동하지 않는다(runtime.sendMessage 는 { ok: true } 만 돌려줌). 차단 단언만 재개 기대값(장바구니 읽기·차단 안내 없음)으로 바꾸고,
+//  빈 추출의 빈 성공 금지·저장 바이트 동일은 그대로 확인한다. 저장 경로(background 포함) 확인은 tests/unit/gmarket-real-cart.test.js GMR-E*.
 for (const [label, tab] of [['cart.gmarket.co.kr', TABS.gmarket], ['cart.gmarket.com', TABS.gmarketCom], ['gmarket.co.kr 루트', TABS.gmarketRoot]]) {
-  test(`차단: G마켓 탭(${label})에서 가져오기 → 장바구니 읽기·주입·저장소 접근 없이 안내만, 저장 바이트 동일`, async () => {
+  test(`재개(구 차단): G마켓 탭(${label})에서 가져오기 → 일시 중단 안내 없이 장바구니를 읽고 요청을 제출한다`, async () => {
     const storage = createStorage(SEED());
-    const before = storage.bytes();
     const popup = await openPopup(work, storage, { tab, extraction: extraction('G마켓', [item('n1', '새 G마켓 상품', 'G마켓')]) });
-    assert.match(popup.$('siteStatus').textContent, /G마켓 장바구니 가져오기는 일시 중단되었습니다/);
-    assert.match(popup.$('extractBtn').textContent, /일시 중단/);
-    storage.resetCalls();
+    assert.match(popup.$('siteStatus').textContent, /G마켓 페이지가 확인되었습니다/);
+    assert.equal(popup.$('extractBtn').textContent, 'G마켓 장바구니 가져오기');
     const text = await popup.click();
-    assert.equal(popup.calls.tabsSendMessage, 0, 'requestCart(tabs.sendMessage) 호출');
-    assert.equal(popup.calls.executeScript, 0, '추출기 주입 호출');
-    assert.equal(popup.calls.runtimeSendMessage, 0);
-    assert.deepEqual(storage.calls, { get: 0, set: 0, remove: 0 }, '차단 경로에서 저장소 접근');
-    assert.match(text, /G마켓 장바구니 가져오기는 오류 점검을 위해 일시 중단되었습니다/);
-    assert.match(text, /기존에 저장된 품목은 그대로/);
-    assert.match(text, /11번가/);
-    assert.doesNotMatch(text, SUCCESS);
-    assert.equal(popup.messageClass(), 'error');
-    assert.equal(storage.bytes(), before);
+    assert.equal(popup.calls.tabsSendMessage, 1, 'requestCart(tabs.sendMessage)');
+    assert.equal(popup.calls.executeScript, 0, '추출기 주입(연결된 응답이면 주입 없음)');
+    assert.ok(popup.calls.runtimeSendMessage >= 1, '요청 제출');
+    assert.doesNotMatch(text, /일시 중단/);
   });
 }
 
-test('차단: G마켓 추출 결과가 빈 목록이어도 빈 성공이 없고 기존 G마켓 행이 그대로다', async () => {
+test('재개(구 차단): G마켓 추출 결과가 빈 목록이어도 빈 성공이 없고(요청 제출 없음) 기존 G마켓 행이 그대로다', async () => {
   const storage = createStorage(SEED());
   const before = storage.bytes();
   const popup = await openPopup(work, storage, { tab: TABS.gmarket, extraction: extraction('G마켓', []) });
   storage.resetCalls();
   const text = await popup.click();
-  assert.equal(noImport(popup.calls), 0);
-  assert.deepEqual(storage.calls, { get: 0, set: 0, remove: 0 });
+  assert.equal(popup.calls.tabsSendMessage, 1, '장바구니 읽기');
+  assert.equal(popup.calls.executeScript + popup.calls.runtimeSendMessage, 0, '빈 추출인데 요청 제출');
+  assert.equal(storage.calls.set + storage.calls.remove, 0, '빈 추출인데 저장소 쓰기');
   assert.doesNotMatch(text, SUCCESS);
-  assert.doesNotMatch(text, /상품을 찾지 못했습니다/);
+  assert.match(text, /상품을 찾지 못했습니다/);
   assert.equal(storage.bytes(), before);
   assert.deepEqual(storage.data.draft.items.filter(i => i.source === 'G마켓').map(i => i.id), ['g1', 'gs']);
 });
 
-test('차단: 같은 팝업에서 여러 번 눌러도 매번 차단되고 저장소 접근이 없다', async () => {
+test('재개(구 차단): 같은 팝업에서 여러 번 눌러도 일시 중단 안내 없이 매번 장바구니를 읽는다', async () => {
   const storage = createStorage(SEED());
-  const before = storage.bytes();
   const popup = await openPopup(work, storage, { tab: TABS.gmarket, extraction: extraction('G마켓', [item('n1', '새 상품', 'G마켓')]) });
-  storage.resetCalls();
-  for (let i = 0; i < 3; i++) assert.match(await popup.click(), /일시 중단/);
-  assert.equal(noImport(popup.calls), 0);
-  assert.deepEqual(storage.calls, { get: 0, set: 0, remove: 0 });
-  assert.equal(storage.bytes(), before);
+  for (let i = 0; i < 3; i++) assert.doesNotMatch(await popup.click(), /일시 중단/);
+  assert.equal(popup.calls.tabsSendMessage, 3);
 });
 
 // ===== A. 초기화 경계 ==================================================================

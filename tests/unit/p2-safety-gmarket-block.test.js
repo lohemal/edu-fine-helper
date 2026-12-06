@@ -49,11 +49,11 @@ function spy(popup) {
 const importCalls = calls => calls.tabsSendMessage + calls.executeScript + calls.runtimeSendMessage + calls.readRaw;
 
 // ---- A. 정책 표 ---------------------------------------------------------------------------------------------
-test('P2 안전 정책: 팝업에 쇼핑몰별 가져오기 정책 표가 하나 있고 초기값은 G마켓 blocked·11번가 enabled 이며 바꿀 수 없다', async () => {
+test('P2 안전 정책: 팝업에 쇼핑몰별 가져오기 정책 표가 하나 있고 값은 G마켓 enabled(2026-12-06 재개, 구 blocked)·11번가 enabled 이며 바꿀 수 없다', async () => {
   const popup = await openPopupPending(createStorage(), extraction('11번가', []), { exposePolicy: true });
   const policy = popup.window.__mallImportPolicy;
   assert.deepEqual(Object.keys(policy).sort(), ['11번가', 'G마켓'].sort());
-  assert.equal(policy['G마켓'].import, 'blocked');
+  assert.equal(policy['G마켓'].import, 'enabled');
   assert.equal(policy['11번가'].import, 'enabled');
   assert.ok(Object.isFrozen(policy) && Object.values(policy).every(Object.isFrozen), '정책 표가 실행 중 바뀔 수 있음');
   popup.close();
@@ -69,67 +69,61 @@ test('P2 안전 정책: 정책 표는 popup.js 한 곳에서만 정의되고, �
   assert.doesNotMatch(sources['popup/popup.js'], /BLOCKED_MALL/, '정책 표 밖의 별도 차단 상수');
 });
 
-// ---- A. G마켓 사전 차단 -------------------------------------------------------------------------------------
+// ---- A. G마켓 가져오기 재개(2026-12-06 사용자 승인 규칙 — 실제 장바구니 판독; 구 사전 차단) --------------------------------
+//  차단 자체에 대한 단언(장바구니 읽기·저장소 접근 0, 고정 안내)만 재개 기대값으로 바꾸고, 빈 성공 금지·기존 G마켓 상품 행 보존·요청 누적 없음은 그대로 확인한다.
 for (const url of GMARKET_URLS) {
-  test(`P2 안전 정책: G마켓 탭(${url})에서 가져오기를 누르면 장바구니 읽기·추출기 주입·저장소 읽기·쓰기·요청 제출 없이 고정 안내만 표시한다`, async () => {
+  test(`P2 안전 정책(G마켓 재개, 구 사전 차단): G마켓 탭(${url})에서 가져오기를 누르면 고정 차단 안내 없이 장바구니를 읽어 요청을 제출하고, 기존 G마켓 상품 행은 조용히 바꾸지 않는다`, async () => {
     const storage = createStorage(seedDraft(SAVED_ITEMS()));
-    const before = bytes(storage);
+    const g1Before = JSON.stringify(storage.data.draft.items.find(item => item.id === 'g1'));
     const popup = await openPopup(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]), { url });
-    const workers = storage.workerStarts;
     const calls = spy(popup);
     const text = await popup.importCart();
-    await sleep(100);
-    assert.equal(calls.tabsSendMessage, 0, '장바구니 읽기(tabs.sendMessage) 호출');
-    assert.equal(calls.executeScript, 0, '추출기 주입(executeScript) 호출');
-    assert.equal(calls.runtimeSendMessage, 0, '요청 제출(runtime.sendMessage) 호출');
-    assert.equal(calls.readRaw, 0, '저장소 읽기(DraftStore.readRaw) 호출');
-    assert.equal(calls.storageGet, 0, '저장소 읽기(chrome.storage.local.get) 호출');
-    assert.match(text, BLOCK_TEXT);
-    assert.match(text, /기존에 저장된 품목은 그대로/);
-    assert.match(text, /11번가/);
-    assert.doesNotMatch(text, SUCCESS);
-    assert.equal(popup.$('message').className, 'error', '안내는 경고 형식');
-    assert.equal(bytes(storage), before, '저장소 내용이 바뀜');
-    assert.equal(storage.writes.length, 0, '저장소 쓰기');
-    assert.deepEqual(storage.keys('draftOp:'), [], '가져오기 요청 키 생성');
-    assert.equal(storage.workerStarts, workers, 'background 가 기동됨(가져오기 경로 진입)');
+    await settle(storage);
+    assert.equal(calls.tabsSendMessage, 1, '장바구니 읽기(tabs.sendMessage)');
+    assert.equal(calls.executeScript, 0, '추출기 주입(연결된 content script 응답이면 주입 없음)');
+    assert.ok(calls.runtimeSendMessage >= 1, '요청 제출(runtime.sendMessage)');
+    assert.ok(calls.readRaw >= 1, '가져오기 직전 목록 버전 읽기(DraftStore.readRaw)');
+    assert.doesNotMatch(text, BLOCK_TEXT);
+    assert.equal(JSON.stringify(storage.data.draft.items.find(item => item.id === 'g1')), g1Before, '기존 G마켓 상품 행이 조용히 바뀌거나 삭제됨');
+    assert.deepEqual(storage.keys('draftOp:'), [], '가져오기 요청 키가 남음');
     popup.close();
   });
 }
 
-test('P2 안전 정책: G마켓 페이지를 열면 가져오기 전에 일시 중단 상태를 먼저 보여 주고, 안내를 볼 수 있도록 버튼은 초기화 완료 뒤 활성이다', async () => {
+test('P2 안전 정책(G마켓 재개, 구 일시 중단 표시): G마켓 페이지를 열면 일시 중단 상태 없이 G마켓 페이지 확인을 보여 주고, 버튼은 초기화 완료 뒤 활성이다', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS()));
   const popup = await openPopup(storage, extraction('G마켓', []));
-  assert.match(popup.$('siteStatus').textContent, /G마켓.*일시 중단/);
-  assert.match(popup.$('extractBtn').textContent, /일시 중단/);
+  assert.match(popup.$('siteStatus').textContent, /G마켓 페이지가 확인되었습니다/);
+  assert.equal(popup.$('extractBtn').textContent, 'G마켓 장바구니 가져오기');
   assert.equal(popup.$('extractBtn').disabled, false);
   popup.close();
 });
 
-test('P2 안전 정책: G마켓 추출 결과가 빈 목록이어도 빈 성공을 만들지 않고 기존 G마켓 품목을 지우지 않는다', async () => {
+test('P2 안전 정책(G마켓 재개): G마켓 추출 결과가 빈 목록이어도 빈 성공을 만들지 않고(요청 제출 없음) 기존 G마켓 품목을 지우지 않는다', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS()));
   const before = bytes(storage);
   const popup = await openPopup(storage, extraction('G마켓', []));
   const calls = spy(popup);
   const text = await popup.importCart();
   await sleep(100);
-  assert.equal(importCalls(calls) + calls.storageGet, 0);
+  assert.equal(calls.tabsSendMessage, 1, '장바구니 읽기');
+  assert.equal(calls.executeScript + calls.runtimeSendMessage, 0, '빈 추출인데 요청 제출');
   assert.doesNotMatch(text, SUCCESS);
-  assert.doesNotMatch(text, /0개 품목|상품을 찾지 못했습니다/, '추출을 시도한 결과가 아니라 차단 안내여야 함');
+  assert.doesNotMatch(text, /0개 품목/);
+  assert.match(text, /상품을 찾지 못했습니다/, '빈 추출은 상품 없음 안내');
   assert.equal(bytes(storage), before);
   assert.deepEqual(storage.data.draft.items.filter(item => item.source === 'G마켓').map(item => item.id), ['g1', 'gs']);
   popup.close();
 });
 
-test('P2 안전 정책: 같은 G마켓 팝업에서 여러 번 눌러도 매번 차단되고 요청이 쌓이지 않는다', async () => {
+test('P2 안전 정책(G마켓 재개): 같은 G마켓 팝업에서 여러 번 눌러도 차단 안내 없이 매번 장바구니를 읽고, 요청이 쌓이거나 새 품목이 중복 저장되지 않는다', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS()));
-  const before = bytes(storage);
   const popup = await openPopup(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]));
   const calls = spy(popup);
-  for (let i = 0; i < 3; i++) assert.match(await popup.importCart(), BLOCK_TEXT);
-  await sleep(100);
-  assert.equal(importCalls(calls) + calls.storageGet, 0);
-  assert.equal(bytes(storage), before);
+  for (let i = 0; i < 3; i++) { assert.doesNotMatch(await popup.importCart(), BLOCK_TEXT); await settle(storage); }
+  assert.equal(calls.tabsSendMessage, 3);
+  assert.deepEqual(storage.keys('draftOp:'), [], '요청 키가 쌓임');
+  assert.ok(storage.data.draft.items.filter(item => item.name === '새 G마켓 상품').length <= 1, '새 품목 중복 저장');
   popup.close();
 });
 
@@ -316,7 +310,7 @@ for (const [label, outcome] of [
   });
 }
 
-test('P2 안전 정책 초기화: 초기화가 끝난 뒤에는 11번가 가져오기가 정상 동작하고 G마켓은 차단 안내만 보인다(초기화 방어가 기존 동작을 바꾸지 않음)', async () => {
+test('P2 안전 정책 초기화: 초기화가 끝난 뒤에는 11번가 가져오기가 정상 동작하고 G마켓도(재개 — 구 차단 안내) 가져오기 경로로 진행한다(초기화 방어가 기존 동작을 바꾸지 않음)', async () => {
   const storage = createStorage(seedDraft(SAVED_ITEMS()));
   const st = await openPopupPending(storage, extraction('11번가', [product('en', '새 11번가 상품', '11번가', { sellerKey: 's1' })]));
   st.query.resolve([{ id: 2, url: ELEVENST_URL.url }]);
@@ -331,14 +325,11 @@ test('P2 안전 정책 초기화: 초기화가 끝난 뒤에는 11번가 가져�
   const gm = await openPopupPending(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]));
   gm.query.resolve([{ id: 1, url: GMARKET_URLS[0] }]);
   await sleep(40);
-  const before = bytes(storage);
-  const readsAfterInit = gm.calls.storageGet;
   gm.$('extractBtn').dispatchEvent(new gm.window.MouseEvent('click', { bubbles: true }));
-  await sleep(60);
-  assert.match(gm.$('message').textContent, BLOCK_TEXT);
-  assert.equal(importCalls(gm.calls), 0);
-  assert.equal(gm.calls.storageGet, readsAfterInit, '차단 클릭에서 저장소 읽기');
-  assert.equal(bytes(storage), before);
+  assert.doesNotMatch(await gm.settle(), BLOCK_TEXT);
+  assert.equal(gm.calls.tabsSendMessage, 1, 'G마켓 장바구니 읽기');
+  assert.ok(gm.calls.runtimeSendMessage >= 1, 'G마켓 요청 제출');
+  await settle(storage);
   gm.close();
 });
 
@@ -455,16 +446,17 @@ test('P2 안전 정책 호환: v1.1.2 가 만든 저장 데이터를 편집기�
   page.close();
 });
 
-test('P2 안전 정책 호환: v1.1.2 저장 데이터에서 G마켓 탭 가져오기는 차단되고 저장소는 그대로다', async () => {
+test('P2 안전 정책 호환(G마켓 재개, 구 차단): v1.1.2 저장 데이터에서 G마켓 탭 가져오기는 차단 안내 없이 진행하고, 기존 G마켓·직접 추가 등 저장 행은 삭제·값 변경 없이 그대로다', async () => {
   const storage = createStorage(V112());
-  const before = bytes(storage);
+  const kept = JSON.stringify(V112().draft.items);
   const popup = await openPopup(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]));
   assert.equal(popup.$('itemCount').textContent, `${V112().draft.items.length}개`, '저장 품목 수 요약');
   const calls = spy(popup);
-  assert.match(await popup.importCart(), BLOCK_TEXT);
-  await sleep(100);
-  assert.equal(importCalls(calls) + calls.storageGet, 0);
-  assert.equal(bytes(storage), before);
+  assert.doesNotMatch(await popup.importCart(), BLOCK_TEXT);
+  await settle(storage);
+  assert.equal(calls.tabsSendMessage, 1, '장바구니 읽기');
+  const ids = new Set(V112().draft.items.map(item => item.id));
+  assert.equal(JSON.stringify(storage.data.draft.items.filter(item => ids.has(item.id)).map(({ provenance, ...item }) => item)), kept, '기존 v1.1.2 행이 삭제되거나 값이 바뀜');
   popup.close();
 });
 

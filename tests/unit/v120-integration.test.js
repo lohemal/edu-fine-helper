@@ -188,21 +188,19 @@ test('v1.2.0: v1.1.2 저장 데이터를 편집기로 열면 모든 행을 그�
 });
 
 // ---- D. G마켓 가져오기 차단 유지 ---------------------------------------------------------------------------------
-test('v1.2.0: G마켓 가져오기는 계속 차단된다 — 정책 표 G마켓 blocked·11번가 enabled, G마켓 탭에서 장바구니 읽기·저장 없음', async () => {
+test('G마켓 재개(구 v1.2.0 계속 차단): 정책 표 G마켓 enabled·11번가 enabled, G마켓 탭에서 차단 안내 없이 장바구니를 읽는다', async () => {
   const src = read('popup/popup.js');
-  assert.match(src, /'G마켓': Object\.freeze\(\{\s*import: 'blocked'/);
+  assert.match(src, /'G마켓': Object\.freeze\(\{ import: 'enabled' \}\)/);
   assert.match(src, /'11번가': Object\.freeze\(\{ import: 'enabled' \}\)/);
   assert.doesNotMatch(read('popup/popup.html'), /G마켓 또는 11번가 장바구니에서/, '팝업 안내가 G마켓 가져오기를 안내함');
   const storage = createStorage(V112_SYNTHETIC());
-  const before = bytes(storage);
   const popup = await openPopup(storage, extraction('G마켓', [product('gn', '새 G마켓 상품', 'G마켓')]), { url: 'https://cart.gmarket.co.kr/ko/cart' });
   let sends = 0;
   const send = popup.window.chrome.tabs.sendMessage;
   popup.window.chrome.tabs.sendMessage = async (...args) => { sends++; return send(...args); };
   const text = await popup.importCart();
-  await sleep(50);
-  assert.match(text, /G마켓 장바구니 가져오기는 오류 점검을 위해 일시 중단되었습니다/);
-  assert.equal(sends, 0, 'G마켓 장바구니를 읽음');
-  assert.equal(bytes(storage), before);
+  await waitFor(() => storage.keys('draftOp:').length === 0, 8000);
+  assert.doesNotMatch(text, /G마켓 장바구니 가져오기는 오류 점검을 위해 일시 중단되었습니다/);
+  assert.equal(sends, 1, 'G마켓 장바구니를 읽지 않음');
   popup.close();
 });
