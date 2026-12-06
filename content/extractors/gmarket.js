@@ -831,7 +831,25 @@
   const RC_MARKERS = 'ol.basket_list_group,li.cart--basket,div.cart--basket_body,ul.order--list,li.order--idx,dl.unit--item,input.item_qty_count';
   // buybox 안에 이것이 있으면 장바구니 제어가 든 영역 → 그 주문 항목 unread(규칙 4). 없으면 무시(상품으로 읽지 않음).
   const RC_BUYBOX_CONTROLS = 'input.item_qty_count,input[type="checkbox"],[role="checkbox"],dl.unit--item,dd.unit--item_desc,div.item_check,a[href*="goodscode" i]';
-  const RC_FEE_LABELS = new Set(['배송비', '묶음배송비']);
+  // G1 실제 Chrome 진단(gm-diag-3.2·4.1): footer 라벨 '묶음배송비 적용 중'(공백 제거 후 정확 일치만 — 부분 일치 없음).
+  const RC_FEE_LABELS = new Set(['배송비', '묶음배송비', '묶음배송비적용중']);
+  // G1: 무료 표시 글자는 '무료' 또는 '무료배송' 정확 일치만.
+  const RC_FREE_TEXTS = new Set(['무료', '무료배송']);
+  // G1: 항목 썸네일 보조 링크(div.item 직속 div.item_img > a[goodscode] > img). 아래를 모두 만족할 때만 그 링크를 경로 밖 판정에서 제외한다
+  //  (표시 여부는 조건 아님, 상품으로 읽지 않음): item_img 의 요소 자식은 a 하나, a 안 요소는 img 하나·글자 없음, item_img 안 제어·금액·상품 요소 없음,
+  //  a 의 goodscode = 그 항목 모든 줄 링크 goodscode(한 종류). item_img 가 항목에 여러 개이거나 직속이 아니면 예외 없음(기존 outside-path).
+  const RC_THUMB_FORBIDDEN = 'input,select,textarea,button,[role],[aria-pressed],[aria-checked],[aria-selected],dl,dt,dd,strong.text__value,span.item_name,span.text__unit,div.item_check,div.item_info';
+  function rcThumbLink(area, dls) {
+    const links = [...area.querySelectorAll('a')];
+    if (links.length !== 1 || area.children.length !== 1 || links[0].parentElement !== area || !links[0].matches(GC.link)) return null;
+    const link = links[0];
+    const inner = [...link.querySelectorAll('*')];
+    if (inner.length !== 1 || inner[0].tagName !== 'IMG' || gcNorm(link.textContent) !== '') return null;
+    if (area.querySelector(RC_THUMB_FORBIDDEN)) return null;
+    const code = gcGoodscode(link.getAttribute('href'));
+    const rowCodes = [...new Set(dls.flatMap(dl => [...dl.querySelectorAll(GC.link)]).map(node => gcGoodscode(node.getAttribute('href'))))];
+    return code && rowCodes.length === 1 && rowCodes[0] === code ? link : null;
+  }
   const RC_REASONS = {
     ...GC_REASONS,
     basket: '판매자 묶음 구조(본문)를 확인하지 못함',
@@ -1008,7 +1026,7 @@
     if (labels.length !== 1 || !RC_FEE_LABELS.has(gcNorm(labels[0].textContent).replace(/\s/g, ''))) return rcUnknown('배송비 라벨을 확인하지 못함');
     const frees = [...block.querySelectorAll('strong.price.free')];
     const values = [...block.querySelectorAll('strong.text__value')];
-    if (frees.length === 1 && values.length === 0 && gcNorm(frees[0].textContent) === '무료') return { status: 'free', amount: 0, evidence: `${gcNorm(labels[0].textContent)} 무료` };
+    if (frees.length === 1 && values.length === 0 && RC_FREE_TEXTS.has(gcNorm(frees[0].textContent))) return { status: 'free', amount: 0, evidence: `${gcNorm(labels[0].textContent)} 무료` };
     if (frees.length || values.length !== 1) return rcUnknown('배송비 금액 표시가 없거나 여러 개');
     const strong = values[0];
     const amountBox = strong.parentElement;
@@ -1055,7 +1073,7 @@
     const excluded = [];
     const rows = [];
     const entries = [];
-    const allowed = { rows: new Set(), checkboxes: new Set(), orders: new Set(), items: new Set(), lists: new Set() };
+    const allowed = { rows: new Set(), checkboxes: new Set(), orders: new Set(), items: new Set(), lists: new Set(), thumbs: new Set() };
     const ignored = [];
     const scopes = [...document.querySelectorAll(GC.scope)];
     const scope = scopes.length === 1 && scopes[0].closest('#cart_list') ? scopes[0] : null;
@@ -1090,6 +1108,9 @@
             const infos = gcKids(item, 'div.item_info');
             const dls = infos.flatMap(info => gcKids(info, 'dl.unit--item')).filter(dl => !inBuybox(dl));
             dls.forEach(dl => allowed.rows.add(dl));
+            const thumbAreas = gcKids(item, 'div.item_img'); // G1: 썸네일 보조 링크(항목마다 item_img 1개일 때만)
+            const thumb = thumbAreas.length === 1 ? rcThumbLink(thumbAreas[0], dls) : null;
+            if (thumb) allowed.thumbs.add(thumb);
             const checks = gcKids(item, 'div.item_check');
             const boxes = checks.length === 1 ? [...checks[0].querySelectorAll('input[type="checkbox"]')] : [];
             boxes.forEach(box => allowed.checkboxes.add(box));
@@ -1109,7 +1130,7 @@
     const outside = (root, selector, ok) => [...root.querySelectorAll(selector)].some(node => !inIgnored(node) && !ok(node));
     if (outside(document, 'dl.unit--item', node => allowed.rows.has(node))
       || outside(document, GC.qty, inRow)
-      || (scope && (outside(scope, GC.link, inRow)
+      || (scope && (outside(scope, GC.link, node => inRow(node) || allowed.thumbs.has(node))
         || outside(scope, 'div.item', node => allowed.items.has(node))
         || outside(scope, 'li.order--idx', node => allowed.orders.has(node))
         || outside(scope, 'ul.order--list', node => allowed.lists.has(node))
