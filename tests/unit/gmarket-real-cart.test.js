@@ -526,6 +526,29 @@ test('GMR-7e 가격 전용 clip-path·filter·transform·scale 판정(M-GM-P04-1
   }
 });
 
+// ---- P0-5 보완(Codex P0-5 재검증 M-GM-P05-1·Low): matrix3d 전체 행렬식·유한성, 원문 translate/scale 인자 문법·개수 ----
+//  원문 함수(jsdom)와 Chrome 계산형 matrix/matrix3d 가 같은 의미면 같은 판정을 내리는지 고정한다.
+test('GMR-7f transform 동치·유한성(M-GM-P05-1): singular matrix3d·비유한 행렬식·scale z 0·잘못된 translate/scale 인자 → unread, 정상 이동·확대·단위 행렬은 통과', () => {
+  const bad = [
+    'transform:scale3d(1,1,0)', 'transform:matrix3d(1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,1)',
+    'transform:matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0)', 'transform:scaleZ(0)',
+    'transform:matrix(1e308,1e308,1e308,1e308,0,0)', 'transform:matrix(1e309,0,0,1,0,0)',
+    'transform:translateX(bad)', 'transform:translate(1px,2px,3px)', 'transform:translate()', 'transform:translateX(1px,2px)',
+    'transform:translate3d(1px,2px)', 'transform:translateX(5)', 'transform:scale(1,1,1)', 'transform:scaleX(1,2)', 'transform:scale3d(1,1)'
+  ];
+  for (const style of bad) {
+    badRow(g5({ priceHtml: AMT(VAL() + WON(), { box: style }) }), `금액 상자 ${style}`);
+    badRow(g5({ priceHtml: AMT(VAL(style) + WON()) }), `후보 ${style}`);
+  }
+  const good = [
+    'transform:translate(2px,3px)', 'transform:translateY(-1px)', 'transform:scale(1.1)', 'transform:matrix(1, 0, 0, 1, 5, 5)',
+    'transform:matrix(1e-7,0,0,1e-7,0,0)', 'transform:matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)', 'scale:1.1',
+    'transform:translate(0)', 'transform:translate3d(1px, 2%, 0)', 'transform:translateX(1.5em) scale(1.1, 0.9)', 'transform:scale3d(1,1,2)', 'transform:scaleZ(2)',
+    'transform:matrix3d(2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 5, 5, 0, 1)'
+  ];
+  for (const style of good) assert.equal(okRow(g5({ priceHtml: AMT(VAL(style) + WON(), { box: style }) }), style).totalPrice, 9890);
+});
+
 test('GMR-9 C-1 Excel 분할: G마켓 상품의 총금액이 수량으로 나누어떨어지지 않을 때만 2행 [(q−r)개×u]+[r개×(u+1)] — 수량합·금액합 정확, 5열 불변; 11번가·직접 추가·배송비·나누어떨어지는 G마켓은 그대로', () => {
   const U = loadUtils();
   const base = { selected: true, name: '[합성] 물풀', option: 'EA', url: '' };
