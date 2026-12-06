@@ -1,15 +1,16 @@
-# 출시 범위 결정 — v1.2.0 후보 integ/p0-final-candidate = aacb45c (2026-12-05)
+# 출시 범위 결정 — v1.2.0 후보 integ/p0-final-candidate = f8e7aeb (2026-12-06)
 
 이 문서는 출시 게이트 문서다. 범위·검증 결과·출시 제외 기능·남은 Low·남은 출시 조건을 한곳에 모은다.
-처음 판(`integ/p0-release-fix` 4bd6959)은 후보 5d9b2df 기준이었다. 그 뒤 배포 v1.1.2 와 핫픽스 C안을 병합하고 버전을 1.2.0 으로 올린 `integ/v120-merge` 기준(d8774be)으로 고쳤다. 실제 11번가 G0-A(d8774be)가 실제 장바구니 구조를 읽지 못해 FAIL 한 뒤, 11번가 실제 구조 호환 수정을 한 `integ/v120-11st-fix` 의 aacb45c 로 `integ/p0-final-candidate` 를 옮겼다. 이 판은 그 기준이다.
+처음 판(`integ/p0-release-fix` 4bd6959)은 후보 5d9b2df 기준이었다. 그 뒤 배포 v1.1.2 와 핫픽스 C안을 병합하고 버전을 1.2.0 으로 올린 `integ/v120-merge` 기준(d8774be)으로 고쳤다. 실제 11번가 G0-A 가 d8774be·aacb45c·a5bb570 에서 차례로 FAIL 하고 원인을 하나씩 고친 뒤, `integ/v120-11st-fix` 의 f8e7aeb 에서 사용자 흐름 기준 PASS 했다. 이 판은 그 기준이다.
 
 ## 1. 후보
 
 | 항목 | 값 |
 |---|---|
-| 출시 후보 | **`integ/p0-final-candidate` = `aacb45c`** (aacb45cf286c2e22913ef1a1359430768597f3a1, `integ/v120-11st-fix` 의 aacb45c 로 fast-forward). 합성 범위 Codex CONDITIONAL PASS(High·Medium 0)·Chrome R7 PASS(2절). **실제 11번가 G0-A 새 설치(R1-A)·G0-B 실제 업데이트(R1-B)·합성 업데이트 경로 사용자 확인(R8)·사용자 출시 승인 대기** |
-| 보존 백업 브랜치 | `integ/p0-final-candidate-d8774be`(= 직전 후보 d8774be), `integ/p0-final-candidate-5d9b2df`, `integ/p0-final-candidate-483341b`, `integ/p0-final-candidate-cac3b96` — 움직이지 않는다 |
-| 이전 후보 | `d8774be`(실제 G0-A FAIL — 숨은 수량 입력란, 행 범위 밖 체크박스, 잘못된 판매자 키) · 그 전 `5d9b2df` — 각각 백업 브랜치에 남아 있다 |
+| 출시 후보 | **`integ/p0-final-candidate` = `f8e7aeb`** (f8e7aebc67d34a2bb5168bd8ce878cb007693649, `integ/v120-11st-fix`). Codex 코드 PASS·Chrome R9 693/0·Codex R9 증거 PASS·실제 G0-A PASS(사용자 흐름 기준)(2절). **G0-B 실제 업데이트(R1-B)·합성 업데이트 경로 사용자 확인(R8)·사용자 push·병합·출시 승인 대기** |
+| 보존 백업 브랜치 | `integ/p0-final-candidate-a5bb570`, `-aacb45c`, `-d8774be`, `-5d9b2df`, `-483341b`, `-cac3b96`(모두 `integ/p0-final-candidate-` 접두) — 움직이지 않는다 |
+| 이전 후보 | `a5bb570`(G0-A FAIL — 중첩 묶음 목록), `aacb45c`(G0-A FAIL — 유료 배송비 금액 unknown), `d8774be`(G0-A FAIL — 숨은 수량 입력란, 행 범위 밖 체크박스, 잘못된 판매자 키), 그 전 `5d9b2df` — 각각 백업 브랜치에 남아 있다 |
+| aacb45c → f8e7aeb 제품 변경 | `content/extractors/elevenst.js` 만: a5bb570 숫자·'원' 분리형 유료 배송비 금액(`separatedWonFee`, 엄격 조건 8개), f8e7aeb 묶음 배송 중첩 목록(`sameUl`). 근거 `2026-12-05-11st-real-dom-test-premise.md` 9·10절 |
 | d8774be → aacb45c 제품 변경 | `content/extractors/elevenst.js`(실제 구조: 행 `li.s_cart_prd`, 숨은 tel 수량 입력란, 행 체크박스, 유료 판매자 영역 `div.c_order_cart_list` — 배송비 요소·목록·판매자 합계 각 1개, 무료 후보는 배송비 `unknown`, `origin.seller` null), `shared/coordinator.js`(H-SHIP-REKEY-DUP-1 보류·'유지' 거부·잔여 경로 (가)), `editor/editor.js`(겹치는 유료 배송비 Excel 차단). 근거 `2026-12-05-11st-real-dom-test-premise.md` |
 | 병합한 줄기 | 배포 v1.1.2(태그 `v1.1.2` = `b51263b`), 핫픽스 C안(`monmi0817-tech/hotfix-v112-gmarket-block` = `07859fb`). 둘 다 이력 보존 병합(--no-ff)으로 조상이 되었다 |
 | 커밋별 대응 | `docs/release-gate/2026-12-05-v112-integration-map.md` |
@@ -36,7 +37,13 @@
 | **전체 회귀(후보 aacb45c)** | **2292건 중 통과 2290, 실패 2** — 출시 제외 2건(D5·P2DE-Q3-EXCEL)뿐 | `node --test "tests/unit/**/*.test.js"`. Codex 독립 재실행 일치 |
 | **격리 합성 Chrome R7 — 후보 aacb45c** | **PASS** — 팝업 13/13, 새 설치 13/13, G 16/16, S2-SI2 16/16, U 20/20·21/21·31/31, REKEY RK-pair 20/20·RK-delete 17/17·RKL 17/17·RKL 대조 14/14, RS 36/36, Excel 가드 8/8, 음성 9/9 | `%TEMP%\p2-2d3\next\round15-n1\integ\chrome-v120-r7\`. tar SHA-256 `59c2fdee…8d24`(`git archive aacb45c` 와 일치, 확장 197 파일 실행 전후 불변). 하네스 오류로 다시 돌린 RK-pair 첫 실행 기록은 별도 보존 |
 | **Codex — 11번가 실제 구조 수정(aacb45c)** | **CONDITIONAL PASS(합성·정적·커밋 시험 범위), 신규 출시 차단 High 0·Medium 0** | 추출기·H-SHIP-REKEY-DUP-1·Excel 가드·시험 변경·R7 PASS, 잔여 (가) CONDITIONAL. Low L1~L4(4-1절). 조건: 실제 G0-A/B |
-| Codex — 공정 Medium(시험한 빌드 증명) | **충족(aacb45c)** | R7 tar 가 `git archive aacb45c` 와 일치 |
+| Codex — 공정 Medium(시험한 빌드 증명) | 충족(aacb45c) | R7 tar 가 `git archive aacb45c` 와 일치 |
+| 실제 11번가 G0-A(aacb45c) | **FAIL** — 상품·영역·결속은 맞았으나 유료 배송비 4행이 모두 unknown | 금액 숫자와 '원'이 다른 노드로 나뉜 구조(사용자 진단 6) |
+| a5bb570(분리형 배송비 금액) | Codex 코드 CONDITIONAL PASS(High·Medium 0, L-FEE-1~3), 시험 `elevenst-fee-separated` 8건(수정 전 4 실패), 회귀 2300/2298/2, **Chrome R8 654/0**, Codex R8 증거 PASS(tar SHA `e1833985…7f52`) | `chrome-v120-r8\` |
+| 실제 11번가 G0-A(a5bb570) | **FAIL** — 상품 3개 묶음 영역이 미확인 판매자로 처리 | 묶음 배송의 목록 안 목록(사용자 진단 7·8) |
+| **f8e7aeb(묶음 중첩 목록)** | **Codex 코드 PASS(High·Medium 0, 신규 Low 없음)**, 시험 `elevenst-nested-bundle`, **전체 회귀 2308/2306/2**(출시 제외 D5·P2DE-Q3-EXCEL 만) | Codex 독립 재실행 일치 |
+| **격리 합성 Chrome R9 — 후보 f8e7aeb** | **PASS — ok 693 / false 0**(중첩 3상품 배송비 1행, 행별 배송비·판매자 합계 비혼입, 무료 후보 unknown, Excel 유료 4행·중복 없음, 반복 가져오기 수렴, 중첩 음성, a5bb570→f8e7aeb 같은 ID 갱신) | `chrome-v120-r9\`, tar SHA-256 `b3774658…51cfa`(`git archive f8e7aeb` 와 일치, 199 파일 불변). **Codex R9 증거 PASS** |
+| **실제 11번가 G0-A(f8e7aeb)** | **PASS(사용자 흐름 기준, 내부 S1/S2 미판독)** | 확장 ID 유지·1.2.0·오류 없음·기존 데이터 유지, 상품 7·배송비 5(유료 4 합계 13,000원 + 무료 후보 unknown 1), 12개·192,750원, 상품 3개 묶음 배송비 1회·배송 그룹에 상품 3개, Excel 상품 7 + 유료 배송비 4(unknown 은 경고 뒤 제외), 같은 장바구니 재가져오기 "변경 사항이 없습니다(확인 시각만 갱신)"·12개/192,750원 유지. "S1/S2 없음"은 UI 기준 확인 항목 미표시·Excel 생성 가능 범위의 관찰이다. 지금 체크 상태만 사용(체크 해제 경로 미시험), 키 안정성은 짧은 재가져오기만 관찰. 실제 사이트 미시험: 무료↔유료 전환, 장바구니 변경 S2, 실제 REKEY, v1.1.2 업그레이드(G0-B) |
 
 **미검증:** 실제 11번가 사이트에서 추출기 전체를 돌린 검증은 아직 없다(G0-A, 5절 R1-A). 실제 장바구니 데이터로 v1.1.2 → 1.2.0 업데이트와 이전 버전 배송비 승계를 확인한 적도 없다(G0-B, R1-B). 사람이 일반 Chrome 에서 합성 데이터로 교체·다시 로드(↻)하는 업데이트도 아직 확인하지 않았다(R8). 지금까지는 합성 시험·CDP 제어 격리 Chrome 결과만 있다(6절).
 
@@ -163,7 +170,7 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 - **알려진 한계(출시 노트와 같은 문구):** 이전 버전에서 판매자 정보 없이 저장된 배송비 행이 여러 개라면, 업데이트 후 첫 가져오기에서 새 배송비 행으로 교체해야 할 수 있습니다. 이전에 직접 수정한 배송비는 새 행에 자동 반영되지 않으므로 다시 확인하고 입력해야 합니다.
 - **선택지 A 확인(사용자 조건부 승인 2026-12-05):** 모호한 경우 A 만 제공한다. **선택지 B(이전 배송비 행 유지)는 이번 출시에서 제공하지 않는다** — identity-resolve 요청 계약(pairs = 'new' | 후보 id)을 확장하지 않았다. A 조건(다른 조합 거부·이중 청구/판매자 혼재 없음·새 배송비 누락 없음·취소 무효과·백업과 draft 저장 원자성·stale/중복 무효과·관측 판매자/그룹)은 시험 `release-fix-ship-ambig-a.test.js` 로 확인. A 로 추가한 새 배송비 행은 관측 금액을 기준선(기존 extracted)으로 가진다(M-SHIP-REPEAT 호환). 편집기 문구는 승인 문구 두 개를 그대로 쓰고, 백업에서 사용자가 직접 되돌릴 수 있다고 암시하지 않는다.
 
-### 4-1. 남은 Low 전체 목록(후보 aacb45c 기준, 모두 출시 비차단 — 1~11 은 d8774be 까지, L1~L4 는 aacb45c Codex 판정)
+### 4-1. 남은 Low 전체 목록(후보 f8e7aeb 기준, 모두 출시 비차단 — 1~11 은 d8774be 까지, L1~L4 는 aacb45c, L-FEE-1~3 은 a5bb570 Codex 판정. f8e7aeb 는 신규 Low 없음)
 
 출시 노트 "알려진 한계"에 사용자가 겪을 수 있는 것만 쉬운 말로 옮겼다(사용자 영향 열 "있음"). 나머지는 내부 품질 항목이다.
 
@@ -184,24 +191,29 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 | L2 | **같은 상품·옵션을 다른 판매자가 파는 경우 '유지' 과차단** — 줄 번호가 바뀐 뒤 다른 판매자의 같은 product+variant 가 공존하면 잔여 경로 (가)가 '유지'를 막을 수 있다. 값 삭제는 없고 다른 해결 선택은 남는다 | Codex(aacb45c 판정) | 있음(선택 제한) |
 | L3 | **식별 근거가 전부 바뀌거나 이미 공존하던 행은 같은 판매자임을 증명할 수 없다** — 두 유료 행의 근거가 모두 바뀐 경우나 구성이 겹치지 않는 행이 이미 공존하면 최종 가드가 잡지 못한다(명시 '유지'와 결합될 때의 설계 한계) | Codex(aacb45c 판정) | 있음(드묾) |
 | L4 | **숨김 템플릿 행도 안전 차단(fail-closed)** — 사이트 구조가 바뀌어 숨은 템플릿 행이 생기면 정상 장바구니도 가져오기가 막힐 수 있다. 데이터 손실보다 안전한 실패이며 실제 G0 확인 대상이다 | Codex(aacb45c 판정) | 있음(가져오기 거부 가능) |
+| L-FEE-1 | **분리형 배송비 금액의 형식 경계 시험 부족** — 금액 숫자에 `0001` 같은 앞자리 0 양수와 앞뒤 공백(trim)을 허용한다. 금액 왜곡은 없지만 그 형식 경계 시험이 없다(`content/extractors/elevenst.js:175`, `:180`) | Codex(a5bb570 판정) | 없음 |
+| L-FEE-2 | **금지어 목록 이중 관리** — 분리형 판독의 무료·조건·할인·추가·정책 금지어 집합이 `base.js` 정책 정규식과 따로 있다. 지금은 안전하지만 정책 단어가 늘면 두 목록을 함께 고쳐야 한다 | Codex(a5bb570 판정) | 없음(유지보수) |
+| L-FEE-3 | **과차단** — 금액 숫자와 '원' 사이에 주석·요소가 끼면 의미가 분명해도 배송비 확인 필요(unknown)로 남는다. 잘못된 금액이 아니라 안전한 실패다 | Codex(a5bb570 판정) | 있음(확인 필요 표시 가능) |
 
 수정되어 목록에서 뺀 것: Low-3(description), L-SHIP-NAME.
 
-**알려진 검증 한계 — 이전 버전 배송비 승계는 합성 시험으로만 검증된다.** v1.1.2 는 실제 11번가 구조에서 배송비 행을 거의 만들지 못한다(상품 금액 상자 키와 배송비 요소 키가 일치하지 않음 — Codex aacb45c 판정 §9). 그래서 Fix-1·M-SHIP-AMBIG(1:1 명시 짝·결정 A)는 실제 G0-B 로 도달하지 않을 가능성이 높고, 격리 Chrome R3~R7 U 시나리오와 단위 시험(`release-fix-v112-shipping`·`release-fix-ship-ambig*`·REAL11-9)으로만 검증된다. 또 v1.1.2 는 실제 구조에서 체크박스를 행 범위 밖으로 보아 체크 해제 상품도 저장할 수 있다(이전 버전 동작, G0-B 에서 관찰).
+**알려진 검증 한계 — 이전 버전 배송비 승계는 합성 시험으로만 검증된다.** v1.1.2 는 실제 11번가 구조에서 배송비 행을 거의 만들지 못한다(상품 금액 상자 키와 배송비 요소 키가 일치하지 않음 — Codex aacb45c 판정 §9). 그래서 Fix-1·M-SHIP-AMBIG(1:1 명시 짝·결정 A)는 실제 G0-B 로 도달하지 않을 가능성이 높고, 격리 Chrome R3~R9 U 시나리오와 단위 시험(`release-fix-v112-shipping`·`release-fix-ship-ambig*`·REAL11-9)으로만 검증된다. 또 v1.1.2 는 실제 구조에서 체크박스를 행 범위 밖으로 보아 체크 해제 상품도 저장할 수 있다(이전 버전 동작, G0-B 에서 관찰).
 
 ## 5. 남은 출시 조건(모두 충족 전 출시 금지)
 
 | # | 조건 | 상태 |
 |---|---|---|
-| R1-A | **G0-A 새 설치 — 실제 11번가.** 점검 전용 프로필에 aacb45c 를 새로 설치(권장: 이전 d8774be 는 끄기만 하고 새 폴더에서 로드)해 실제 장바구니의 행 7·판매자 영역 5·수량·금액·체크 상태, 유료 배송비 4행·무료 후보 unknown 1행, 팝업 → 저장 → 편집 → Excel, 시간 간격 반복 가져오기·배송비 요소 키 안정성, G마켓 차단을 사용자가 직접 확인한다. 절차: `docs/release-gate/2026-12-05-g0-11st-final-checklist.md` "G0-A". d8774be 로 한 첫 시도는 FAIL(2절) | **미검증**(aacb45c) |
-| R1-B | **G0-B 실제 업데이트 — 실제 11번가.** 별도 전용 프로필에서 v1.1.2(배포 ZIP 또는 태그 `v1.1.2`)로 실제 장바구니를 가져와 편집한 뒤, 같은 폴더를 aacb45c 로 교체·↻ 하고 ID·데이터·사용자 수정 보존, 체크 해제 상품 영향(v1.1.2 관찰), S1/S2, 해결 뒤 Excel 을 사용자가 직접 확인한다. 이전 버전 배송비 승계는 v1.1.2 가 실제 구조에서 배송비 행을 만들지 못할 가능성이 높아 NOT TESTED(합성만)일 수 있다(4-1절 한계). 절차: 같은 문서 "G0-B" | **미검증** |
-| R2 | **Codex 검증 — 병합 결과·시험 조정·Fix 1·2·배송비 수정·S2-SI2·11번가 실제 구조 수정(추출기·H-SHIP-REKEY-DUP-1·잔여 (가)·Excel 가드)** | **완료(aacb45c)** — Codex CONDITIONAL PASS(합성·정적·커밋 시험 범위), 신규 출시 차단 High 0·Medium 0, Low L1~L4(4-1절). 조건은 실제 G0-A/B(R1-A·R1-B). 이전 판정: d8774be PASS |
-| R3 | **격리 합성 Chrome 실행을 후보 빌드로 다시 수행** | **완료(aacb45c)** — Chrome R7 PASS(2절). 합성 장바구니·CDP 제어 Chrome 범위 |
+| R1-A | **G0-A 새 설치 — 실제 11번가.** 점검 전용 프로필에서 실제 장바구니의 행·판매자 영역·수량·금액·체크 상태, 유료 배송비·무료 후보 unknown, 팝업 → 저장 → 편집 → Excel, 재가져오기를 사용자가 직접 확인한다. 절차: `docs/release-gate/2026-12-05-g0-11st-final-checklist.md` "G0-A". 이력: d8774be·aacb45c·a5bb570 FAIL → f8e7aeb PASS(2절) | **PASS (사용자 흐름 기준, 내부 S1/S2 미판독)** — f8e7aeb. 실제 사이트 NOT TESTED: 체크 해제 경로, 사용자 수정값 보존, 무료↔유료 전환, 장바구니 변경 S2, 실제 REKEY, 긴 간격·새로고침 뒤 키 안정성, G마켓 차단 |
+| R1-B | **G0-B 실제 업데이트 — 실제 11번가.** 별도 전용 프로필에서 v1.1.2(배포 ZIP 또는 태그 `v1.1.2`)로 실제 장바구니를 가져와 편집한 뒤, 같은 폴더를 f8e7aeb 로 교체·↻ 하고 ID·데이터·사용자 수정 보존, 체크 해제 상품 영향(v1.1.2 관찰), S1/S2, 해결 뒤 Excel 을 사용자가 직접 확인한다. 이전 버전 배송비 승계는 v1.1.2 가 실제 구조에서 배송비 행을 만들지 못할 가능성이 높아 NOT TESTED(합성만)일 수 있다(4-1절 한계). 절차: 같은 문서 "G0-B" | **미검증** |
+| R2 | **Codex 검증 — 병합 결과·시험 조정·Fix 1·2·배송비 수정·S2-SI2·11번가 실제 구조 수정(추출기·H-SHIP-REKEY-DUP-1·잔여 (가)·Excel 가드)** | **완료(f8e7aeb)** — Codex 코드 PASS(f8e7aeb 중첩 목록, 신규 Low 없음)·R9 증거 PASS, a5bb570 분리형 금액 코드 CONDITIONAL PASS(L-FEE-1~3)·R8 증거 PASS, aacb45c CONDITIONAL PASS(L1~L4). 모두 신규 출시 차단 High 0·Medium 0. 이전 판정: d8774be PASS |
+| R3 | **격리 합성 Chrome 실행을 후보 빌드로 다시 수행** | **완료(f8e7aeb)** — Chrome R9 PASS(ok 693 / false 0, 2절). 이전: R7(aacb45c)·R8(a5bb570 654/0). 합성 장바구니·CDP 제어 Chrome 범위 |
 | R7 | **배송비 수정 결과 확인**(M-SHIP-REPEAT·M-SHIP-AMBIG·GROUP-1·S2-OPEN-DUP-1 해소, AMBIG 선택지 B 결정) | **완료(d8774be)** — Codex 판정으로 해소 확인. 선택지 B 는 이번 출시에서 제공하지 않음(사용자 조건부 승인, 4절) |
 | R8 | **v1.1.2 → v1.2.0 업데이트 경로 사용자 확인 — 합성 데이터**(점검 전용 Chrome 프로필, 직접 추가 4행, 실제 UI 설치와 일반 Chrome 의 ↻). **일반 사용자 데이터 보존**을 본다. 실제 배송비 승계는 R1-B 가 맡으며 서로 갈음하지 않는다. 절차: `docs/release-gate/2026-12-05-update-path-plan.md` | **미실행** |
 | R4 | push·병합·출시는 각각 **별도 사용자 승인** | 미승인 |
 | R5 | **G마켓 가져오기 비활성 유지.** `popup/popup.js:8-15` `MALL_IMPORT_POLICY` 'G마켓' = `blocked`. 해제는 별도 승인 사항이다. | 유지 중(시험 `v120-integration` D·`p2-safety-gmarket-block`, Chrome R6 팝업) |
 | R6 | **대응표 3절의 시험 9건 제외에 대한 사용자 확인** | 사용자 조건부 승인(2026-12-05) — 대응표 5절 감사. Codex(9bb1b08 판정) CONDITIONAL PASS: 신규 High/Medium 공백 없음, D2 검출력 Low(4-1 #3) |
+
+**남은 출시 조건(f8e7aeb):** R1-B(G0-B 실제 업데이트, 미검증), R8(합성 업데이트 사용자 확인, 미실행), R4(push·병합·출시 각각 사용자 승인), R5(G마켓 가져오기 비활성 유지). R6 은 사용자 조건부 승인 상태.
 
 **계속 제외:** D5(일부만 읽힌 장바구니 제한 적용)와 Q3 1차 승인은 이번 출시에 넣지 않는다(3절). 해당 시험 2건은 실패로 남긴다.
 
@@ -248,8 +260,11 @@ Codex(9bb1b08 판정)는 `M-SHIP-REPEAT`·`M-SHIP-AMBIG` 를 출시 차단 Mediu
 | `7ca755b`·`21e576d`·`3d5e8f1` | 시험 전제 보정(A군 57)·결정 3 시험(REAL11-10)·전제 문서 |
 | `7cb366c`·`a8d1efd` | 보완 시험 SUPP-1~5·REKEY 재현 시험·B/C군 12건 기대값 변경 |
 | `f010eac` | H-SHIP-REKEY-DUP-1 수정(보류·'유지' 거부·Excel 가드) |
-| `c6090c7`·`c0aa5d9`·`aacb45c` | 잔여 경로 (가) 시험·수정·계약 문구. **aacb45c = 출시 후보 `integ/p0-final-candidate`** |
+| `c6090c7`·`c0aa5d9`·`aacb45c` | 잔여 경로 (가) 시험·수정·계약 문구. aacb45c = 백업 `integ/p0-final-candidate-aacb45c` |
 | (이 문서 커밋) | 후보 aacb45c 기준 갱신: G0 점검표 재대상(G0-A 재실행 준비·기대 구조·반복 가져오기·REKEY, G0-B v1.1.2 관찰), 출시 범위 R 표·Low L1~L4·합성 전용 검증 한계 |
+| `90dd2ef`·`a5bb570` | 분리형 유료 배송비 금액 시험 선행(수정 전 4 실패)·수정(`separatedWonFee`) |
+| `1942c11`·`f8e7aeb` | 묶음 배송 중첩 목록 시험 선행·수정(`sameUl`). **f8e7aeb = 출시 후보 `integ/p0-final-candidate`** |
+| (이 문서 커밋) | 후보 f8e7aeb 기준 갱신: G0-A 실행 이력(d8774be·aacb45c·a5bb570 FAIL, f8e7aeb PASS 사용자 흐름 기준)과 결과 기록, R1-A PASS, 검증 요약(R8·R9·회귀 2308), L-FEE-1~3, 전제 문서 9·10절, 출시 노트 |
 
 ## 8. 관련 문서
 
