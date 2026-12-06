@@ -1,0 +1,336 @@
+// G마켓 실제 장바구니 가져오기 재개(사용자 승인 규칙, 2026-12-06) — 실제 장바구니 읽기 전용 진단(gm-diag-1·2) 구조를 반영한 합성 DOM 시험.
+//  규칙 1: dl.unit--item 줄마다 품목 1(옵션 줄 = 별도 품목, origin.variant = 옵션 글자, 같은 코드+옵션은 occ), origin.line null.
+//  규칙 2: 할인 전 가격(deletion)·쿠폰 금액은 쓰지 않는다. 후보 가격 0·2개 이상 → 그 줄 unread. 줄 금액(합계)은 그대로 저장.
+//  규칙 3: 배송 그룹 = li.cart--basket 하나, 금액은 footer div.cart--basket--total 배송비 블록만. 무료 → 품목 없음. 모호·불일치 → unknown(0원 무료 확정 금지).
+//  규칙 4: buybox 존재만으로 거부하지 않음(장바구니 제어가 든 buybox 만 그 주문 unread). 규칙 5: 체크 해제 → selected:false, 판매 종료 → excluded,
+//   알 수 없는 case_·수량·품명·코드·경로 밖 → unread(complete:false).
+//  상품명·코드·가격은 합성값. 실제 팝업(popup.js) → background 조정자 → 편집기·Excel 경로는 E2E 시험(GMR-E*)에서 함께 확인한다.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { extract, shippingOf, productsOf } = require('./helpers/dom');
+const { createStorage, openPopup, openEditor, waitFor } = require('./helpers/editor-page');
+const { standardCart, standardBaskets, page, P, GM_URL, row } = require('./helpers/gmarket-real-cart');
+
+const e = html => extract(html, { url: GM_URL });
+const memberOf = spec => `goodscode:${spec.code}|${spec.opts ? spec.opts.map(([n, v]) => (n === null ? v : `${n}: ${v}`)).join(' / ') : '-'}|-`;
+const sellerOf = specs => `basket-members:${JSON.stringify(specs.map(memberOf).sort())}`;
+const shipAmounts = result => shippingOf(result).map(item => [item.shipping.status, item.totalPrice]);
+const shipOfSpecs = (result, specs) => shippingOf(result).filter(item => item.shipping.group.seller === sellerOf(specs));
+const BASKETS = [[P.g1r, P.g1b, P.g1g], [P.g2a, P.g2b], [P.g3], [P.g4], [P.g5]];
+
+// ---------------------------------------------------------------- 1. 정상 판독
+test('GMR-1 정상: 묶음 5·상품 5·줄 8 → 품목 8(옵션 줄 별도), 할인가 사용(할인 전 금액 미사용), 수량 2 이상 줄 합계 그대로, complete:true', () => {
+  const result = e(standardCart());
+  const products = productsOf(result);
+  assert.equal(result.coverage.complete, true, JSON.stringify(result.coverage.unread));
+  assert.deepEqual(result.coverage.unread, []);
+  assert.equal(result.coverage.rowEvidence, 'quantity-controls');
+  assert.equal(products.length, 8, '품목 수(옵션 줄마다 1)');
+  const expect = [
+    ['1001', '색상: 빨강', 1, 3500], ['1001', '색상: 파랑', 1, 5000], ['1001', '색상: 초록', 1, 5800],
+    ['1002', '규격: A4', 2, 11600], ['1002', '규격: A5', 2, 11600], ['1003', '평량: 80g', 7, 46200],
+    ['1004', '', 3, 15460], ['1005', '폭: 18mm', 5, 9890]
+  ];
+  assert.deepEqual(products.map(item => [item.origin.product.replace('goodscode:', ''), item.origin.variant, item.quantity, item.totalPrice]), expect);
+  for (const item of products) {
+    assert.equal(item.selected, true);
+    assert.equal(item.source, 'G마켓');
+    assert.match(item.name, /^\[합성\] /);
+    assert.equal(item.origin.line, null, 'origin.line 은 null(dd id 승격 금지)');
+    assert.equal(item.origin.productEvidence, 'goodscode');
+    assert.equal(item.origin.confidence, 'high');
+    assert.equal(item.origin.occ, 1);
+    assert.deepEqual(item.extracted, { name: item.name, quantity: item.quantity, quantityStatus: '', totalPrice: item.totalPrice });
+    assert.equal(item.optionText || '', item.origin.variant);
+  }
+  // 할인 전 가격·쿠폰 금액·묶음 합계 금액은 어떤 품목에도 들어가지 않는다
+  for (const amount of [18180, 10750, 1000, 14300, 23200, 17800, 26700, 18460, 13190]) assert.ok(!products.some(item => item.totalPrice === amount), `${amount} 혼입`);
+  // 15,460 은 3 으로 나누어떨어지지 않는다 — 총금액은 그대로, 단가는 기존 반올림 동작
+  const glue = products.find(item => item.origin.product === 'goodscode:1004');
+  assert.deepEqual([glue.totalPrice, glue.quantity, glue.unitPrice], [15460, 3, 5153]);
+  // 같은 상품의 서로 다른 옵션 줄은 서로 다른 품목(variant), 같은 코드+같은 옵션 줄은 occ 로 구분
+  assert.equal(new Set(products.filter(item => item.origin.product === 'goodscode:1001').map(item => item.origin.variant)).size, 3);
+  const twin = e(standardCart({ 1: { orders: [{ rows: [P.g2a, P.g2a] }] } }));
+  assert.deepEqual(productsOf(twin).filter(item => item.origin.product === 'goodscode:1002').map(item => item.origin.occ), [1, 2]);
+  assert.equal(twin.coverage.complete, true);
+});
+
+test('GMR-2 배송비: 묶음마다 그룹 1, footer 금액만 — 3,500·3,500·(무료 → 행 없음)·3,000·3,300 정확히 4행(본문 안내 이중 계산 없음), 합계 = 주문금액 122,350', () => {
+  const result = e(standardCart());
+  const ships = shippingOf(result);
+  assert.deepEqual(shipAmounts(result), [['paid', 3500], ['paid', 3500], ['paid', 3000], ['paid', 3300]]);
+  assert.equal(ships.length, 4, '배송비 행 중복');
+  for (const [index, specs] of BASKETS.entries()) {
+    const own = shipOfSpecs(result, specs);
+    assert.equal(own.length, index === 2 ? 0 : 1, `묶음 ${index + 1} 배송비 행 수`);
+    if (!own.length) continue;
+    const g = own[0].shipping.group;
+    assert.deepEqual({ ...g, members: undefined }, { v: 1, mall: 'G마켓', seller: sellerOf(specs), sellerEvidence: 'basket-members', members: undefined, memberEvidence: 'basket' });
+    assert.deepEqual(g.members, specs.map(memberOf).sort());
+    assert.equal(own[0].sellerKey, own[0].shipping.sellerKey);
+    // 묶음 상품의 sellerKey = 그 묶음 배송비 행의 sellerKey (편집기 관련 상품 표시)
+    const members = productsOf(result).filter(item => specs.some(spec => memberOf(spec) === `${item.origin.product}|${item.origin.variant || '-'}|-`));
+    assert.ok(members.every(item => item.sellerKey === own[0].sellerKey));
+    assert.equal(own[0].selected, true);
+  }
+  const free = result.shippingGroups.find(g => g.status === 'free');
+  assert.ok(free, '무료 묶음 그룹 요약');
+  const total = result.items.reduce((sum, item) => sum + item.totalPrice, 0);
+  assert.equal(total, 122350, '상품 합계 + 배송비 = 묶음 주문금액 합');
+  assert.equal(shippingOf(result).reduce((sum, item) => sum + item.totalPrice, 0), 13300);
+  assert.equal(result.coverage.complete, true);
+  // 새 배송비 행은 v1.1.2 배송비 행으로 오인되지 않는다(키 9개 형태 아님)
+  const { loadUtils } = require('./helpers/dom');
+  const U = loadUtils();
+  assert.ok(ships.every(item => U.isLegacyShippingRow(item) === false && U.isShipping(item) === true));
+});
+
+// ---------------------------------------------------------------- 2. 배송비 미확인
+test('GMR-3 배송비 미확인: footer 배송비 블록 없음·2개·본문 안내와 불일치·안내 2개·0원·다른 글자·금액 2개 → 그 묶음만 unknown(0원), 다른 묶음 그대로', () => {
+  const cases = [
+    ['footer 블록 없음', { fee: { kind: 'none' }, info: null }],
+    ['footer 블록 2개', { extraDelivery: { kind: 'paid', amount: 3000 } }],
+    ['본문 안내 금액 불일치', { info: 3000 }],
+    ['본문 안내 2개', { extraInfo: 3000 }],
+    ['ul.order--list 2개(독립 배송 그룹)', { extraList: [{ rows: [{ ...P.g5, code: '1099', name: '[합성] 지우개' }] }] }],
+    ['0원 표시(무료 단정 금지)', { fee: { kind: 'paid', amount: 0 }, info: null }],
+    ['배송비 블록에 조건 글자', { fee: { html: '<div class="c3 delivery"><span class="label">배송비</span><span class="format-price"><span class="box__format-amount"><strong class="text__value">3,300</strong><span class="text__unit">원</span></span></span><em>3만원 이상 무료</em></div>' } }],
+    ['라벨이 배송비 아님', { fee: { html: '<div class="c3 delivery"><span class="label">결제금액</span><span class="format-price"><span class="box__format-amount"><strong class="text__value">3,300</strong><span class="text__unit">원</span></span></span></div>' } }],
+    ['단위 없음', { fee: { html: '<div class="c3 delivery"><span class="label">배송비</span><span class="format-price"><span class="box__format-amount"><strong class="text__value">3,300</strong></span></span></div>' } }],
+    ['무료와 금액 함께', { fee: { html: '<div class="c3 delivery"><span class="label">배송비</span><strong class="price free">무료</strong><span class="format-price"><span class="box__format-amount"><strong class="text__value">3,300</strong><span class="text__unit">원</span></span></span></div>' } }]
+  ];
+  for (const [label, patch] of cases) {
+    const result = e(standardCart({ 4: patch }, { summary: null }));
+    const extra = label.startsWith('ul.order--list') ? [P.g5, { ...P.g5, code: '1099', name: '[합성] 지우개' }] : [P.g5];
+    const own = shipOfSpecs(result, extra);
+    assert.equal(own.length, 1, `${label}: 배송비 행 수 ${JSON.stringify(shippingOf(result).map(s => s.shipping.group.seller))}`);
+    assert.deepEqual([own[0].shipping.status, own[0].totalPrice], ['unknown', 0], `${label}: unknown 아님 ${own[0].shipping.evidence}`);
+    assert.deepEqual(shipAmounts(result).slice(0, 3), [['paid', 3500], ['paid', 3500], ['paid', 3000]], `${label}: 다른 묶음 영향`);
+    assert.equal(result.coverage.complete, true, `${label}: 배송비 미확인은 상품 판독 완전성과 별개`);
+  }
+  // 무료 묶음의 본문에 유료 금액 안내가 있으면 불일치 → unknown(무료 확정 금지)
+  const freeMismatch = e(standardCart({ 2: { info: 2500 } }, { summary: null }));
+  assert.deepEqual(shipOfSpecs(freeMismatch, [P.g3]).map(s => [s.shipping.status, s.totalPrice]), [['unknown', 0]]);
+});
+
+test('GMR-3b 주문 요약 배송비 대조: 모두 선택 + 묶음 배송비 모두 확인일 때 유료 합계 ≠ 요약 → G마켓 배송비 전부 unknown, 같으면·요약 없음·체크 해제 있으면 대조하지 않음', () => {
+  const mismatch = e(standardCart({}, { summary: '12,300원' }));
+  assert.ok(shippingOf(mismatch).length === 5 && shippingOf(mismatch).every(s => s.shipping.status === 'unknown' && s.totalPrice === 0), JSON.stringify(shipAmounts(mismatch)));
+  assert.equal(mismatch.coverage.complete, true);
+  assert.deepEqual(shipAmounts(e(standardCart({}, { summary: '13,300원' }))), [['paid', 3500], ['paid', 3500], ['paid', 3000], ['paid', 3300]]);
+  assert.deepEqual(shipAmounts(e(standardCart({}, { summary: null }))), [['paid', 3500], ['paid', 3500], ['paid', 3000], ['paid', 3300]]);
+  const unchecked = e(standardCart({ 0: { orders: [{ rows: [P.g1r, P.g1b, P.g1g], checked: false }] } }, { summary: '9,800원' }));
+  assert.deepEqual(shipAmounts(unchecked), [['paid', 3500], ['paid', 3500], ['paid', 3000], ['paid', 3300]], '체크 해제가 있으면 요약 대조 생략');
+});
+
+// ---------------------------------------------------------------- 3. buybox·선택·판매 종료
+test('GMR-4 buybox: 무해한 buybox 는 무시(상품으로 읽지 않음, complete:true), 장바구니 제어가 든 buybox → 그 주문 항목 unread(complete:false)', () => {
+  const harmless = e(standardCart({ 3: { orders: [{ rows: [P.g4], buybox: true }] } }));
+  assert.equal(harmless.coverage.complete, true, JSON.stringify(harmless.coverage.unread));
+  assert.equal(productsOf(harmless).length, 8);
+  assert.ok(!productsOf(harmless).some(item => item.totalPrice === 500));
+  assert.deepEqual(shipAmounts(harmless), [['paid', 3500], ['paid', 3500], ['paid', 3000], ['paid', 3300]]);
+  const controls = e(standardCart({ 3: { orders: [{ rows: [P.g4], buybox: 'controls' }] } }));
+  assert.equal(controls.coverage.complete, false);
+  assert.ok(controls.coverage.unread.some(u => /buybox/.test(u.reason)), JSON.stringify(controls.coverage.unread));
+  assert.ok(!productsOf(controls).some(item => item.origin.product === 'goodscode:1004'), '제어 buybox 주문의 줄을 품목으로 만듦');
+  const withLink = e(standardCart({ 3: { orders: [{ rows: [P.g4], buybox: '<div class="section box__buybox"><a href="https://item.gmarket.co.kr/Item?goodscode=9999">[합성] 다른 상품</a></div>' }] } }));
+  assert.equal(withLink.coverage.complete, false, '상품 코드 링크가 든 buybox');
+});
+
+test('GMR-5 체크 해제 항목 → 그 줄 품목 selected:false(삭제하지 않음), 묶음 전체 해제면 배송비 행도 selected:false, complete:true', () => {
+  const result = e(standardCart({ 1: { orders: [{ rows: [P.g2a, P.g2b], checked: false }] } }));
+  assert.equal(result.coverage.complete, true);
+  const g2 = productsOf(result).filter(item => item.origin.product === 'goodscode:1002');
+  assert.deepEqual(g2.map(item => item.selected), [false, false]);
+  assert.equal(productsOf(result).filter(item => item.selected).length, 6);
+  assert.equal(shipOfSpecs(result, [P.g2a, P.g2b])[0].selected, false);
+  assert.deepEqual(result.coverage.products.filter(p => !p.selected).length, 2);
+});
+
+test('GMR-6 판매 종료 줄(case_soldout·item_soldout) → 품목 아님, coverage.excluded 기록, 나머지 줄 정상(complete:true)', () => {
+  const result = e(standardCart({ 0: { orders: [{ rows: [P.g1r, P.g1b, P.g1g, { ...P.g1r, opts: [['색상', '검정']], soldout: true }] }] } }));
+  assert.equal(result.coverage.complete, true, JSON.stringify(result.coverage.unread));
+  assert.equal(productsOf(result).length, 8);
+  assert.deepEqual(result.coverage.excluded, [{ reason: 'soldout' }]);
+  assert.ok(!productsOf(result).some(item => item.origin.variant === '색상: 검정'));
+  assert.deepEqual(shipOfSpecs(result, [P.g1r, P.g1b, P.g1g]).map(s => s.totalPrice), [3500], '판매 종료 줄은 배송 그룹 구성에 넣지 않음');
+});
+
+// ---------------------------------------------------------------- 4. 판독 불가(fail-closed)
+test('GMR-7 판독 불가 → complete:false: 알 수 없는 case_·수량 글자/0/빈 값/숨은 입력·가격 모호/없음·품명/코드 없음·경로 밖 줄·줄 밖 수량 입력란·숨은 줄·줄 안 체크박스', () => {
+  const ambiguous = '<div class="section item_price"><span class="format-price"><span class="box__format-amount"><strong class="text__value">9,890</strong><span class="text__unit">원</span></span></span><span class="format-price"><span class="box__format-amount"><strong class="text__value">10,750</strong><span class="text__unit">원</span></span></span></div>';
+  const outsidePrice = '<div class="section item_price"><span class="format-price"><span class="box__format-amount"><strong class="text__value">9,890</strong><span class="text__unit">원</span></span></span></div><div class="section item_benefit"><strong class="text__value">500</strong></div>';
+  const rowCases = [
+    ['알 수 없는 case_ 토큰', { cls: 'case_limited' }],
+    ['수량 글자', { qtyValue: 'abc' }], ['수량 0', { qtyValue: '0' }], ['수량 빈 값', { qtyValue: '' }], ['수량 소수', { qtyValue: '1.5' }],
+    ['가격 후보 2개', { priceHtml: ambiguous }], ['가격 없음', { priceHtml: '<div class="section item_price"></div>' }],
+    ['가격 영역 밖 금액', { priceHtml: outsidePrice }], ['할인 전 가격만', { priceHtml: '<div class="section item_price"><span class="format-price" role="deletion"><span class="box__format-amount"><strong class="text__value">10,750</strong><span class="text__unit">원</span></span></span></div>' }],
+    ['품명 없음', { noName: true }], ['상품 코드 링크 없음', { noLink: true }],
+    ['숨은 줄', { hidden: true }], ['줄 안 체크박스', { extra: '<input type="checkbox" checked>' }],
+    ['수량 입력란 2개', { extra: '<input class="item_qty_count" type="text" value="5">' }]
+  ];
+  for (const [label, patch] of rowCases) {
+    const result = e(standardCart({ 4: { orders: [{ rows: [{ ...P.g5, ...patch }] }] } }));
+    assert.equal(result.coverage.complete, false, `${label}: 완전 판독 허용`);
+    assert.ok(result.coverage.unread.length > 0, `${label}: unread 없음`);
+    assert.ok(!productsOf(result).some(item => item.origin.product === 'goodscode:1005'), `${label}: 판독 실패 줄이 품목이 됨`);
+  }
+  const structural = [
+    ['줄 밖 수량 입력란', standardCart({}, { outside: '<div><input class="item_qty_count" value="1"></div>' })],
+    ['경로 밖 줄', standardCart({}, { outside: `<div class="other">${row({ ...P.g5, code: '1098' })}</div>` })],
+    ['범위 안 알 수 없는 영역의 상품 링크', standardCart({}, { scopeExtra: '<li class="unknown"><a href="https://item.gmarket.co.kr/Item?goodscode=1097">[합성] 숨은 상품</a></li>' })],
+    ['장바구니 범위 2개', standardCart().replace('</body>', '<div><ol class="basket_list_group"></ol></div></body>')],
+    ['묶음 본문 없음', page({ baskets: standardBaskets() }).replace('<div class="cart--basket_body">', '<div class="cart--basket_main">')],
+    ['div.item 2개인 주문 항목', standardCart({ 4: { orders: [{ rows: [P.g5], orderExtra: '<div class="item"><div class="item_info"></div></div>' }] } })]
+  ];
+  for (const [label, html] of structural) {
+    const result = e(html);
+    assert.equal(result.coverage.complete, false, `${label}: 완전 판독 허용`);
+    assert.ok(result.coverage.unread.length > 0, `${label}: unread 없음`);
+  }
+  // 장바구니 범위 밖의 추천 상품 링크(수량 입력란 없음)는 읽지 않고 막지도 않는다
+  assert.equal(e(standardCart()).coverage.complete, true);
+});
+
+test('GMR-8 extract() 는 동기 함수, matches 유지, 이전 합성 구조(장바구니 범위 표지 없음)는 기존 판독 경로 그대로', () => {
+  const { loadPage } = require('./helpers/dom');
+  const window = loadPage(standardCart(), { url: GM_URL });
+  const extractor = window.ShopExtractors.gmarket;
+  assert.equal(extractor.matches('cart.gmarket.co.kr'), true);
+  assert.equal(extractor.matches('www.gmarket.com'), true);
+  assert.equal(extractor.matches('11st.co.kr'), false);
+  const out = extractor.extract();
+  assert.equal(typeof out?.then, 'undefined');
+  assert.equal(out.mall, 'G마켓');
+});
+
+// ---------------------------------------------------------------- 5. 실제 팝업 → 조정자 → 편집기·Excel
+const MALL = 'G마켓';
+const clone = value => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+const settle = storage => waitFor(() => storage.keys('draftOp:').length === 0, 8000);
+const itemOf = (storage, id) => clone((storage.data.draft?.items || []).find(item => item.id === id));
+const openS1 = storage => Object.entries(storage.data.draft?.openIdentityReviews || {}).map(([id, pointer]) => ({ id, pointer, detail: storage.data[`draftIdentityReview:${id}:${pointer?.gen}`] }));
+const s1Groups = storage => openS1(storage).flatMap(entry => (entry.detail.groups || [entry.detail]).map(group => ({ reviewId: entry.id, ...group })));
+const openConflictIds = storage => Object.keys(storage.data.draft?.openConflicts || {});
+const conflictRecords = storage => storage.keys('draftConflict:').map(key => storage.data[key]);
+const shipsOf = storage => (storage.data.draft.items || []).filter(item => item.source === MALL && item.shipping);
+const productsIn = storage => (storage.data.draft.items || []).filter(item => item.source === MALL && !item.shipping);
+const shipOfSeller = (storage, seller) => shipsOf(storage).filter(item => item.shipping?.group?.seller === seller);
+const snapshot = storage => (storage.data.draft.items || []).map(({ provenance, ...item }) => item).sort((a, b) => a.id.localeCompare(b.id));
+// 실제 팝업 화면(popup.html + popup.js)에서 가져오기 버튼을 눌러 저장까지 — 쇼핑몰 정책·요청 생성·조정자 경로 그대로
+async function popupImport(storage, html) {
+  const ex = e(html);
+  const popup = await openPopup(storage, { ok: true, ...ex }, { url: GM_URL });
+  const text = await popup.importCart(8000);
+  popup.close();
+  await settle(storage);
+  return { text, ex };
+}
+async function client(storage) { const popup = await openPopup(storage, { ok: true, mall: MALL, items: [] }, { url: GM_URL }); return popup.window.DraftStore; }
+async function submit(storage, DS, op) { const result = await DS.submit(op); await settle(storage); return clone(result); }
+async function edit(storage, DS, id, fields) {
+  const { provenance, ...item } = itemOf(storage, id);
+  const result = await submit(storage, DS, { type: 'patch', source: 'editor', changes: [{ id, baseRev: storage.data.draft.revs[id], item: { ...item, ...fields } }] });
+  assert.equal(result.status, 'applied', `전제: 편집 저장 ${JSON.stringify(result)}`);
+}
+const resolveS2 = (storage, DS, record, choices) => submit(storage, DS, { type: 'resolve', source: 'editor', conflictId: record.id, choices, seenGen: record.gen });
+async function fresh() {
+  const storage = createStorage({ draft: { items: [], updatedAt: '2026-12-06T00:00:00.000Z' } });
+  const { text } = await popupImport(storage, standardCart());
+  assert.match(text, /12개 품목을 저장했습니다/, `첫 가져오기 문구: ${text}`);
+  return { storage, DS: await client(storage) };
+}
+async function excel(storage) {
+  const editor = await openEditor(storage);
+  const grandTotal = editor.$('grandTotal').textContent;
+  const banner = editor.window.document.body.textContent.includes('G마켓 값 재확인');
+  editor.click(editor.$('exportBtn'));
+  await waitFor(() => editor.$('exportDialog').open || editor.calls.files.length > 0, 3000);
+  const dialog = editor.$('exportDialog').open ? editor.$('exportBody').textContent : '';
+  if (editor.$('exportDialog').open) editor.click(editor.$('exportAnyway'));
+  await waitFor(() => editor.calls.files.length > 0, 3000);
+  const files = editor.calls.files.slice();
+  editor.close();
+  return { files, grandTotal, dialog, banner };
+}
+
+test('GMR-E1 실제 팝업 가져오기: 상품 8 + 배송비 4 저장, 같은 장바구니 재가져오기 3회 — 중복·S1·S2 없음, 값·id 그대로; Excel 행·합계 = 편집기 합계(반올림 1원 경고)', async () => {
+  const { storage } = await fresh();
+  assert.equal(productsIn(storage).length, 8);
+  assert.deepEqual(shipsOf(storage).map(item => item.totalPrice).sort((a, b) => a - b), [3000, 3300, 3500, 3500]);
+  assert.equal(storage.data.draft.items.reduce((sum, item) => sum + item.totalPrice, 0), 122350);
+  const before = snapshot(storage);
+  for (const tag of ['again1', 'again2', 'again3']) {
+    const { text } = await popupImport(storage, standardCart());
+    assert.doesNotMatch(text, /저장되지 않음|적용하지 않았습니다|확인 필요/, `${tag}: ${text}`);
+    assert.deepEqual(s1Groups(storage), [], `${tag}: S1`);
+    assert.deepEqual(openConflictIds(storage), [], `${tag}: S2`);
+    assert.equal(productsIn(storage).length, 8, `${tag}: 상품 중복`);
+    assert.equal(shipsOf(storage).length, 4, `${tag}: 배송비 중복`);
+    const now = snapshot(storage);
+    assert.deepEqual(now.map(item => [item.id, item.name, item.optionText || '', item.quantity, item.totalPrice, item.selected]),
+      before.map(item => [item.id, item.name, item.optionText || '', item.quantity, item.totalPrice, item.selected]), `${tag}: 값 변경`);
+  }
+  const { files, grandTotal, dialog, banner } = await excel(storage);
+  assert.equal(files.length, 1, 'Excel 생성 안 됨');
+  assert.equal(grandTotal, '122,350원', '편집기 합계');
+  assert.match(dialog, /반올림/, '반올림 경고(15,460 ÷ 3)');
+  assert.equal(banner, true, '편집기의 기존 G마켓 값 재확인 표시는 그대로(변경 없음)');
+  const rows = files[0].rows.slice(1);
+  assert.equal(rows.length, 12, 'Excel 행: 상품 8 + 유료 배송비 4');
+  const excelTotal = rows.reduce((sum, r) => sum + r[3] * r[4], 0);
+  assert.equal(excelTotal, 122350 - 1, 'Excel 합계 = 편집기 합계 − 반올림 1원(5,153 × 3 = 15,459)');
+  assert.deepEqual(rows.filter(r => r[0] === '배송비').map(r => r[4]).sort((a, b) => a - b), [3000, 3300, 3500, 3500]);
+});
+
+test('GMR-E2 사용자 수정 보존: 상품 품명·총금액 수정은 재가져오기에서 유지(S1·S2 없음), 유료 배송비 수정은 첫 재가져오기 기준 없는 S2 1회 → [현재 목록 값] 뒤 S1·S2 없음·값 유지', async () => {
+  const { storage, DS } = await fresh();
+  const target = productsIn(storage).find(item => item.origin.product === 'goodscode:1001' && item.origin.variant === '색상: 파랑');
+  await edit(storage, DS, target.id, { name: '[합성] 색연필 세트(수정)', totalPrice: 4800 });
+  const [ship] = shipOfSeller(storage, sellerOf([P.g4]));
+  assert.equal(ship.totalPrice, 3000, '전제');
+  await edit(storage, DS, ship.id, { totalPrice: 2500, shipping: { ...ship.shipping, status: 'paid', confirmedByUser: true } });
+  await popupImport(storage, standardCart());
+  assert.deepEqual(s1Groups(storage), [], 'S1');
+  const records = conflictRecords(storage);
+  assert.equal(records.length, 1, `S2 기록 수 ${JSON.stringify(records.map(r => r.items.map(i => [i.itemId, Object.keys(i.fields)])))}`);
+  assert.equal(records[0].items.length, 1);
+  assert.equal(records[0].items[0].itemId, ship.id, '상품 수정은 S2 대상이 아님(사용자만 바꿈)');
+  assert.deepEqual(records[0].items[0].fields.totalPrice, { base: null, current: 2500, incoming: 3000 });
+  assert.deepEqual([itemOf(storage, target.id).name, itemOf(storage, target.id).totalPrice], ['[합성] 색연필 세트(수정)', 4800], '상품 사용자 값 덮어씀');
+  assert.equal(itemOf(storage, ship.id).totalPrice, 2500, '고르기 전 배송비 덮어씀');
+  assert.equal((await resolveS2(storage, DS, records[0], { [ship.id]: { totalPrice: 'current' } })).status, 'applied');
+  for (const tag of ['repeat1', 'repeat2']) {
+    await popupImport(storage, standardCart());
+    assert.deepEqual(s1Groups(storage), [], `${tag}: S1`);
+    assert.deepEqual(openConflictIds(storage), [], `${tag}: S2`);
+    assert.deepEqual([itemOf(storage, target.id).name, itemOf(storage, target.id).totalPrice], ['[합성] 색연필 세트(수정)', 4800], `${tag}: 상품 값`);
+    const after = itemOf(storage, ship.id);
+    assert.deepEqual([after.totalPrice, after.shipping.status, after.shipping.confirmedByUser], [2500, 'paid', true], `${tag}: 배송비 값`);
+    assert.equal(productsIn(storage).length, 8);
+    assert.equal(shipsOf(storage).length, 4, `${tag}: 배송비 중복`);
+  }
+  // 사용자 확인 값이 장바구니와 같으면 첫 재가져오기부터 S1·S2 없음(같은 묶음 표지·구성 → 자동 승계)
+  const ctx = await fresh();
+  const [shipB] = shipOfSeller(ctx.storage, sellerOf([P.g5]));
+  await edit(ctx.storage, ctx.DS, shipB.id, { shipping: { ...shipB.shipping, status: 'paid', confirmedByUser: true } });
+  await popupImport(ctx.storage, standardCart());
+  assert.deepEqual([s1Groups(ctx.storage), openConflictIds(ctx.storage)], [[], []]);
+  assert.equal(itemOf(ctx.storage, shipB.id).shipping.confirmedByUser, true);
+  assert.equal(shipsOf(ctx.storage).length, 4);
+});
+
+test('GMR-E3 체크 해제 재가져오기 → 그 품목 Excel 제외(삭제 없음), 다시 체크하면 복원; 판독 불완전 장바구니는 아무것도 적용하지 않음', async () => {
+  const { storage } = await fresh();
+  const target = productsIn(storage).find(item => item.origin.product === 'goodscode:1003');
+  await popupImport(storage, standardCart({ 2: { orders: [{ rows: [P.g3], checked: false }] } }));
+  assert.equal(itemOf(storage, target.id).excluded?.reason, 'unchecked');
+  assert.deepEqual(s1Groups(storage), []);
+  await popupImport(storage, standardCart());
+  assert.equal(itemOf(storage, target.id).excluded, undefined, '복원 실패');
+  const before = snapshot(storage);
+  const { text } = await popupImport(storage, standardCart({ 4: { orders: [{ rows: [{ ...P.g5, qtyValue: 'abc' }] }] } }));
+  assert.match(text, /일부를 읽지 못해 적용하지 않았습니다/, text);
+  assert.deepEqual(snapshot(storage), before, '불완전 판독인데 목록 변경');
+});
