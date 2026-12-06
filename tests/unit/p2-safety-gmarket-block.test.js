@@ -347,7 +347,11 @@ test('P2 안전 정책 경고: 출처가 G마켓인 기존 행에만 행별 재�
   assert.equal(notice.hidden, false);
   const text = notice.textContent;
   assert.match(text, /G마켓에서 가져온 행 2개/);
-  for (const word of [/할인 적용 금액/, /옵션/, /품목 수/, /G마켓 장바구니 또는 주문 내역/, /일시 중단/]) assert.match(text, word);
+  // P0-4(L-GM-P03-2): G마켓 재개 — '일시 중단' 문구 대신 현재 가져오기 상태(실제 장바구니 구조만 판독)와 이전 버전 행 재확인 경고를 구분해 안내
+  for (const word of [/할인 적용 금액/, /옵션/, /품목 수/, /G마켓 장바구니 또는 주문 내역/]) assert.match(text, word);
+  assert.doesNotMatch(text, /일시 중단/, '편집기 안내에 일시 중단 문구 잔존');
+  assert.match(text, /G마켓 가져오기는 확인된 실제 장바구니 구조만 읽습니다/, '현재 가져오기 상태 안내 없음');
+  assert.match(text, /이전 버전(v1.1.2 이하)에서 가져온 G마켓 행/, '이전 버전 행 경고 구분 없음');
   assert.match(text, /이미 만든 Excel 파일에는 출처 정보가 없/, '기존 Excel 파일 별도 대조 안내 없음');
   assert.match(text, /복원할 수 없습니다/, '옵션 복원 불가 한계 안내 없음');
   page.close();

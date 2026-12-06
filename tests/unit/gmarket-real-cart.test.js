@@ -410,6 +410,74 @@ test('GMR-7b 상품 가격·수량·체크박스 표시 검증(M-GM-P0-1): 단�
   assert.equal(e(standardCart()).coverage.complete, true);
 });
 
+// ---- P0-4(Codex P0-3 재검증 M-GM-P03-1·L-GM-P03-1): 가격 전용 엄격 표시 판정·단위 바로 다음 형제 --------------------
+//  가격 strong·'원' 단위·그 조상(div.section.item_price 까지)에만 opacity 0·content-visibility:hidden·명확한 0×0 clipping 을 추가로 거부한다.
+//  체크박스·수량칸에는 적용하지 않는다(커스텀 체크박스 opacity 0 허용). 실제 Chrome geometry(getClientRects) 판정은 미적용 — jsdom 은 레이아웃이 없다.
+const AMT = (inner, { box = '', sec = '' } = {}) => PRICE(`<span class="format-price"><span class="box__format-amount"${box ? ` style="${box}"` : ''}>${inner}</span></span>`, sec ? ` style="${sec}"` : '');
+const WON = (style = '') => `<span class="text__unit"${style ? ` style="${style}"` : ''}>원</span>`;
+const VAL = (style = '') => `<strong class="text__value"${style ? ` style="${style}"` : ''}>9,890</strong>`;
+const okRow = (result, label) => {
+  assert.equal(result.coverage.complete, true, `${label}: 정상 표시인데 판독 불가`);
+  const item = productsOf(result).find(it => it.origin.product === 'goodscode:1005');
+  assert.ok(item, `${label}: 품목 없음`);
+  return item;
+};
+const badRow = (result, label) => {
+  assert.equal(result.coverage.complete, false, `${label}: 완전 판독 허용`);
+  assert.ok(!productsOf(result).some(item => item.origin.product === 'goodscode:1005'), `${label}: 판독 실패 줄이 품목이 됨`);
+};
+const g5 = patch => e(standardCart({ 4: { orders: [{ rows: [{ ...P.g5, ...patch }] }] } }));
+test('GMR-7c 가격 전용 엄격 표시 판정(M-GM-P03-1): 후보·단위·조상 opacity 0, content-visibility:hidden, 0×0+overflow 숨김, clip-path 0 크기 → unread; 정상·반투명 가격과 opacity 0 커스텀 체크박스·수량칸은 통과', () => {
+  const hidden = [
+    ['후보 strong opacity:0', AMT(VAL('opacity:0') + WON())],
+    ['후보 strong opacity:0.0', AMT(VAL('opacity:0.0') + WON())],
+    ['단위 opacity:0', AMT(VAL() + WON('opacity:0'))],
+    ['금액 상자(조상) opacity:0', AMT(VAL() + WON(), { box: 'opacity:0' })],
+    ['가격 영역(조상) opacity:0', AMT(VAL() + WON(), { sec: 'opacity:0' })],
+    ['할인가 상자 opacity:0', PRICE(`<span class="format-price" role="deletion"><span class="box__format-amount"><strong class="text__value">10,750</strong><span class="text__unit">원</span></span></span><span class="box__sale-amount" role="insertion" style="opacity:0"><strong class="text__value">9,890</strong><span class="text__unit">원</span></span>`)],
+    ['후보 content-visibility:hidden', AMT(VAL('content-visibility:hidden') + WON())],
+    ['조상 content-visibility:hidden', AMT(VAL() + WON(), { box: 'content-visibility:hidden' })],
+    ['금액 상자 width:0;height:0;overflow:hidden', AMT(VAL() + WON(), { box: 'width:0;height:0;overflow:hidden' })],
+    ['후보 width:0;height:0;overflow:clip', AMT(VAL('width:0;height:0;overflow:clip') + WON())],
+    ['가격 영역 clip-path:inset(50%)', AMT(VAL() + WON(), { sec: 'clip-path:inset(50%)' })]
+  ];
+  for (const [label, priceHtml] of hidden) badRow(g5({ priceHtml }), label);
+  // 과잉 거부 금지: 정상 구조, 반투명(opacity 0.5), 0 크기이지만 overflow 숨김 없음, overflow 숨김이지만 크기 있음
+  okRow(g5({}), '정상 할인가');
+  assert.equal(okRow(g5({ priceHtml: AMT(VAL() + WON()) }), '정상 정가').totalPrice, 9890);
+  assert.equal(okRow(g5({ priceHtml: AMT(VAL('opacity:0.5') + WON()) }), '반투명 가격').totalPrice, 9890);
+  okRow(g5({ priceHtml: AMT(VAL() + WON(), { box: 'width:0;height:0' }) }), '0 크기·overflow visible');
+  okRow(g5({ priceHtml: AMT(VAL() + WON(), { box: 'overflow:hidden' }) }), 'overflow 숨김·크기 있음');
+  // 체크박스·수량칸에는 opacity·geometry 판정을 적용하지 않는다(커스텀 체크박스)
+  const html = standardCart();
+  const lastBox = /(<input type="checkbox" class="input__checkbox")( checked>)(?![\s\S]*<input type="checkbox" class="input__checkbox")/;
+  for (const [label, changed] of [
+    ['체크박스 opacity:0(커스텀 체크박스)', html.replace(lastBox, '$1 style="opacity:0;position:absolute;width:0;height:0;overflow:hidden"$2')],
+    ['수량칸 opacity:0', html.replace('value="5">', 'value="5" style="opacity:0">')]
+  ]) {
+    assert.notEqual(changed, html, `${label}: 변형 실패`);
+    const item = okRow(e(changed), label);
+    assert.equal(item.selected, true);
+    assert.equal(item.quantity, 5);
+  }
+});
+
+test('GMR-7d 단위 결속(L-GM-P03-1): 원 단위는 가격 strong 의 바로 다음 요소 형제 span.text__unit 이어야 한다 — 앞에 있음·사이에 다른 요소·하위 wrapper 안 → unread, 실제 진단 구조는 통과', () => {
+  const cases = [
+    ['단위가 앞에 있음(정가)', AMT(WON() + VAL())],
+    ['사이에 다른 요소(정가)', AMT(VAL() + '<span class="text__sep"></span>' + WON())],
+    ['단위가 하위 wrapper 안(정가)', AMT(VAL() + `<span class="box__unit">${WON()}</span>`)],
+    ['단위가 앞에 있음(할인가)', PRICE(`<span class="box__sale-amount" role="insertion">${WON()}${VAL()}</span>`)],
+    ['사이에 다른 요소(할인가)', PRICE(`<span class="box__sale-amount" role="insertion">${VAL()}<em></em>${WON()}</span>`)],
+    ['단위가 하위 wrapper 안(할인가)', PRICE(`<span class="box__sale-amount" role="insertion">${VAL()}<span>${WON()}</span></span>`)]
+  ];
+  for (const [label, priceHtml] of cases) badRow(g5({ priceHtml }), label);
+  // 실제 진단 구조(strong.text__value 바로 뒤 span.text__unit): 정가·할인가 모두 통과
+  assert.equal(okRow(g5({ priceHtml: AMT(VAL() + WON()) }), '진단 정가 구조').totalPrice, 9890);
+  assert.equal(okRow(g5({ priceHtml: PRICE(`<span class="box__sale-amount" role="insertion">${VAL()}${WON()}</span>`) }), '진단 할인가 구조').totalPrice, 9890);
+  assert.equal(okRow(g5({ priceHtml: AMT(`${VAL()}\n  ${WON()}`) }), '사이에 공백 글자만').totalPrice, 9890);
+});
+
 test('GMR-9 C-1 Excel 분할: G마켓 상품의 총금액이 수량으로 나누어떨어지지 않을 때만 2행 [(q−r)개×u]+[r개×(u+1)] — 수량합·금액합 정확, 5열 불변; 11번가·직접 추가·배송비·나누어떨어지는 G마켓은 그대로', () => {
   const U = loadUtils();
   const base = { selected: true, name: '[합성] 물풀', option: 'EA', url: '' };
