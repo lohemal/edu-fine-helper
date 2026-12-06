@@ -850,10 +850,42 @@
   };
   // P0-4(M-GM-P03-1): 가격 전용 엄격 표시 판정 — 가격 strong·'원' 단위·그 조상(stop 직전까지)에만 쓴다(체크박스·수량칸은 rcShown 그대로).
   //  rcShown 조건 + 계산 스타일 opacity ≤ 0, content-visibility:hidden, 명확한 0×0 clipping
-  //  (width·height 0px 이면서 overflow hidden/clip, clip-path inset(50% 이상)·circle(0), clip rect 0 크기). 판정 가능한 스타일 범위만 —
+  //  (width·height 0px 이면서 overflow hidden/clip, clip rect 0 크기). 판정 가능한 스타일 범위만 —
   //  실제 레이아웃 geometry(getClientRects·0×0 rect)는 쓰지 않는다(레이아웃 없는 환경과 구분할 확실한 근거가 없어 미적용).
+  //  P0-5(M-GM-P04-1, 사용자 고정 허용 범위): clip-path·filter 는 none(빈 값) 이외 거부, transform 은 rcTransformOk, scale 속성은 rcScaleOk.
   const RC_ZERO_CLIP = /^rect\(\s*(0(px)?\s*,?\s*){4}\)$/;
-  const RC_ZERO_CLIP_PATH = /^inset\(\s*([5-9]\d|100)(\.\d+)?%\s*\)$|^circle\(\s*0(px|%)?(\s|\))/;
+  const rcNone = value => value === '' || value === 'none';
+  const rcNum = text => (/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?%?$/i.test(text) ? Number.parseFloat(text) : Number.NaN);
+  const rcScaleArgsOk = args => args.length > 0 && args.every(arg => { const n = rcNum(arg); return Number.isFinite(n) && n !== 0; });
+  // transform: none·빈 값 허용. matrix(6)·matrix3d(16) 는 2D 부분 행렬식 0 이면 거부(Chrome 계산 형식). 원문 함수 목록(jsdom)은 함수 단위로 —
+  //  translate 계열 허용, scale 계열은 0(0%)·파싱 실패 거부, 그 밖(rotate·skew 등)·파싱 실패는 해석 불가로 거부. 하나라도 거부면 거부.
+  const rcTransformOk = value => {
+    if (rcNone(value)) return true;
+    const re = /\s*([a-zA-Z0-9]+)\(([^()]*)\)\s*/y;
+    let index = 0;
+    let count = 0;
+    while (index < value.length) {
+      re.lastIndex = index;
+      const m = re.exec(value);
+      if (!m) return false;
+      index = re.lastIndex;
+      count += 1;
+      const name = m[1].toLowerCase();
+      const args = m[2].split(/[\s,]+/).filter(Boolean);
+      if (name === 'matrix' || name === 'matrix3d') {
+        const nums = args.map(rcNum);
+        if (nums.length !== (name === 'matrix' ? 6 : 16) || nums.some(n => !Number.isFinite(n)) || args.some(arg => arg.endsWith('%'))) return false;
+        const [a, b, c, d] = name === 'matrix' ? nums : [nums[0], nums[1], nums[4], nums[5]];
+        if (a * d - b * c === 0) return false;
+      } else if (/^translate(x|y|z|3d)?$/.test(name)) {
+        if (!args.length) return false;
+      } else if (/^scale(x|y|3d)?$/.test(name)) {
+        if (!rcScaleArgsOk(args)) return false;
+      } else return false;
+    }
+    return count > 0;
+  };
+  const rcScaleOk = value => rcNone(value) || rcScaleArgsOk(value.split(/\s+/).filter(Boolean));
   const rcPriceShown = (element, stop) => {
     if (!rcShown(element, stop)) return false;
     for (let node = element; node && node.nodeType === 1 && node !== stop; node = node.parentElement) {
@@ -864,7 +896,11 @@
       const overflow = String(style.overflow || '').trim().split(/\s+/);
       if (style.width === '0px' && style.height === '0px' && overflow.length && overflow.every(value => value === 'hidden' || value === 'clip')) return false;
       const clipPath = String((typeof style.getPropertyValue === 'function' ? style.getPropertyValue('clip-path') : '') || style.clipPath || '').trim();
-      if (RC_ZERO_CLIP_PATH.test(clipPath)) return false;
+      if (!rcNone(clipPath)) return false;
+      const prop = name => String((typeof style.getPropertyValue === 'function' ? style.getPropertyValue(name) : '') || style[name] || '').trim();
+      if (!rcNone(prop('filter'))) return false;
+      if (!rcTransformOk(prop('transform'))) return false;
+      if (!rcScaleOk(prop('scale'))) return false;
       if (RC_ZERO_CLIP.test(String(style.clip || '').trim())) return false;
     }
     return true;
