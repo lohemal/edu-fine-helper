@@ -1,0 +1,42 @@
+name: 이용 허락 문의
+description: LICENSE.md에서 허용하지 않은 이용(수정·재배포·별도 빌드 등)에 대한 허락을 요청합니다.
+title: "[이용 허락 문의] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이 소프트웨어는 VERIO Company가 모든 권리를 보유합니다. 허용 범위는 [LICENSE.md](https://github.com/lohemal/edu-fine-helper/blob/HEAD/LICENSE.md)를 먼저 확인해 주세요.
+        공식 배포 ZIP을 내려받아 개인·소속 조직의 내부 업무에 쓰는 것은 별도 문의 없이 가능합니다.
+
+        **이 게시판은 누구나 볼 수 있습니다.** 연락처, 개인정보, 기관 내부 문서, 계약·금액 정보는 올리지 마세요.
+        필요한 경우 저작권자가 비공개 연락 방법을 안내합니다.
+        외부 Pull Request(코드 기여)는 받지 않습니다.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 요청하는 이용
+      multiple: true
+      options:
+        - 같은 조직 안에서 공식 ZIP 전달
+        - 소스 수정·별도 빌드
+        - 재배포·게시
+        - 유료 제품·서비스 포함
+        - 기타
+    validations:
+      required: true
+  - type: textarea
+    id: purpose
+    attributes:
+      label: 이용 목적과 범위
+      description: 기관명이나 개인정보 없이 목적·대상 규모·기간 정도만 적어 주세요.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 확인
+      options:
+        - label: 연락처·개인정보·기관 내부 문서·계약 정보를 넣지 않았습니다.
+          required: true
+        - label: 허락은 VERIO Company가 명시적으로 승인한 경우에만 유효함을 이해했습니다.
+          required: true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 보안 취약점 신고
+    url: https://github.com/lohemal/edu-fine-helper/security/policy
+    about: 보안 문제는 공개 Issue에 쓰지 말고 SECURITY.md의 방법으로 신고해 주세요.
+  - name: 이용 조건(LICENSE.md)
+    url: https://github.com/lohemal/edu-fine-helper/blob/HEAD/LICENSE.md
+    about: 공식 배포 ZIP의 내부 업무 이용은 별도 문의 없이 가능합니다.
