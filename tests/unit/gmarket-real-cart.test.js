@@ -573,6 +573,75 @@ test('GMR-7g 행렬식 정확 연산(M-GM-P05S-1): 선형종속 matrix3d·-0 특
   for (const style of good) assert.equal(okRow(g5({ priceHtml: AMT(VAL(style) + WON(), { box: style }) }), style).totalPrice, 9890);
 });
 
+// ---- G1 실제 Chrome 진단(gm-diag-3.2·4.1) 반영: 항목 썸네일 보조 링크, footer 라벨 '묶음배송비 적용 중', 무료 문구 '무료배송' ----
+const AMOUNT_HTML = '<span class="box__format-amount"><strong class="text__value">3,500</strong><span class="text__unit">원</span></span>';
+test('GMR-10 실제 구조(G1): div.item 직속 [item_check, item_img(썸네일 a[같은 goodscode] > img), item_info] → 상품 8·유료 배송비 4행 13,300·무료 묶음 행 없음·전체 122,350·complete:true', () => {
+  const result = e(standardCart());
+  assert.equal(result.coverage.complete, true, JSON.stringify(result.coverage.unread));
+  assert.deepEqual(result.coverage.unread, []);
+  assert.deepEqual(productsOf(result).map(item => item.totalPrice), [3500, 5000, 5800, 11600, 11600, 46200, 15460, 9890]);
+  assert.deepEqual(shipAmounts(result), [['paid', 3500], ['paid', 3500], ['paid', 3000], ['paid', 3300]]);
+  assert.equal(shipOfSpecs(result, [P.g3]).length, 0, '무료 묶음 배송비 행');
+  assert.equal(result.items.reduce((sum, item) => sum + item.totalPrice, 0), 122350);
+  assert.ok(!result.items.some(item => /link__thumb/.test(item.url || '')) && productsOf(result).length === 8, '보조 링크가 품목이 됨');
+});
+
+test('GMR-10b 썸네일 보조 링크 예외는 좁게: goodscode 다름·제어/금액/상품 요소·링크 2개·직속 아님·item_img 2개·img 아닌 내용 → unread(complete:false)', () => {
+  const T = code => `<a class="link__thumb" href="https://item.gmarket.co.kr/Item?goodscode=${code}"><img src="data:," alt=""></a>`;
+  const cases = [
+    ['썸네일 goodscode 다름', { img: T('9999') }],
+    ['item_img 안 수량칸', { img: T('1005') + '<input class="item_qty_count" type="text" value="5">' }],
+    ['item_img 안 체크박스', { img: T('1005') + '<input type="checkbox" checked>' }],
+    ['item_img 안 금액 strong', { img: T('1005') + '<strong class="text__value">9,890</strong>' }],
+    ['item_img 안 버튼', { img: T('1005') + '<button type="button">담기</button>' }],
+    ['item_img 안 role 요소', { img: T('1005') + '<span role="link">보기</span>' }],
+    ['item_img 안 상품명', { img: T('1005') + '<span class="item_name">[합성] 투명 테이프</span>' }],
+    ['item_img 안 링크 2개', { img: T('1005') + T('1005') }],
+    ['링크가 item_img 직속 아님', { img: `<span>${T('1005')}</span>` }],
+    ['링크 안 img 2개', { img: '<a href="https://item.gmarket.co.kr/Item?goodscode=1005"><img src="data:,"><img src="data:,"></a>' }],
+    ['링크 안 img 없이 글자', { img: '<a href="https://item.gmarket.co.kr/Item?goodscode=1005">[합성] 투명 테이프</a>' }],
+    ['item_img 가 div.item 직속 아님', { img: false, itemExtra: `<div class="wrap"><div class="item_img">${T('1005')}</div></div>` }],
+    ['항목에 item_img 2개', { itemExtra: `<div class="item_img">${T('1005')}</div>` }]
+  ];
+  for (const [label, patch] of cases) {
+    const result = e(standardCart({ 4: { orders: [{ rows: [P.g5], ...patch }] } }));
+    assert.equal(result.coverage.complete, false, `${label}: 완전 판독 허용`);
+  }
+  // 같은 항목 줄 goodscode 가 두 종류면(썸네일은 하나와 일치) 예외 불가
+  const mixed = e(standardCart({ 4: { orders: [{ rows: [P.g5, { ...P.g5, code: '1098', name: '[합성] 지우개', opts: [['폭', '12mm']] }] }] } }));
+  assert.equal(mixed.coverage.complete, false, '항목 줄 코드 두 종류');
+  // item_img 가 비어 있거나(링크 없음) 없는 경우는 링크 예외와 무관 — 기존처럼 판독
+  assert.equal(e(standardCart({ 4: { orders: [{ rows: [P.g5], img: '' }] } })).coverage.complete, true);
+  assert.equal(e(standardCart({ 4: { orders: [{ rows: [P.g5], img: false }] } })).coverage.complete, true);
+  // 표시 여부는 조건이 아니다: 보이는 썸네일도 같은 예외
+  assert.equal(e(standardCart({ 4: { orders: [{ rows: [P.g5], img: T('1005') }] } })).coverage.complete, true);
+});
+
+test('GMR-11 footer 배송비 라벨·무료 문구(G1): \'묶음배송비 적용 중\' 정확 일치만 유료, \'무료\'·\'무료배송\' 정확 일치만 무료 — 비슷한 글자·무료+숫자 → 그 묶음 unknown', () => {
+  const paidBlock = label => `<div class="c3 delivery"><span class="label">${label}</span><span class="format-price">${AMOUNT_HTML}</span></div>`;
+  for (const label of ['묶음배송비 적용 중', '묶음배송비', '배송비', ' 묶음배송비  적용 중 ']) {
+    const result = e(standardCart({ 0: { fee: { kind: 'paid', amount: 3500, html: paidBlock(label) } } }));
+    assert.deepEqual(shipOfSpecs(result, [P.g1r, P.g1b, P.g1g]).map(s => [s.shipping.status, s.totalPrice]), [['paid', 3500]], `${label}: 유료 아님`);
+  }
+  for (const label of ['묶음배송비 적용', '묶음배송비 적용 중 안내', '배송비 적용 중', '묶음 배송비 적용중(조건)', '묶음배송비 적용 중 3만원 이상 무료']) {
+    const result = e(standardCart({ 0: { fee: { kind: 'paid', amount: 3500, html: paidBlock(label) } } }, { summary: null }));
+    assert.deepEqual(shipOfSpecs(result, [P.g1r, P.g1b, P.g1g]).map(s => [s.shipping.status, s.totalPrice]), [['unknown', 0]], `${label}: unknown 아님`);
+    assert.equal(result.coverage.complete, true);
+  }
+  const freeBlock = (text, extra = '') => `<div class="c3 delivery"><span class="label">배송비</span><strong class="price free">${text}</strong>${extra}</div>`;
+  for (const text of ['무료', '무료배송', ' 무료배송 ']) {
+    const result = e(standardCart({ 2: { fee: { kind: 'free', html: freeBlock(text) } } }));
+    assert.equal(shipOfSpecs(result, [P.g3]).length, 0, `${text}: 무료 아님`);
+  }
+  for (const [label, html] of [
+    ['무료배송비', freeBlock('무료배송비')], ['무료 배송 예정', freeBlock('무료 배송 예정')], ['조건부 무료', freeBlock('조건부 무료')],
+    ['무료배송 + 숫자 strong', freeBlock('무료배송', `<span class="format-price">${AMOUNT_HTML}</span>`)]
+  ]) {
+    const result = e(standardCart({ 2: { fee: { kind: 'free', html } } }, { summary: null }));
+    assert.deepEqual(shipOfSpecs(result, [P.g3]).map(s => [s.shipping.status, s.totalPrice]), [['unknown', 0]], `${label}: unknown 아님`);
+  }
+});
+
 test('GMR-9 C-1 Excel 분할: G마켓 상품의 총금액이 수량으로 나누어떨어지지 않을 때만 2행 [(q−r)개×u]+[r개×(u+1)] — 수량합·금액합 정확, 5열 불변; 11번가·직접 추가·배송비·나누어떨어지는 G마켓은 그대로', () => {
   const U = loadUtils();
   const base = { selected: true, name: '[합성] 물풀', option: 'EA', url: '' };

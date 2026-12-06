@@ -2,7 +2,8 @@
 //  상품명·코드·가격·판매자는 모두 합성값([합성] …). 익명화된 실제 class 토큰(c1~c7)은 의미 없는 자리표시로만 둔다(추출기는 기대지 않음).
 //  계층: div#cart_list > ol.basket_list_group > li.cart--basket(판매자 묶음) > div.cart--basket_header·div.cart--basket_body·div.cart--basket_footer
 //   body: wrapper(div.shipping--group 또는 이름 모를 div) > ul.order--list (+ 유료 묶음만 다음 형제 div.shipping--info)
-//   ul.order--list > li.order--idx > div.item > div.item_check(체크박스 1) + div.item_info > dl.unit--item(옵션 줄마다 1)
+//   ul.order--list > li.order--idx > div.item > div.item_check(체크박스 1) + div.item_img(썸네일 a[goodscode] > img 1) + div.item_info > dl.unit--item(옵션 줄마다 1)
+//   (G1 실제 Chrome 진단 gm-diag-3.2·4.1: div.item 직속 자식 순서 [item_check, item_img, item_info], 썸네일 링크 goodscode = 그 항목 줄 goodscode, 화면에서 숨김)
 //   footer: div.cart--basket--total > 상품금액 블록 · 아이콘 · div.discount · 아이콘 · div.delivery · 아이콘 · div.sub_total
 //  페이지 주문 요약: li.benefit_item.list-item__delivery span.amount(배송비 합계).
 let seq = 0;
@@ -29,19 +30,21 @@ function row(r) {
   const coupon = r.coupon === false ? '' : '<div class="section item_coupon"><button type="button" class="button__coupon" aria-pressed="false">쿠폰</button><span class="coupon_amount"><strong class="text__value">1,000</strong><span class="text__unit">원</span></span></div>';
   return `<dl class="unit--item${r.opts ? '' : ' case_nooption'} c5${r.cls ? ` ${r.cls}` : ''}"${hide}><dt class="for_a11y">상품정보</dt>${desc}${opts}${qty}${price}${coupon}${r.extra || ''}</dl>`;
 }
-// o = { rows, checked = true, buybox: false | true(무해) | 'controls' | html, orderExtra, itemExtra }
+// o = { rows, checked = true, buybox: false | true(무해) | 'controls' | html, orderExtra, itemExtra,
+//       img(div.item_img 안 html 직접 지정 — 기본: 첫 줄 goodscode 썸네일 링크 1개, false 면 div.item_img 없음) }
+const thumb = code => `<a class="link__thumb" href="https://item.gmarket.co.kr/Item?goodscode=${code}" style="width:0;height:0;overflow:hidden"><img src="data:," alt=""></a>`;
 const HARMLESS_BUYBOX = '<div class="section box__buybox"><div class="box__buybox-item"><span class="text__title">[합성] 안내</span><div class="box__price"><strong class="text__price">500</strong>원</div><button type="button" class="button__buy">바로 구매</button></div></div>';
 const CONTROL_BUYBOX = '<div class="section box__buybox"><div class="box__buybox-item"><span class="text__title">[합성] 함께 구매</span><input class="item_qty_count" type="text" value="1"><div class="box__price"><strong class="text__price">500</strong>원</div></div></div>';
 function order(o) {
   const buybox = o.buybox === true ? HARMLESS_BUYBOX : o.buybox === 'controls' ? CONTROL_BUYBOX : (o.buybox || '');
   return `<li class="order--idx"><div class="item"><div class="item_check"><span class="input_custom"><input type="checkbox" class="input__checkbox"${o.checked === false ? '' : ' checked'}></span></div>`
-    + `<div class="item_img"></div><div class="item_info">${o.rows.map(row).join('')}</div>${o.itemExtra || ''}</div>${buybox}${o.orderExtra || ''}</li>`;
+    + `${o.img === false ? '' : `<div class="item_img">${o.img ?? thumb(o.rows[0]?.code)}</div>`}<div class="item_info">${o.rows.map(row).join('')}</div>${o.itemExtra || ''}</div>${buybox}${o.orderExtra || ''}</li>`;
 }
-// 묶음 footer 배송비 블록. fee = { kind: 'paid', amount, label = '배송비' } | { kind: 'free' } | { kind: 'none' } | { html }
+// 묶음 footer 배송비 블록. fee = { kind: 'paid', amount, label = '배송비' } | { kind: 'free', label, text = '무료' } | { kind: 'none' } | { html }
 function deliveryBlock(fee) {
   if (fee.html !== undefined) return fee.html;
   if (fee.kind === 'none') return '';
-  if (fee.kind === 'free') return `<div class="c3 delivery"><span class="label">${fee.label || '배송비'}</span><strong class="price free">무료</strong></div>`;
+  if (fee.kind === 'free') return `<div class="c3 delivery"><span class="label">${fee.label || '배송비'}</span><strong class="price free">${fee.text || '무료'}</strong></div>`;
   return `<div class="c3 delivery"><span class="label">${fee.label || '배송비'}</span><span class="format-price">${amountHtml(fee.amount)}</span></div>`;
 }
 const icon = (cls, mark) => `<div class="c4"><i class="icon sprite__cart ${cls}"><span class="c2">${mark}</span></i></div>`;
@@ -90,9 +93,9 @@ const P = {
 };
 function standardBaskets(patch = {}) {
   const base = [
-    { orders: [{ rows: [P.g1r, P.g1b, P.g1g] }], fee: { kind: 'paid', amount: 3500, label: '묶음배송비' } },
-    { orders: [{ rows: [P.g2a, P.g2b] }], fee: { kind: 'paid', amount: 3500 } },
-    { orders: [{ rows: [P.g3] }], fee: { kind: 'free' }, wrapper: 'plain' },
+    { orders: [{ rows: [P.g1r, P.g1b, P.g1g] }], fee: { kind: 'paid', amount: 3500, label: '묶음배송비 적용 중' } }, // G1 실제 라벨
+    { orders: [{ rows: [P.g2a, P.g2b] }], fee: { kind: 'paid', amount: 3500, label: '묶음배송비 적용 중' } },
+    { orders: [{ rows: [P.g3] }], fee: { kind: 'free', text: '무료배송' }, wrapper: 'plain' }, // G1 실제 무료 문구
     { orders: [{ rows: [P.g4] }], fee: { kind: 'paid', amount: 3000 } },
     { orders: [{ rows: [P.g5] }], fee: { kind: 'paid', amount: 3300 } }
   ];
@@ -100,4 +103,4 @@ function standardBaskets(patch = {}) {
 }
 const standardCart = (patch = {}, pageExtra = {}) => page({ baskets: standardBaskets(patch), ...pageExtra });
 const GM_URL = 'https://cart.gmarket.co.kr/ko/pc/cart/';
-module.exports = { row, order, basket, page, P, standardBaskets, standardCart, GM_URL, HARMLESS_BUYBOX, CONTROL_BUYBOX };
+module.exports = { thumb, row, order, basket, page, P, standardBaskets, standardCart, GM_URL, HARMLESS_BUYBOX, CONTROL_BUYBOX };
