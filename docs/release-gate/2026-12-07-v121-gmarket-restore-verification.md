@@ -93,7 +93,9 @@
 - Low(문서): ① `[G2검증]` 문구 범위 → 4절 정정, ② `v120-integration` D 절 주석 '차단 유지' → `be4e806` 에서 정정, ③ 이 절 기록 → 이 커밋.
 - 배포 조건: 버전 네 곳 1.2.1 일치·버전 시험 갱신, 출시 노트(G마켓 재개·fail-closed·C-1 기존 행 영향·검증 범위·aria-busy), ZIP 파일 목록·LICENSE.md 정책 확정, 최종 커밋에서 archive 재생성·SHA256SUMS → 8절.
 
-## 8. v1.2.1 배포 후보 (로컬)
+## 8. v1.2.1 배포 후보 (로컬, 예비 — 9절 최종 패키지로 대체)
+
+> 아래 25파일 ZIP(`be4e806` 기준)은 예비 후보다. 사용자 결정(2026-12-07)으로 `SECURITY.md` 를 포함한 26파일 ZIP 을 태그 예정 커밋에서 다시 만든다(9절). Codex 패키지 확인 Low L-PKG-DOC-1(README 의 `SECURITY.md` 상대 링크가 ZIP 에서 끊김)은 이것으로 해소한다.
 
 | 항목 | 값 |
 |---|---|
@@ -106,3 +108,16 @@
 | 실제 검증 설치본과 차이 | G1~G4 의 `edu-fine-helper-gm-8808344` 대비 `manifest.json`(버전)·`README.md`(문구)만 다르고 `SECURITY.md` 가 없음. 실행 코드 동일 |
 | 호환 | 새 chrome.* API 없음(추가 사용: BigInt·getComputedStyle — Chrome/Edge 현행 지원). MV3·권한 불변 → Chrome·Edge 개발자 모드 압축 해제 설치 방식 그대로 |
 | v1.2.0 공식 산출물 | `C:\eduf-g0\release-artifacts\v1.2.0\` SHA256SUMS 대조 OK — 변경 없음 |
+
+## 9. 최종 배포 패키지 절차 (R1, 사용자 결정 2026-12-07)
+
+| 항목 | 값 |
+|---|---|
+| 기준 커밋 | **이 절을 담은 커밋** = v1.2.1 태그 예정 커밋 = ZIP 생성 기준. 문서가 자기 커밋 SHA 를 담을 수 없으므로 실제 SHA 는 배포 SHA256SUMS·Release 기록·Codex 최종 검증 기록에 적는다 |
+| 배포 브랜치 | `release/1.2` (fast-forward 예정, 별도 승인) |
+| 파일 | **26개** = v1.2.0 의 24개 + `LICENSE.md` + `SECURITY.md`. README 의 상대 링크(`SECURITY.md`·`LICENSE.md`·`THIRD_PARTY_NOTICES.md`)와 SECURITY.md 의 `LICENSE.md` 링크가 ZIP 안에서 모두 열린다. `.github`·`tests`·`docs`·`package*.json` 제외 |
+| 생성 명령 | `git archive --format=zip --prefix=edu-fine-helper/ -o edu-fine-helper-v1.2.1.zip <기준 커밋> LICENSE.md README.md SECURITY.md THIRD_PARTY_NOTICES.md background.js content editor icons manifest.json popup shared vendor` |
+| 재현성 | git archive ZIP 은 기준 커밋의 커밋 시각을 담으므로 **같은 커밋**에서만 SHA-256 이 재현된다. 태그는 반드시 이 기준 커밋에 단다 |
+| 체크섬 | 같은 폴더의 `SHA256SUMS`(`<sha256>  edu-fine-helper-v1.2.1.zip`) |
+| 실행 코드 | `8808344`(실제 G1~G4 검증)와 `content`·`editor`·`popup`·`shared`·`background.js`·`vendor`·`icons` 동일. `manifest.json` 은 버전만 다름 |
+| 스토어 | Chrome·Edge 스토어 게시는 이번 배포에서 제외(ZIP 배포만) |
