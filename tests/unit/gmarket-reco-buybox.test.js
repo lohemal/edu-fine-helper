@@ -162,6 +162,7 @@ test('RB-C 반례: 위치·주문용 제어·링크·버튼·구조가 실측과
     assert.ok(html.includes('box__buybox') || tag === 'div.item 안', `${tag}: 반례 생성 실패`);
     const result = e(html);
     assert.equal(result.coverage.complete, false, `${tag}: complete 가 됨`);
+    assert.ok(result.coverage.unread.some(u => u.reason === '장바구니 제어가 든 buybox 영역이 있는 주문 항목'), `${tag}: 추천 구조 판정이 아닌 다른 사유로만 막힘 ${unreadOf(result)}`);
     assert.ok(!productsOf(result).some(item => /^goodscode:88\d\d$/.test(item.origin.product)), `${tag}: 추천 상품이 품목이 됨`);
     assert.ok(!productsOf(result).some(item => item.origin.product === 'goodscode:1004' && item.selected), `${tag}: unread 주문의 줄이 선택 품목이 됨`);
   }

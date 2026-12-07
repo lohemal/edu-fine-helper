@@ -831,6 +831,29 @@
   const RC_MARKERS = 'ol.basket_list_group,li.cart--basket,div.cart--basket_body,ul.order--list,li.order--idx,dl.unit--item,input.item_qty_count';
   // buybox 안에 이것이 있으면 장바구니 제어가 든 영역 → 그 주문 항목 unread(규칙 4). 없으면 무시(상품으로 읽지 않음).
   const RC_BUYBOX_CONTROLS = 'input.item_qty_count,input[type="checkbox"],[role="checkbox"],dl.unit--item,dd.unit--item_desc,div.item_check,a[href*="goodscode" i]';
+  // 규칙 4 보완(학교 PC 실측 gm-diag-5.3, 사용자 승인 2026-12-07): 주문 항목 직속 추천 영역("같은 상품 중 배송비 포함 최저가")이
+  //  아래 실측 구조와 정확히 같을 때만 상품이 아닌 영역으로 무시한다(추천 링크는 상품·썸네일로 읽지 않음). 하나라도 다르면 기존 규칙 4 그대로.
+  //  li.order--idx > [div.item 1개, 그 뒤 div.section.box__buybox 1개]
+  //  div.section.box__buybox > [div.box__buybox-item > [span.text__title > [strong](글자 '같은 상품 중 배송비 포함'로 시작),
+  //                                                   a.link__item-info(goodscode) > [div.box__item-image, div.box__price]],
+  //                            button.button__cart > [span.text]('옵션선택' | '장바구니 담기')]
+  //  영역 안 링크 1·버튼 1뿐, 입력·선택·선택 상태 속성·상품 줄 구조 없음. 버튼 type 은 실측 미확인이라 조건에 쓰지 않는다(추출기는 클릭하지 않음).
+  const RC_RECO_FORBIDDEN = 'input,select,textarea,form,iframe,[role],[aria-pressed],[aria-checked],[aria-selected],[contenteditable],dl,dt,dd,ul,ol,li,div.item,div.item_check,div.item_img,div.item_info,span.item_name,.box__buybox';
+  const RC_RECO_BUTTONS = new Set(['옵션선택', '장바구니 담기']);
+  const rcIs = (node, tag, cls) => Boolean(node) && node.tagName === tag && node.classList.contains(cls);
+  const rcKidsAre = (node, specs) => node.children.length === specs.length && specs.every(([tag, cls], i) => (cls ? rcIs(node.children[i], tag, cls) : node.children[i].tagName === tag));
+  function rcRecoBuybox(box, order, items) {
+    if (box.parentElement !== order || items.length !== 1 || !(items[0].compareDocumentPosition(box) & 4)) return false; // 4 = FOLLOWING
+    if (box.tagName !== 'DIV' || !box.classList.contains('section') || !box.classList.contains('box__buybox')) return false;
+    if (box.querySelector(RC_RECO_FORBIDDEN) || box.querySelectorAll('a').length !== 1 || box.querySelectorAll('button').length !== 1) return false;
+    if (!rcKidsAre(box, [['DIV', 'box__buybox-item'], ['BUTTON', 'button__cart']])) return false;
+    const [body, button] = box.children;
+    if (!rcKidsAre(body, [['SPAN', 'text__title'], ['A', 'link__item-info']])) return false;
+    const [title, link] = body.children;
+    if (!rcKidsAre(title, [['STRONG']]) || !gcNorm(title.textContent).startsWith('같은 상품 중 배송비 포함')) return false;
+    if (!link.matches(GC.link) || !rcKidsAre(link, [['DIV', 'box__item-image'], ['DIV', 'box__price']])) return false;
+    return rcKidsAre(button, [['SPAN', 'text']]) && button.children[0].children.length === 0 && RC_RECO_BUTTONS.has(gcNorm(button.textContent));
+  }
   // G1 실제 Chrome 진단(gm-diag-3.2·4.1): footer 라벨 '묶음배송비 적용 중'. G1 보완(Codex Low): gcNorm(앞뒤·연속 공백 정규화) 후 정확 일치만 —
   //  내부 공백 제거 비교·부분 일치 없음.
   const RC_FEE_LABELS = new Set(['배송비', '묶음배송비', '묶음배송비 적용 중']);
@@ -1114,7 +1137,9 @@
           const inBuybox = node => buyboxes.some(box => box.contains(node));
           const others = [...order.children].filter(child => !items.includes(child) && !buyboxes.includes(child));
           // 규칙 4: buybox 존재만으로 거부하지 않는다 — 장바구니 제어가 든 buybox 만 그 주문 항목 unread
-          const orderReason = buyboxes.some(box => box.querySelector(RC_BUYBOX_CONTROLS)) ? 'buybox'
+          //  (실측 추천 구조와 정확히 같은 직속 buybox 1개는 제어 검사에서 뺀다 — rcRecoBuybox)
+          const reco = buyboxes.length === 1 && rcRecoBuybox(buyboxes[0], order, items);
+          const orderReason = !reco && buyboxes.some(box => box.querySelector(RC_BUYBOX_CONTROLS)) ? 'buybox'
             : items.length !== 1 ? 'order-item' : others.some(hasControls) ? 'unknown-order-child' : null;
           if (orderReason) { unread.push(orderReason); entry.failed = true; }
           for (const item of items) {
