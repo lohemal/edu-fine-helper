@@ -184,3 +184,38 @@ test('RB-C3 기존 규칙 4 유지: 단순 상품 링크 buybox·제어 buybox �
   const controls = e(standardCart({ 3: { orders: [{ rows: [P.g4], buybox: 'controls' }] } }));
   assert.equal(controls.coverage.complete, false);
 });
+
+// ---------------------------------------------------------------- RB-N 실제 주문 항목 구조 [안내 영역, div.item, 추천 buybox] (개발 계정 실제 Chrome gm-diag-5.3, 2026-12-07)
+//  실측: li.order--idx 직속 자식 [div(익명 class, 금액·'이상' 문구, 제어·링크 없음), div.item, div.section.box__buybox].
+//  수정(b516574)은 이미 통과 — 정상 장바구니를 막는 엄격화(직속 자식 전체 일치 등)를 막는 회귀 고정. 추출기 코드 변경 없음.
+const NOTICE = '<div class="c4 c5"><span class="c6">[합성] 2개 이상</span> <span class="c7">구매 시 개당 1,000원 할인 (최대 3,000원)</span></div>';
+function noticeOrder(notice, tail = '') {
+  const html = withReco(reco() + tail);
+  const head = '<li class="order--idx">';
+  const at = html.lastIndexOf(head, html.indexOf('goodscode=1004')) + head.length;
+  return notice ? html.slice(0, at) + notice + html.slice(at) : html;
+}
+test('RB-N [안내 영역(금액·이상 문구, 제어 없음), 상품, 추천] 정상 → complete, 상품 선택 판독, 추천 제외; 안내 영역에 버튼·상품 링크 → incomplete', () => {
+  const ok = e(noticeOrder(NOTICE));
+  assert.equal(ok.coverage.complete, true, unreadOf(ok));
+  const products = productsOf(ok);
+  assert.equal(products.length, 8);
+  const glue = products.find(item => item.origin.product === 'goodscode:1004');
+  assert.deepEqual([glue.selected, glue.totalPrice, glue.quantity], [true, 15460, 3]);
+  assert.ok(!products.some(item => item.origin.product === 'goodscode:8801' || item.totalPrice === 23310 || item.totalPrice === 1000), '추천·안내 금액이 품목이 됨');
+  // [상품, 추천, 안내] 순서도 정상
+  const after = e(noticeOrder('', NOTICE));
+  assert.equal(after.coverage.complete, true, unreadOf(after));
+  assert.equal(productsOf(after).length, 8);
+  // 안내 영역에 주문 제어가 섞이면 기존 규칙대로 그 주문 항목 unread
+  for (const [tag, notice] of [
+    ['버튼', '<div class="c4 c5">[합성] 2개 이상 구매 시 할인 <button type="button">쿠폰 받기</button></div>'],
+    ['상품 링크', '<div class="c4 c5"><a href="https://item.gmarket.co.kr/Item?goodscode=8809">[합성] 2개 이상 구매 시 할인</a></div>'],
+    ['수량 입력란', '<div class="c4 c5">[합성] 2개 이상 <input class="item_qty_count" type="text" value="1"></div>']
+  ]) {
+    const bad = e(noticeOrder(notice));
+    assert.equal(bad.coverage.complete, false, `${tag}: complete 가 됨`);
+    assert.ok(bad.coverage.unread.some(u => u.reason === '주문 항목 안에 처음 보는 제어 영역'), `${tag}: ${unreadOf(bad)}`);
+    assert.ok(!productsOf(bad).some(item => item.origin.product === 'goodscode:1004' && item.selected), `${tag}: unread 주문의 줄이 선택 품목이 됨`);
+  }
+});
