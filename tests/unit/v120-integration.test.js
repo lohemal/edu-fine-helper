@@ -1,5 +1,5 @@
 // v1.2.0 통합(2026-12-05) — 배포 v1.1.2(b51263b)·핫픽스 C안(07859fb)을 후보 5d9b2df 에 병합한 뒤의 출시 경계 시험.
-//  A. 버전·확장 정체성: manifest 1.2.1(v1.2.1 배포 후보, 2026-12-07) > 1.2.0 > 1.1.2, v1.1.2 대비 정체성 필드(이름·권한·호스트·background·content_scripts 등) 불변,
+//  A. 버전·확장 정체성: manifest 1.2.2(v1.2.2 배포 후보, 2026-12-07) > 1.2.1 > 1.2.0 > 1.1.2, v1.1.2 대비 정체성 필드(이름·권한·호스트·background·content_scripts 등) 불변,
 //     README 제목·package.json 버전 일치.
 //  B. 11번가 가져오기 경로 유지: content script 미연결 → 추출기 주입 → 재시도 → 저장(v1.1.2 f8272db 시험의 후보 경로판),
 //     빈 저장소 가져오기.
@@ -49,13 +49,14 @@ const compareVersion = (a, b) => {
   return 0;
 };
 
-// v1.2.1(G마켓 가져오기 복구 배포 후보, 2026-12-07): 버전만 1.2.1 — 배포 v1.2.0·v1.1.2 보다 커야 같은 폴더 교체·다시 로드로 갱신된다.
-test('v1.2.1: manifest 버전은 1.2.1 이고 Chrome 버전 규칙으로 배포본 1.2.0·1.1.2 보다 크다', () => {
+// v1.2.2(G마켓 추천 buybox 장바구니 가져오기 수정 배포 후보, 2026-12-07): 버전만 1.2.2 — 배포 v1.2.1·v1.2.0·v1.1.2 보다 커야 같은 폴더 교체·다시 로드로 갱신된다.
+test('v1.2.2: manifest 버전은 1.2.2 이고 Chrome 버전 규칙으로 배포본 1.2.1·1.2.0·1.1.2 보다 크다', () => {
   const { version } = manifest();
-  assert.equal(version, '1.2.1');
+  assert.equal(version, '1.2.2');
   assert.match(version, /^\d+(\.\d+){0,3}$/, 'Chrome 확장 버전 형식(점으로 나눈 정수 1~4개)');
-  assert.equal(compareVersion(version, '1.2.0'), 1, '1.2.1 > 1.2.0');
-  assert.equal(compareVersion(version, '1.1.2'), 1, '1.2.1 > 1.1.2');
+  assert.equal(compareVersion(version, '1.2.1'), 1, '1.2.2 > 1.2.1');
+  assert.equal(compareVersion(version, '1.2.0'), 1, '1.2.2 > 1.2.0');
+  assert.equal(compareVersion(version, '1.1.2'), 1, '1.2.2 > 1.1.2');
   assert.equal(compareVersion(version, '1.1.10'), 1, '자리별 정수 비교(문자열 비교 아님)');
 });
 
