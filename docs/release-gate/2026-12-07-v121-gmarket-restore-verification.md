@@ -11,7 +11,7 @@
 | 개발 브랜치 | `feat/gmarket-restore` — `dcaf03e`(= `release/1.2`, v1.2.0 태그 뒤 문서 커밋) 기준 |
 | 검증한 제품 코드 | **`8808344`** (88083449315e20caa9f5df438f6cab067f2f60f5) — 자동 시험·Codex 검증·실제 G1~G4 모두 이 코드 |
 | 실제 시험 설치본 | `C:\eduf-g0\gm-fixed\edu-fine-helper-gm-8808344` (`git archive 8808344` 확장 파일 26개, 체크섬 `C:\eduf-g0\gm-fixed\SHA256SUMS-8808344.txt` 26/26 일치), 전용 프로필 `C:\eduf-g0\gm-profile` |
-| manifest 버전 | 검증 시점 `1.2.0`(버전 변경은 배포 후보 단계에서 별도 커밋) |
+| manifest 버전 | 검증 시점 `1.2.0` → 배포 후보 커밋 `be4e806` 에서 `1.2.1`(8절) |
 
 ## 2. 변경 범위 (v1.2.0 태그 → 8808344)
 
@@ -63,7 +63,7 @@
 
 이력: bbbae0d 의 첫 G1 은 안전 차단(판독 불완전 → 저장 0건)으로 FAIL. 개인정보 없는 읽기 전용 진단(gm-diag-3.2·4.1)으로 원인 3개(썸네일 링크, 라벨 '묶음배송비 적용 중', 무료 문구 '무료배송')를 찾아 6730605·8808344 에서 고쳤다(Codex PASS).
 
-시험 표식 `[G2검증]`: 저장소 추적 파일 전체·검증 이력 커밋·시험 설치본에 없음. 전용 시험 프로필의 개발 확장 저장소에만 있다. 실제 품의 데이터는 수정하지 않았다.
+시험 표식 `[G2검증]`: 제품·시험 트리, `8808344` 까지의 이력, 시험 설치본, v1.2.1 후보 ZIP 에 없음(이 검증 문서의 설명 문구 제외). 전용 시험 프로필의 개발 확장 저장소에만 있다. 실제 품의 데이터는 수정하지 않았다.
 
 ## 5. 독립 검증
 
@@ -72,7 +72,7 @@
 | Codex P0-2~P0-5 | 최종 PASS(bbbae0d) |
 | Codex G1 수정(6730605) | FAIL(Medium 무료 구조, Low 라벨 공백) → 보완 |
 | Codex G1 보완(8808344) | PASS — Critical·High·Medium 0 |
-| Codex 배포 전 최종(이 문서) | 7절 |
+| Codex 배포 전 최종(이 문서) | PASS — 7절 |
 
 ## 6. 잔여 위험
 
@@ -81,6 +81,28 @@
 - 실제 업무 검증은 장바구니 1개(상품 8행·5묶음) 기준이다.
 - vendored SheetJS 0.18.5 는 자동 취약점 탐지 밖(수동 추적, v1.2.0 과 같음).
 
-## 7. 배포 전 최종 독립 검증
+## 7. 배포 전 최종 독립 검증 (Codex, 2026-12-07)
 
-(Codex 결과 기록 예정)
+**PASS** — 제품 코드 `8808344`·문서 `0f0d208` 범위, Critical 0 / High 0 / Medium 0.
+
+- 변경 범위: 제품 변경은 gmarket.js·popup·editor 문구/C-1 안내·utils.js(C-1 `inspect`·`exportRows`)·manifest description 에 한정. 11번가 판독, 저장 키·요청 처리·마이그레이션, `normalizeItem`, 권한·호스트·key/update_url 부재 불변.
+- 기능: 상품·옵션, 유료·무료 배송비, 썸네일 예외, fail-closed(불완전 판독은 품목 적용 0 — 저장소 진단 기록은 남을 수 있음), 재가져오기 3회 불변, 사용자 수정 보존, C-1 이 시험과 코드로 고정됨.
+- 업데이트: onInstalled 는 저장소를 초기화하지 않음. 같은 확장 ID(같은 폴더 교체·다시 로드)라면 저장소 호환. **이전에 저장된 G마켓 비배송 품목도 C-1 이 적용되어 새 Excel 행 수가 달라질 수 있음**(저장 값·합계 불변) → 출시 노트에 명시.
+- D5·P2DE-Q3-EXCEL: Codex 가 v1.2.0 태그 트리에서 독립 재현(668/666/2). 출시 제외 기존 항목.
+- v1.2.0 ZIP 재생성 SHA-256 일치 확인.
+- Low(문서): ① `[G2검증]` 문구 범위 → 4절 정정, ② `v120-integration` D 절 주석 '차단 유지' → `be4e806` 에서 정정, ③ 이 절 기록 → 이 커밋.
+- 배포 조건: 버전 네 곳 1.2.1 일치·버전 시험 갱신, 출시 노트(G마켓 재개·fail-closed·C-1 기존 행 영향·검증 범위·aria-busy), ZIP 파일 목록·LICENSE.md 정책 확정, 최종 커밋에서 archive 재생성·SHA256SUMS → 8절.
+
+## 8. v1.2.1 배포 후보 (로컬)
+
+| 항목 | 값 |
+|---|---|
+| 버전 커밋 | `be4e806`(전체 회귀 2334 중 2332 통과, 실패 D5·P2DE-Q3-EXCEL 2건만 — 8808344 와 같음) — manifest·package.json·package-lock 루트·README 제목 1.2.1, 버전 시험(1.2.1 > 1.2.0 > 1.1.2), README 배송비 문구(aria-busy 문장 삭제 — 현재 제품 경로에 없음, G마켓 묶음 하단 배송비 형식·갱신 직후 주의, C-1 참조). 제품 JS 무변경 |
+| 출시 노트 초안 | `docs/release-notes/v1.2.1-draft.md` |
+| 후보 ZIP | `C:\eduf-g0\release-artifacts\v1.2.1-candidate\edu-fine-helper-v1.2.1.zip` — SHA-256 `b09c661b295b8fe5226ebb6150adc2c3081ed1d3ef53041b4affe16e6b2c0b2b`, `SHA256SUMS` 같은 폴더 |
+| 생성 명령 | `git archive --format=zip --prefix=edu-fine-helper/ -o edu-fine-helper-v1.2.1.zip be4e806 LICENSE.md README.md THIRD_PARTY_NOTICES.md background.js content editor icons manifest.json popup shared vendor` (v1.2.0 과 같은 방식 + LICENSE.md). 재실행 시 같은 SHA-256 |
+| 파일 | 25개 = v1.2.0 의 24개 + `LICENSE.md`(이용 조건, `dcaf03e`). `SECURITY.md`·`.github`·`tests`·`docs`·`package*.json` 제외 |
+| 내용 확인 | 25/25 가 `be4e806` 원본과 같음(줄바꿈 제외). 시험 코드·진단 스크립트·`[G2검증]`·개인정보 없음(진단 이름은 코드 주석 출처 표기뿐). JS 문법 확인, manifest 3·1.2.1·권한/호스트 v1.2.0 과 같음 |
+| 실제 검증 설치본과 차이 | G1~G4 의 `edu-fine-helper-gm-8808344` 대비 `manifest.json`(버전)·`README.md`(문구)만 다르고 `SECURITY.md` 가 없음. 실행 코드 동일 |
+| 호환 | 새 chrome.* API 없음(추가 사용: BigInt·getComputedStyle — Chrome/Edge 현행 지원). MV3·권한 불변 → Chrome·Edge 개발자 모드 압축 해제 설치 방식 그대로 |
+| v1.2.0 공식 산출물 | `C:\eduf-g0\release-artifacts\v1.2.0\` SHA256SUMS 대조 OK — 변경 없음 |
