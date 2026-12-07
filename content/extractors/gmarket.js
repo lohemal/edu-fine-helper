@@ -831,8 +831,9 @@
   const RC_MARKERS = 'ol.basket_list_group,li.cart--basket,div.cart--basket_body,ul.order--list,li.order--idx,dl.unit--item,input.item_qty_count';
   // buybox 안에 이것이 있으면 장바구니 제어가 든 영역 → 그 주문 항목 unread(규칙 4). 없으면 무시(상품으로 읽지 않음).
   const RC_BUYBOX_CONTROLS = 'input.item_qty_count,input[type="checkbox"],[role="checkbox"],dl.unit--item,dd.unit--item_desc,div.item_check,a[href*="goodscode" i]';
-  // G1 실제 Chrome 진단(gm-diag-3.2·4.1): footer 라벨 '묶음배송비 적용 중'(공백 제거 후 정확 일치만 — 부분 일치 없음).
-  const RC_FEE_LABELS = new Set(['배송비', '묶음배송비', '묶음배송비적용중']);
+  // G1 실제 Chrome 진단(gm-diag-3.2·4.1): footer 라벨 '묶음배송비 적용 중'. G1 보완(Codex Low): gcNorm(앞뒤·연속 공백 정규화) 후 정확 일치만 —
+  //  내부 공백 제거 비교·부분 일치 없음.
+  const RC_FEE_LABELS = new Set(['배송비', '묶음배송비', '묶음배송비 적용 중']);
   // G1: 무료 표시 글자는 '무료' 또는 '무료배송' 정확 일치만.
   const RC_FREE_TEXTS = new Set(['무료', '무료배송']);
   // G1: 항목 썸네일 보조 링크(div.item 직속 div.item_img > a[goodscode] > img). 아래를 모두 만족할 때만 그 링크를 경로 밖 판정에서 제외한다
@@ -1023,10 +1024,23 @@
   const rcUnknown = evidence => ({ status: 'unknown', amount: 0, evidence });
   function rcFeeBlock(block) {
     const labels = gcKids(block, 'span.label');
-    if (labels.length !== 1 || !RC_FEE_LABELS.has(gcNorm(labels[0].textContent).replace(/\s/g, ''))) return rcUnknown('배송비 라벨을 확인하지 못함');
+    if (labels.length !== 1 || !RC_FEE_LABELS.has(gcNorm(labels[0].textContent))) return rcUnknown('배송비 라벨을 확인하지 못함');
     const frees = [...block.querySelectorAll('strong.price.free')];
     const values = [...block.querySelectorAll('strong.text__value')];
-    if (frees.length === 1 && values.length === 0 && RC_FREE_TEXTS.has(gcNorm(frees[0].textContent))) return { status: 'free', amount: 0, evidence: `${gcNorm(labels[0].textContent)} 무료` };
+    if (frees.length) {
+      // G1 보완(Codex Medium): 무료는 실제 구조(블록 요소 자식이 정확히 [span.label, strong.price.free], 라벨·무료 strong 안 요소 없음)이고
+      //  블록 전체 글자(gcNorm)가 '라벨 + 무료 문구'('무료'·'무료배송')뿐일 때만 확정. 추가 wrapper·다른 위치·금액/안내 글자·추가 요소·숨은 글자 → unknown.
+      const free = frees[0];
+      const kids = [...block.children];
+      const label = gcNorm(labels[0].textContent);
+      const text = gcNorm(free.textContent);
+      const whole = gcNorm(block.textContent);
+      if (frees.length === 1 && values.length === 0 && kids.length === 2 && kids[0] === labels[0] && kids[1] === free && free.children.length === 0
+        && labels[0].children.length === 0 && RC_FREE_TEXTS.has(text) && (whole === `${label}${text}` || whole === `${label} ${text}`)) {
+        return { status: 'free', amount: 0, evidence: `${label} 무료` };
+      }
+      return rcUnknown('무료 배송비 표시 구조를 확인하지 못함');
+    }
     if (frees.length || values.length !== 1) return rcUnknown('배송비 금액 표시가 없거나 여러 개');
     const strong = values[0];
     const amountBox = strong.parentElement;
