@@ -642,6 +642,51 @@ test('GMR-11 footer 배송비 라벨·무료 문구(G1): \'묶음배송비 적�
   }
 });
 
+// ---- G1 보완(Codex g1fix Medium·Low): 무료 strong 위치·블록 전체 텍스트 검증, 라벨은 gcNorm 후 정확 일치(내부 공백 제거 비교 없음) ----
+test('GMR-11b 무료 판정 구조·전체 텍스트(G1 보완 Medium): 무료 strong 은 배송비 블록 직속(라벨 다음)·블록 글자 = 라벨+무료 문구뿐 — wrapper·다른 위치·금액 글자·안내·추가 요소·숨은 글자 → unknown; 라벨 내부 공백이 다르면 unknown(Low)', () => {
+  const unknownFree = (label, html) => {
+    const result = e(standardCart({ 2: { fee: { kind: 'free', html } } }, { summary: null }));
+    assert.deepEqual(shipOfSpecs(result, [P.g3]).map(s => [s.shipping.status, s.totalPrice]), [['unknown', 0]], `${label}: unknown 아님`);
+    assert.equal(result.coverage.complete, true, `${label}: 배송비 미확인은 상품 판독 완전성과 별개`);
+  };
+  const D = inner => `<div class="c3 delivery">${inner}</div>`;
+  const L = '<span class="label">배송비</span>';
+  for (const [label, html] of [
+    ['무료 strong 이 추가 wrapper 안', D(`${L}<span class="format-price"><strong class="price free">무료배송</strong></span>`)],
+    ['무료 strong 이 라벨 안', D('<span class="label">배송비<strong class="price free">무료배송</strong></span>')],
+    ['무료 strong 이 라벨 앞', D(`<strong class="price free">무료배송</strong>${L}`)],
+    ['일반 텍스트 조건부 3,000원 동반', D(`${L}<strong class="price free">무료배송</strong>조건부 3,000원`)],
+    ['추가 안내 문구 요소', D(`${L}<strong class="price free">무료배송</strong><em>3만원 이상 구매 시</em>`)],
+    ['빈 span 추가', D(`${L}<strong class="price free">무료배송</strong><span></span>`)],
+    ['img 추가', D(`${L}<strong class="price free">무료배송</strong><img src="data:," alt="">`)],
+    ['빈 strong 추가', D(`${L}<strong class="price free">무료배송</strong><strong></strong>`)],
+    ['숨은 텍스트(display:none)', D(`${L}<strong class="price free">무료배송</strong><span style="display:none">3,000원</span>`)],
+    ['무료 strong 안 추가 요소', D(`${L}<strong class="price free"><span>무료배송</span></strong>`)],
+    ['블록 앞 텍스트', D(`도서산간 ${L}<strong class="price free">무료배송</strong>`)]
+  ]) unknownFree(label, html);
+  // 유지: 실제 b3 구조와 공백·개행이 섞인 같은 구조는 무료(배송비 행 없음)
+  for (const html of [D(`${L}<strong class="price free">무료배송</strong>`), D(`\n  ${L}\n  <strong class="price free"> 무료배송 </strong>\n`), D('<span class="label">묶음배송비 적용 중</span><strong class="price free">무료</strong>')]) {
+    const result = e(standardCart({ 2: { fee: { kind: 'free', html } } }));
+    assert.equal(shipOfSpecs(result, [P.g3]).length, 0, `무료 아님: ${html}`);
+    assert.equal(result.coverage.complete, true);
+  }
+  // 라벨(Low): gcNorm(앞뒤·연속 공백 정규화) 후 '배송비'·'묶음배송비'·'묶음배송비 적용 중' 정확 일치만
+  const paidBlock = label => `<div class="c3 delivery"><span class="label">${label}</span><span class="format-price">${AMOUNT_HTML}</span></div>`;
+  for (const label of ['묶음 배송비적용중', '묶음배송비적용중', '묶음배송비 적용중', '묶음 배송비 적용 중', '묶음배송비적용 중', '배 송비', '묶음 배송비']) {
+    const result = e(standardCart({ 0: { fee: { kind: 'paid', amount: 3500, html: paidBlock(label) } } }, { summary: null }));
+    assert.deepEqual(shipOfSpecs(result, [P.g1r, P.g1b, P.g1g]).map(s => [s.shipping.status, s.totalPrice]), [['unknown', 0]], `${label}: unknown 아님`);
+  }
+  for (const label of ['묶음배송비 적용 중', ' 묶음배송비  적용 중 ', '\n묶음배송비\n적용 중', '묶음배송비', '배송비']) {
+    const result = e(standardCart({ 0: { fee: { kind: 'paid', amount: 3500, html: paidBlock(label) } } }));
+    assert.deepEqual(shipOfSpecs(result, [P.g1r, P.g1b, P.g1g]).map(s => [s.shipping.status, s.totalPrice]), [['paid', 3500]], `${JSON.stringify(label)}: 유료 아님`);
+  }
+  // 표준 장바구니(실제 구조) 기대 유지
+  const result = e(standardCart());
+  assert.equal(result.coverage.complete, true);
+  assert.deepEqual(shipAmounts(result), [['paid', 3500], ['paid', 3500], ['paid', 3000], ['paid', 3300]]);
+  assert.equal(result.items.reduce((sum, item) => sum + item.totalPrice, 0), 122350);
+});
+
 test('GMR-9 C-1 Excel 분할: G마켓 상품의 총금액이 수량으로 나누어떨어지지 않을 때만 2행 [(q−r)개×u]+[r개×(u+1)] — 수량합·금액합 정확, 5열 불변; 11번가·직접 추가·배송비·나누어떨어지는 G마켓은 그대로', () => {
   const U = loadUtils();
   const base = { selected: true, name: '[합성] 물풀', option: 'EA', url: '' };
