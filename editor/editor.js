@@ -63,6 +63,8 @@ const sourceLabel = record => record.source === 'popup' ? '팝업 가져오기' 
 function showConflicts(list) {
   const previous = conflictList.length;
   conflictList = list;
+  gmarketConflictsKnown = Array.isArray(list);
+  refreshGmarketMarks();
   if (!list.length) {
     $('conflictNotice').hidden = true;
     if ($('conflictDialog').open) $('conflictDialog').close('resolved');
@@ -510,11 +512,43 @@ function updateSummary() {
 // P2 안전 정책(사용자 승인 2026-11-23): 출처가 정확히 'G마켓' 인 행은 재확인을 안내한다(화면 표시만 — 저장 데이터·Excel 동작은 바꾸지 않는다).
 //  P0-4(L-GM-P03-2): G마켓 가져오기 재개 — 현재 가져오기 상태와 이전 버전 행의 위험을 구분해 안내한다(표시 조건은 그대로).
 const isGmarketRow = item => item?.source === 'G마켓';
+// v1.2.4(사용자 승인 2026-12-21): 화면 표시만 — 저장 데이터를 읽기만 하고 고치지 않는다.
+//  'G마켓 값 재확인' 을 숨기는 행은 아래를 모두 만족할 때뿐이다. 그 밖(이전 버전 행·승격 뒤 S2 미해결·사용자 수정·메타 손상·직접 입력)은 그대로 표시.
+//  상품 행: 유효 goodscode origin(mall·evidence·confidence high) + 기준선 extracted(이름·수량·할인 적용 금액 형식 정상) = 현재 값
+//   + origin.variant 가 문자열로 저장되어 있고 현재 쇼핑몰 옵션과 같음('' = 원래 옵션 없음, 키 없음·문자열 아님 = 원본 누락 → 표시)
+//   + 수량 미확인·제외 기록 손상·확인 필요 issue(반올림 제외) 없음.
+//  배송비 행: v1.2.1 이후 형식(shipping 객체·추출기 group) — 불확실성은 기존 '배송비 확인 필요' 가 따로 표시한다.
+//  미해결 충돌·같은 상품 확인(S1)·구형 검토가 하나라도 있거나 아직 충돌 목록을 읽지 못했으면 모든 G마켓 행을 표시한다.
+let gmarketConflictsKnown = false;
+const GM_CODE = /^goodscode:[A-Za-z0-9_-]+$/;
+const gmObserved = src => { const n = HelperUtils.normalizeItem({ name: src.name, quantity: src.quantity, quantityStatus: src.quantityStatus, totalPrice: src.totalPrice, id: 'observed' }); return JSON.stringify([n.name, n.quantity, n.quantityStatus === 'unknown' ? 'unknown' : '', n.totalPrice]); };
+function gmarketVerified(item, issues) {
+  if (!gmarketConflictsKnown || conflictList.length) return false;
+  if (HelperUtils.isShipping(item)) return !HelperUtils.isLegacyShippingRow(item) && HelperUtils.isPlainObject(item.shipping.group) && ['paid', 'free', 'unknown'].includes(item.shipping.status);
+  const o = item.origin, x = item.extracted;
+  if (!HelperUtils.hasProductOrigin(item) || o.mall !== 'G마켓' || o.productEvidence !== 'goodscode' || o.confidence !== 'high' || !GM_CODE.test(o.product)) return false;
+  if (!HelperUtils.isPlainObject(x) || typeof x.name !== 'string' || !Number.isFinite(x.quantity) || !Number.isFinite(x.totalPrice)) return false;
+  if (!Object.prototype.hasOwnProperty.call(o, 'variant') || typeof o.variant !== 'string') return false;
+  if (String(o.variant).replace(/\s+/g, ' ').trim() !== (item.optionText ?? '')) return false;
+  if (item.quantityStatus === 'unknown' || (item.excluded !== undefined && !HelperUtils.isExcludedRecord(item.excluded))) return false;
+  if (issues.some(issue => issue.type !== 'rounding')) return false;
+  return gmObserved(item) === gmObserved(x);
+}
+const gmarketNeedsCheckCount = items => {
+  const issues = HelperUtils.inspect(items).issues;
+  return items.filter((item, index) => isGmarketRow(item) && !gmarketVerified(item, issues.filter(issue => issue.index === index))).length;
+};
+// 충돌 목록이 바뀌면 행 표시·상단 안내만 다시 계산한다(값·저장 무변경).
+function refreshGmarketMarks() {
+  if (!draft || !Array.isArray(draft.items)) return;
+  [...$('rows').children].forEach((tr, index) => { if (draft.items[index]) decorateRow(tr, index); });
+  showGmarketNotice(draft.items.map(HelperUtils.normalizeItem));
+}
 function showGmarketNotice(items) {
-  const count = items.filter(isGmarketRow).length;
+  const count = gmarketNeedsCheckCount(items);
   $('gmarketNotice').hidden = count === 0;
   $('gmarketNotice').querySelector('.text').textContent = count
-    ? `G마켓에서 가져온 행 ${count}개가 있습니다. G마켓 가져오기는 확인된 실제 장바구니 구조만 읽습니다(일부라도 읽지 못하면 저장하지 않음). 이전 버전(v1.1.2 이하)에서 가져온 G마켓 행은 할인 가격·옵션 구분이 잘못 저장되었을 수 있습니다. Excel을 만들기 전에 'G마켓 값 재확인' 표시가 있는 행의 할인 적용 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 직접 대조해 주세요. 이전 버전에서 가져온 행은 실제 옵션 대신 규격 'EA'로 저장되었을 수 있으며, 원래 쇼핑몰 옵션 정보는 앱에서 복원할 수 없습니다(규격 칸은 직접 고칠 수 있습니다). 같은 상품의 옵션이 여러 개였다면 일부 행이 빠졌을 수 있습니다. 이미 만든 Excel 파일에는 출처 정보가 없어 파일만으로 G마켓 품목을 구분할 수 없으니, 그 파일의 할인 가격·옵션·품목 수도 원본 주문 내역과 별도로 대조해 주세요.`
+    ? `'G마켓 값 재확인' 표시가 있는 G마켓 행이 ${count}개 있습니다. G마켓 가져오기는 확인된 실제 장바구니 구조만 읽습니다(일부라도 읽지 못하면 저장하지 않음). 이전 버전(v1.1.2 이하)에서 가져온 G마켓 행은 할인 가격·옵션 구분이 잘못 저장되었을 수 있습니다. Excel을 만들기 전에 'G마켓 값 재확인' 표시가 있는 행의 할인 적용 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 직접 대조해 주세요. 이전 버전에서 가져온 행은 실제 옵션 대신 규격 'EA'로 저장되었을 수 있으며, 원래 쇼핑몰 옵션 정보는 앱에서 복원할 수 없습니다(규격 칸은 직접 고칠 수 있습니다). 같은 상품의 옵션이 여러 개였다면 일부 행이 빠졌을 수 있습니다. 이미 만든 Excel 파일에는 출처 정보가 없어 파일만으로 G마켓 품목을 구분할 수 없으니, 그 파일의 할인 가격·옵션·품목 수도 원본 주문 내역과 별도로 대조해 주세요.`
     : '';
 }
 // 행의 확인 필요 표시(배지·강조·무료배송 버튼)를 현재 상태에 맞게 갱신한다.
@@ -535,7 +569,7 @@ function decorateRow(tr, index) {
     badges.push(`<button type="button" class="icon-btn" data-repair="active" title="손상된 제외 기록을 지우고 이 품목을 Excel 에 포함합니다">Excel 에 포함으로 복구</button>${HelperUtils.isShipping(item) ? '' : '<button type="button" class="icon-btn" data-repair="excluded" title="이 품목을 Excel 제외(체크 해제)로 다시 기록합니다">Excel 제외로 복구</button>'}`);
   }
   if (item.quantityStatus === 'unknown') badges.push('<span class="badge error">수량 확인 필요</span>');
-  if (isGmarketRow(item)) badges.push('<span class="badge warn" title="할인 적용 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 대조해 주세요">G마켓 값 재확인</span>');
+  if (isGmarketRow(item) && !gmarketVerified(item, issues)) badges.push('<span class="badge warn" title="할인 적용 금액·옵션·품목 수를 G마켓 장바구니 또는 주문 내역과 대조해 주세요">G마켓 값 재확인</span>');
   const rounding = issues.find(issue => issue.type === 'rounding');
   if (rounding) badges.push(`<span class="badge warn" title="${escapeHtml(rounding.message)}">${rounding.split ? 'Excel에서 2행으로 나눠 금액을 맞춤' : `단가 반올림 ${rounding.diff}원 차이`}</span>`);
   tr.querySelector('.badges').innerHTML = badges.join(' ');

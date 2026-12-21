@@ -346,7 +346,7 @@ test('P2 안전 정책 경고: 출처가 G마켓인 기존 행에만 행별 재�
   assert.ok(notice, '기존 G마켓 행 안내 영역 없음');
   assert.equal(notice.hidden, false);
   const text = notice.textContent;
-  assert.match(text, /G마켓에서 가져온 행 2개/);
+  assert.match(text, /'G마켓 값 재확인' 표시가 있는 G마켓 행이 2개/);
   // P0-4(L-GM-P03-2): G마켓 재개 — '일시 중단' 문구 대신 현재 가져오기 상태(실제 장바구니 구조만 판독)와 이전 버전 행 재확인 경고를 구분해 안내
   for (const word of [/할인 적용 금액/, /옵션/, /품목 수/, /G마켓 장바구니 또는 주문 내역/]) assert.match(text, word);
   assert.doesNotMatch(text, /일시 중단/, '편집기 안내에 일시 중단 문구 잔존');
@@ -444,7 +444,7 @@ test('P2 안전 정책 호환: v1.1.2 가 만든 저장 데이터를 편집기�
     const has = GMARKET_BADGE.test(rowOf(page, item.id).querySelector('.badges').textContent);
     assert.equal(has, item.source === 'G마켓', `${item.name}(${item.source}) 표시 ${has}`);
   }
-  assert.match(page.$('gmarketNotice').textContent, new RegExp(`G마켓에서 가져온 행 ${gm.length}개`));
+  assert.match(page.$('gmarketNotice').textContent, new RegExp(`표시가 있는 G마켓 행이 ${gm.length}개`));
   assert.equal(bytes(storage), before, 'v1.1.2 저장 데이터가 편집기 열기만으로 바뀜');
   assert.equal(storage.writes.length, 0);
   page.close();
