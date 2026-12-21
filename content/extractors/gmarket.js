@@ -868,7 +868,10 @@
     if (links.length !== 1 || area.children.length !== 1 || links[0].parentElement !== area || !links[0].matches(GC.link)) return null;
     const link = links[0];
     const inner = [...link.querySelectorAll('*')];
-    if (inner.length !== 1 || inner[0].tagName !== 'IMG' || gcNorm(link.textContent) !== '') return null;
+    // v1.2.3(실측 gm-diag-8, 사용자 승인 2026-12-21): a 안 요소가 img 하나, 또는 정확히 [span > [img], img] 순서의 3개뿐일 때만(클래스·표시 여부는 조건 아님)
+    const single = inner.length === 1 && inner[0].tagName === 'IMG';
+    const wrapped = inner.length === 3 && rcKidsAre(link, [['SPAN'], ['IMG']]) && rcKidsAre(link.children[0], [['IMG']]);
+    if ((!single && !wrapped) || gcNorm(link.textContent) !== '') return null;
     if (area.querySelector(RC_THUMB_FORBIDDEN)) return null;
     const code = gcGoodscode(link.getAttribute('href'));
     const rowCodes = [...new Set(dls.flatMap(dl => [...dl.querySelectorAll(GC.link)]).map(node => gcGoodscode(node.getAttribute('href'))))];
