@@ -178,3 +178,34 @@ test('V123-E2 체크된 줄을 읽지 못하면 v1.2.2 와 같이 아무것도 �
   assert.equal(storage.data.draft.items.length, 0);
   assert.equal(storage.data.draft.importStatus?.[MALL]?.state, 'incomplete');
 });
+
+test('V123-E3 (Codex L1) 이전에 저장한 품목의 줄이 다음 가져오기에서 체크 해제 + 판독 불가 → 그 품목은 삭제·변경 없이 removal-unconfirmed 확인(S1)으로 보존', async () => {
+  const storage = createStorage({ draft: { items: [], updatedAt: '2026-12-21T00:00:00.000Z' } });
+  const base = Date.now() - 10 * 60000;
+  const importAt = async (html, k) => {
+    const ex = e(html);
+    ex.extractedAt = new Date(base + k * 2000).toISOString();
+    const popup = await openPopup(storage, { ok: true, ...ex }, { url: GM_URL });
+    const text = await popup.importCart(8000);
+    popup.close();
+    await settle(storage);
+    return text;
+  };
+  const first = await importAt(bigCart({ checked: n => n === 57 || n === 60 }), 1);
+  assert.match(first, /저장했습니다/, first);
+  const target = storage.data.draft.items.find(i => i.source === MALL && !i.shipping && i.origin?.product === 'goodscode:3057');
+  assert.ok(target, '전제: 57번 품목 저장');
+  const before = JSON.parse(JSON.stringify(target));
+  await importAt(bigCart({ checked: n => n === 60, rowPatch: n => (n === 57 ? { extra: STATE_WORD } : {}) }), 2);
+  const after = storage.data.draft.items.find(i => i.id === target.id);
+  assert.ok(after, '삭제 없음');
+  assert.deepEqual([after.name, after.quantity, after.totalPrice], [before.name, before.quantity, before.totalPrice], '값 변경 없음');
+  assert.notEqual(storage.data.draft.importStatus?.[MALL]?.state, 'incomplete', '두 번째 가져오기는 incomplete 아님');
+  const groups = Object.entries(storage.data.draft.openIdentityReviews || {}).flatMap(([id, p]) => {
+    const d = storage.data[`draftIdentityReview:${id}:${p?.gen}`] || {};
+    return d.groups || [d];
+  });
+  const removal = groups.filter(g => g.reason === 'removal-unconfirmed');
+  assert.equal(removal.length, 1, JSON.stringify(groups.map(g => g.reason)));
+  assert.ok(removal[0].candidates.some(c => (c.itemId ?? c.id) === target.id), '57번 품목이 확인 대상');
+});
