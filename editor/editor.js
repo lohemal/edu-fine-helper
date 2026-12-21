@@ -523,7 +523,7 @@ let gmarketConflictsKnown = false;
 const GM_CODE = /^goodscode:[A-Za-z0-9_-]+$/;
 const gmObserved = src => { const n = HelperUtils.normalizeItem({ name: src.name, quantity: src.quantity, quantityStatus: src.quantityStatus, totalPrice: src.totalPrice, id: 'observed' }); return JSON.stringify([n.name, n.quantity, n.quantityStatus === 'unknown' ? 'unknown' : '', n.totalPrice]); };
 function gmarketVerified(item, issues) {
-  if (!gmarketConflictsKnown || conflictList.length) return false;
+  if (!gmarketWatch || !gmarketConflictsKnown || conflictList.length) return false;
   if (HelperUtils.isShipping(item)) return !HelperUtils.isLegacyShippingRow(item) && HelperUtils.isPlainObject(item.shipping.group) && ['paid', 'free', 'unknown'].includes(item.shipping.status);
   const o = item.origin, x = item.extracted;
   if (!HelperUtils.hasProductOrigin(item) || o.mall !== 'G마켓' || o.productEvidence !== 'goodscode' || o.confidence !== 'high' || !GM_CODE.test(o.product)) return false;
@@ -538,6 +538,25 @@ const gmarketNeedsCheckCount = items => {
   const issues = HelperUtils.inspect(items).issues;
   return items.filter((item, index) => isGmarketRow(item) && !gmarketVerified(item, issues.filter(issue => issue.index === index))).length;
 };
+// Codex V124-M1(fail-closed): 다른 창·백그라운드가 충돌·같은 상품 확인(S1)·구형 검토 표식이나 그 상세 기록을 바꾸면,
+//  새 충돌 목록을 다시 읽어 성공할 때까지 모든 G마켓 행을 표시한다(조회 실패면 계속 표시). 읽기·표시만 — 저장소에 쓰지 않는다.
+const GM_REVIEW_MARKERS = ['openConflicts', 'openIdentityReviews', 'openLegacyReviews', 'resolved'];
+const GM_REVIEW_PREFIXES = ['draftConflict:', 'draftIdentityReview:'];
+function gmarketReviewsMayHaveChanged(changesMap) {
+  if (Object.keys(changesMap).some(key => GM_REVIEW_PREFIXES.some(prefix => key.startsWith(prefix)))) return true;
+  const change = changesMap.draft;
+  if (!change) return false;
+  const marks = value => JSON.stringify(GM_REVIEW_MARKERS.map(field => (HelperUtils.isPlainObject(value) && Object.prototype.hasOwnProperty.call(value, field) ? value[field] : '(absent)')));
+  return !HelperUtils.isPlainObject(change.newValue) || marks(change.oldValue) !== marks(change.newValue);
+}
+// 변경 감시를 걸 수 없으면(비정상 환경) 충돌 목록을 확인된 것으로 보지 않는다 — 모든 G마켓 행 표시(fail-closed).
+const gmarketWatch = typeof chrome !== 'undefined' && chrome?.storage?.onChanged && typeof chrome.storage.onChanged.addListener === 'function';
+if (gmarketWatch) chrome.storage.onChanged.addListener((changesMap, area) => {
+  if (area !== 'local' || !gmarketReviewsMayHaveChanged(changesMap)) return;
+  gmarketConflictsKnown = false;
+  refreshGmarketMarks();
+  sync.refreshConflicts().catch(() => { gmarketConflictsKnown = false; refreshGmarketMarks(); });
+});
 // 충돌 목록이 바뀌면 행 표시·상단 안내만 다시 계산한다(값·저장 무변경).
 function refreshGmarketMarks() {
   if (!draft || !Array.isArray(draft.items)) return;

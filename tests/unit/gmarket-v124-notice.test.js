@@ -132,3 +132,44 @@ test('V124-7 Excel 결과 불변: 표시가 숨겨진 정상 장바구니와 표
   assert.ok(files[0].length > 1);
   assert.deepEqual(files[1], files[0]);
 });
+
+// Codex V124-M1(fail-closed): 편집기를 연 뒤 다른 창·백그라운드가 검토 표식·충돌 기록을 바꾸거나 충돌 조회가 실패하면 표시를 되살린다.
+const tick = (ms = 60) => new Promise(resolve => setTimeout(resolve, ms));
+async function openVerified() {
+  const { products } = genuine();
+  const item = products[0];
+  const opened = await open([item]);
+  assert.doesNotMatch(opened.badgeOf(item.id), BADGE, '처음에는 정상 행 표시 없음');
+  return { ...opened, item };
+}
+
+test('V124-8 열린 뒤 다른 창에서 같은 상품 확인(S1) 표식이 생기면 표시·상단 안내가 다시 나타난다', async () => {
+  const { storage, page, badgeOf, notice, item } = await openVerified();
+  await storage.set({ draft: { ...clone(storage.data.draft), openIdentityReviews: { r1: { gen: 'g1' } } } });
+  await tick();
+  assert.match(badgeOf(item.id), BADGE);
+  assert.equal(notice().hidden, false);
+  page.close();
+});
+
+test('V124-9 열린 뒤 구형 검토 표식이 생기면 표시가 다시 나타난다', async () => {
+  const { storage, page, badgeOf, item } = await openVerified();
+  await storage.set({ draft: { ...clone(storage.data.draft), openLegacyReviews: { 'legacy-1': { t: 1 } } } });
+  await tick();
+  assert.match(badgeOf(item.id), BADGE);
+  page.close();
+});
+
+test('V124-10 충돌 기록이 바뀐 뒤 조회가 실패하면 표시를 유지하고, 조회가 되살아나 충돌이 없으면 다시 숨긴다', async () => {
+  const { storage, page, badgeOf, item } = await openVerified();
+  const realGet = storage.get;
+  storage.get = key => { if (key === null || key === undefined) throw new Error('IO error: get failed'); return realGet(key); };
+  await storage.set({ 'draftConflict:x1': { id: 'x1' } });
+  await tick();
+  assert.match(badgeOf(item.id), BADGE, '조회 실패 중에는 표시');
+  storage.get = realGet;
+  await storage.remove('draftConflict:x1');
+  await tick();
+  assert.doesNotMatch(badgeOf(item.id), BADGE, '조회 성공·충돌 0건이면 다시 숨김');
+  page.close();
+});
