@@ -63,8 +63,7 @@ const sourceLabel = record => record.source === 'popup' ? '팝업 가져오기' 
 function showConflicts(list) {
   const previous = conflictList.length;
   conflictList = list;
-  gmarketConflictsKnown = Array.isArray(list);
-  refreshGmarketMarks();
+  gmarketReread(); // V124-M1-R1: 공유 목록을 그대로 믿지 않고, G마켓 표시용 최신 판독을 따로 한다(latest-wins)
   if (!list.length) {
     $('conflictNotice').hidden = true;
     if ($('conflictDialog').open) $('conflictDialog').close('resolved');
@@ -519,11 +518,12 @@ const isGmarketRow = item => item?.source === 'G마켓';
 //   + 수량 미확인·제외 기록 손상·확인 필요 issue(반올림 제외) 없음.
 //  배송비 행: v1.2.1 이후 형식(shipping 객체·추출기 group) — 불확실성은 기존 '배송비 확인 필요' 가 따로 표시한다.
 //  미해결 충돌·같은 상품 확인(S1)·구형 검토가 하나라도 있거나 아직 충돌 목록을 읽지 못했으면 모든 G마켓 행을 표시한다.
-let gmarketConflictsKnown = false;
+let gmarketReviewCount = null; // G마켓 표시용 충돌 목록 건수 — null = 아직 모름·조회 실패·변경 뒤 재판독 전(모두 표시)
+let gmarketEpoch = 0;
 const GM_CODE = /^goodscode:[A-Za-z0-9_-]+$/;
 const gmObserved = src => { const n = HelperUtils.normalizeItem({ name: src.name, quantity: src.quantity, quantityStatus: src.quantityStatus, totalPrice: src.totalPrice, id: 'observed' }); return JSON.stringify([n.name, n.quantity, n.quantityStatus === 'unknown' ? 'unknown' : '', n.totalPrice]); };
 function gmarketVerified(item, issues) {
-  if (!gmarketWatch || !gmarketConflictsKnown || conflictList.length) return false;
+  if (!gmarketWatch || gmarketReviewCount !== 0) return false;
   if (HelperUtils.isShipping(item)) return !HelperUtils.isLegacyShippingRow(item) && HelperUtils.isPlainObject(item.shipping.group) && ['paid', 'free', 'unknown'].includes(item.shipping.status);
   const o = item.origin, x = item.extracted;
   if (!HelperUtils.hasProductOrigin(item) || o.mall !== 'G마켓' || o.productEvidence !== 'goodscode' || o.confidence !== 'high' || !GM_CODE.test(o.product)) return false;
@@ -540,8 +540,8 @@ const gmarketNeedsCheckCount = items => {
 };
 // Codex V124-M1(fail-closed): 다른 창·백그라운드가 충돌·같은 상품 확인(S1)·구형 검토 표식이나 그 상세 기록을 바꾸면,
 //  새 충돌 목록을 다시 읽어 성공할 때까지 모든 G마켓 행을 표시한다(조회 실패면 계속 표시). 읽기·표시만 — 저장소에 쓰지 않는다.
-const GM_REVIEW_MARKERS = ['openConflicts', 'openIdentityReviews', 'openLegacyReviews', 'resolved'];
-const GM_REVIEW_PREFIXES = ['draftConflict:', 'draftIdentityReview:'];
+const GM_REVIEW_MARKERS = ['openConflicts', 'openIdentityReviews', 'openLegacyReviews', 'resolved', 'metaTombstone']; // DraftStore.listConflicts 가 읽는 draft 필드 전부
+const GM_REVIEW_PREFIXES = ['draftConflict:', 'draftConflictReview:', 'draftIdentityReview:']; // listConflicts 가 읽는 기록 키 전부
 function gmarketReviewsMayHaveChanged(changesMap) {
   if (Object.keys(changesMap).some(key => GM_REVIEW_PREFIXES.some(prefix => key.startsWith(prefix)))) return true;
   const change = changesMap.draft;
@@ -553,10 +553,19 @@ function gmarketReviewsMayHaveChanged(changesMap) {
 const gmarketWatch = typeof chrome !== 'undefined' && chrome?.storage?.onChanged && typeof chrome.storage.onChanged.addListener === 'function';
 if (gmarketWatch) chrome.storage.onChanged.addListener((changesMap, area) => {
   if (area !== 'local' || !gmarketReviewsMayHaveChanged(changesMap)) return;
-  gmarketConflictsKnown = false;
+  gmarketReviewCount = null;
   refreshGmarketMarks();
-  sync.refreshConflicts().catch(() => { gmarketConflictsKnown = false; refreshGmarketMarks(); });
+  gmarketReread();
+  sync.refreshConflicts().catch(() => { /* 공유 충돌 표시 갱신 실패 — G마켓 표시는 gmarketReread 결과만 따른다 */ });
 });
+// V124-M1-R1: 판독마다 세대 번호를 올리고, 가장 최근에 시작한 판독 결과만 반영한다(늦게 끝난 이전 판독은 버림). 실패면 모름(모두 표시).
+function gmarketReread() {
+  const epoch = ++gmarketEpoch;
+  let read;
+  try { read = Promise.resolve(DraftStore.listConflicts()); } catch (error) { read = Promise.reject(error); }
+  read.then(list => { if (epoch !== gmarketEpoch) return; gmarketReviewCount = Array.isArray(list) ? list.length : null; refreshGmarketMarks(); },
+    () => { if (epoch !== gmarketEpoch) return; gmarketReviewCount = null; refreshGmarketMarks(); });
+}
 // 충돌 목록이 바뀌면 행 표시·상단 안내만 다시 계산한다(값·저장 무변경).
 function refreshGmarketMarks() {
   if (!draft || !Array.isArray(draft.items)) return;

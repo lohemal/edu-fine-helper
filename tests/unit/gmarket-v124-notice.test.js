@@ -173,3 +173,35 @@ test('V124-10 충돌 기록이 바뀐 뒤 조회가 실패하면 표시를 유�
   assert.doesNotMatch(badgeOf(item.id), BADGE, '조회 성공·충돌 0건이면 다시 숨김');
   page.close();
 });
+
+// Codex V124-M1-R1: 늦게 끝난 이전 판독이 최신 판독 결과를 덮지 않는다(latest-wins), 표식 없는 구형 검토 상세 변경도 감지한다.
+test('V124-11 이전(빈) 충돌 판독이 최신 S1 판독보다 늦게 끝나도 표시를 숨기지 않는다', async () => {
+  const { storage, page, badgeOf, item } = await openVerified();
+  const realGet = storage.get;
+  let fullReads = 0;
+  let releaseOld;
+  storage.get = key => {
+    if (key !== null && key !== undefined) return realGet(key);
+    fullReads++;
+    const snapshot = clone(storage.data);
+    if (fullReads === 1) return new Promise(resolve => { releaseOld = () => resolve(snapshot); });
+    return snapshot;
+  };
+  await storage.set({ draft: { ...clone(storage.data.draft), openIdentityReviews: {} } });
+  await storage.set({ draft: { ...clone(storage.data.draft), openIdentityReviews: { r1: { gen: 'g1' } } } });
+  await tick(30);
+  assert.match(badgeOf(item.id), BADGE, '최신 S1 판독 반영');
+  releaseOld();
+  await tick(30);
+  assert.match(badgeOf(item.id), BADGE, '늦게 끝난 이전 빈 판독이 표시를 숨기면 안 됨');
+  storage.get = realGet;
+  page.close();
+});
+
+test('V124-12 표식 없는 구형 검토 상세(draftConflictReview:) 가 생기면 표시가 다시 나타난다', async () => {
+  const { storage, page, badgeOf, item } = await openVerified();
+  await storage.set({ 'draftConflictReview:legacy-1': { kind: 'legacy-p1r2', conflictId: 'legacy-1' } });
+  await tick();
+  assert.match(badgeOf(item.id), BADGE);
+  page.close();
+});
