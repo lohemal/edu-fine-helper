@@ -309,7 +309,7 @@ test('GMR-E1 실제 팝업 가져오기: 상품 8 + 배송비 4 저장, 같은 �
   assert.equal(grandTotal, '122,350원', '편집기 합계');
   assert.match(dialog, /2행으로 나눠/, 'G마켓 나누어떨어지지 않는 품목 안내(15,460 ÷ 3)');
   assert.doesNotMatch(dialog, /반올림 단가가 기록됩니다/, 'G마켓 분할 대상인데 반올림 기록 안내');
-  assert.equal(banner, true, '편집기의 기존 G마켓 값 재확인 표시는 그대로(변경 없음)');
+  assert.equal(banner, false, 'v1.2.4: 정상 가져온 G마켓 행(기준선·옵션 원본 일치, 충돌 없음)에는 G마켓 값 재확인 표시·상단 안내 없음');
   const rows = files[0].rows.slice(1);
   assert.equal(rows.length, 13, 'Excel 행: 상품 8(15,460 ÷ 3 품목은 2행) + 유료 배송비 4');
   const excelTotal = rows.reduce((sum, r) => sum + r[3] * r[4], 0);

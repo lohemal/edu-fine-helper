@@ -49,16 +49,13 @@ const compareVersion = (a, b) => {
   return 0;
 };
 
-// v1.2.3(G마켓 미선택 판독 불가 줄 수정, 2026-12-21): 버전만 1.2.3 — 배포 v1.2.2·v1.2.1·v1.2.0·v1.1.2 보다 커야 같은 폴더 교체·다시 로드·스토어 갱신이 된다.
-test('v1.2.3: manifest 버전은 1.2.3 이고 Chrome 버전 규칙으로 배포본 1.2.2·1.2.1·1.2.0·1.1.2 보다 크다', () => {
+// v1.2.4(G마켓 경고 표시 개선, 2026-12-21): 버전만 1.2.4 — 배포 v1.2.3 이하보다 커야 같은 폴더 교체·다시 로드·스토어 갱신이 된다.
+test("v1.2.4: manifest 버전은 1.2.4 이고 Chrome 버전 규칙으로 배포본 1.2.3·1.2.2·1.2.1·1.2.0·1.1.2 보다 크다", () => {
   const { version } = manifest();
-  assert.equal(version, '1.2.3');
-  assert.match(version, /^\d+(\.\d+){0,3}$/, 'Chrome 확장 버전 형식(점으로 나눈 정수 1~4개)');
-  assert.equal(compareVersion(version, '1.2.2'), 1, '1.2.3 > 1.2.2');
-  assert.equal(compareVersion(version, '1.2.1'), 1, '1.2.3 > 1.2.1');
-  assert.equal(compareVersion(version, '1.2.0'), 1, '1.2.3 > 1.2.0');
-  assert.equal(compareVersion(version, '1.1.2'), 1, '1.2.3 > 1.1.2');
-  assert.equal(compareVersion(version, '1.1.10'), 1, '자리별 정수 비교(문자열 비교 아님)');
+  assert.equal(version, "1.2.4");
+  assert.match(version, /^\d+(\.\d+){0,3}$/, "Chrome 확장 버전 형식(점으로 나눈 정수 1~4개)");
+  for (const old of ["1.2.3", "1.2.2", "1.2.1", "1.2.0", "1.1.2"]) assert.equal(compareVersion(version, old), 1, `1.2.4 > ${old}`);
+  assert.equal(compareVersion(version, "1.1.10"), 1, "자리별 정수 비교(문자열 비교 아님)");
 });
 
 // v1.2.0 description(사용자 승인 2026-12-05, Low-3): 확장 관리 화면 설명이 G마켓 가져오기를 안내하지 않도록 바꾼다.
@@ -193,7 +190,7 @@ test('v1.2.0: v1.1.2 저장 데이터를 편집기로 열면 모든 행을 그�
   for (const id of ['v-g1', 'v-gs']) assert.match(badgeOf(id), /G마켓 값 재확인/);
   for (const id of ['v-e1', 'v-m1']) assert.doesNotMatch(badgeOf(id), /G마켓 값 재확인/);
   assert.equal(page.$('gmarketNotice').hidden, false);
-  assert.match(page.$('gmarketNotice').textContent, /G마켓에서 가져온 행 2개/);
+  assert.match(page.$('gmarketNotice').textContent, /'G마켓 값 재확인' 표시가 있는 G마켓 행이 2개/);
   assert.equal(bytes(storage), before, '편집기를 열기만 했는데 저장소가 바뀜');
   page.close();
 });

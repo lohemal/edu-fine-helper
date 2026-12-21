@@ -158,7 +158,7 @@ test('경고: source 가 정확히 G마켓인 행(상품·배송비)에만 표�
   for (const name of ['합성 11번가 상품', '합성 직접 추가', '합성 공백 출처', '합성 영문 출처', '합성 출처 없음']) assert.doesNotMatch(page.rowByName(name).textContent, GM_MARK, `${name} 에 표시`);
   assert.equal(page.noticeHidden(), false);
   const text = page.noticeText();
-  assert.match(text, /G마켓에서 가져온 행 2개/);
+  assert.match(text, /'G마켓 값 재확인' 표시가 있는 G마켓 행이 2개/);
   for (const word of [/할인/, /금액/, /옵션/, /품목 수/, /장바구니/, /주문 내역/, /'EA'/, /복원할 수 없습니다/, /이미 만든 Excel 파일/, /출처 정보가 없/]) assert.match(text, word);
   assert.doesNotMatch(text, /옵션을 (고쳐|수정해) 주세요/);
 });
