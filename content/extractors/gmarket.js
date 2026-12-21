@@ -1184,6 +1184,10 @@
       else if (row.selectReason) reason = row.selectReason;
       const read = reason ? null : rcReadRow(row.dl);
       if (read?.reason) reason = read.reason;
+      // v1.2.3: 체크 해제가 확실한 줄(항목 체크박스 정확히 1·사용 가능·보임·다른 선택 요소 없음 = selectReason 없음, checked false)은
+      //  줄 내용을 읽지 못해도 가져오기 대상이 아니므로 전체를 막지 않고 제외 기록만 남긴다(품목·배송비 계산에 쓰지 않음).
+      //  선택 여부를 확인할 수 없는 줄(checkbox·selection-control)·체크된 줄·주문 항목/묶음/범위 구조 사유는 그대로 전체 unread.
+      if (reason && !row.selectReason && row.checked === false && reason !== 'selection-control' && reason !== 'checkbox') { excluded.push({ reason: 'unchecked-unread' }); continue; }
       if (reason) { unread.push(reason); row.entry.failed = true; continue; }
       const f = read.fields;
       const item = {
